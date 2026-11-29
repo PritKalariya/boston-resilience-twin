@@ -135,6 +135,7 @@ python Data-Pipeline/scripts/ingest_311.py
 From the repo root, with the venv active:
 
 ```bash
+export BRT_AS_OF=$(TZ=America/New_York date +%F)   # the as-of date every stage reads (ADR-039)
 python Data-Pipeline/scripts/static_layers.py --download
 python Data-Pipeline/scripts/validate_data.py --stage raw
 python Data-Pipeline/scripts/legacy_311.py
@@ -315,7 +316,7 @@ Outside this folder: [docker-compose.yaml](../docker-compose.yaml) and [airflow.
 cd Data-Pipeline
 dvc remote list
 dvc dag
-export BRT_AS_OF=$(TZ=America/New_York date +%F)   # the as-of date every stage reads (ADR-037)
+export BRT_AS_OF=$(TZ=America/New_York date +%F)   # the as-of date every stage reads (ADR-039)
 dvc repro daily_counts
 dvc repro daily_counts
 ```

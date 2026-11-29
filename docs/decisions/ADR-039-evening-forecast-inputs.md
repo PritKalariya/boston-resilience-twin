@@ -1,4 +1,4 @@
-# ADR-037: Evening forecast inputs: one as-of date, tomorrow's GFS and tides from the same sources, rows from the history code
+# ADR-039: Evening forecast inputs: one as-of date, tomorrow's GFS and tides from the same sources, rows from the history code
 
 - Status: proposed
 - Date: 2026-11-20
@@ -42,8 +42,7 @@ hour's archived value comes later, from its own run.
    `dvc repro` that crossed midnight would otherwise give its stages two dates. The as-of date is
    not a DVC dependency, so a new `BRT_AS_OF` alone makes no stage stale. A new data version is
    built as the runbook's "Data versions (#40)" says: export `BRT_AS_OF`, run every download step
-   with `pipeline_steps.py`, then `dvc repro`. `dvc repro --force` rebuilds every stage for a new
-   as-of date too, but downloads every year again.
+   with `pipeline_steps.py`, then `dvc repro`.
 2. **An evening run** is one triggered from the as-of date's cutoff (`forecast_cutoff_local`,
    18:00 Boston) up to 00:00 Boston on the forecast day, D = A + 1. Only an evening run checks the
    IEM pull against `ingest_nws_alerts`' snapshot (ADR-014; the snapshot task now runs first, and
@@ -116,7 +115,8 @@ hour's archived value comes later, from its own run.
   `snow_ice` requests. In the winter of 2025 to 2026 the legacy system received 12,834 Snow Plowing
   and 12,159 Unshoveled Sidewalk requests. On 2026-11-24 the new system held one Snow Plowing
   request and no sidewalk or snow complaint category, and the legacy export's last request was on
-  2026-11-10 (359 in November, against 11,763 in September). If the city moves sidewalk snow
+  2026-11-10 (359 in November, against 11,763 in September). These counts are from data version
+  `cf3945f8`, with records through 2026-11-24. If the city moves sidewalk snow
   requests into a new-system category this winter, they stay `unmapped` until the category map
   maps them (a reviewed PR, as for every map change), so the first storms' `snow_ice` counts, the
   `snow_ice_rel_*` inputs and the snow labels read low. The old rule would not have hidden this:

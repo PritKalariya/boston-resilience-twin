@@ -1274,7 +1274,7 @@ Without remote access, `dvc repro` rebuilds every stage from the public
 sources (about 2 GB of downloads). It needs Python 3.12 with
 `Data-Pipeline/requirements.txt`, `NOAA_CDO_TOKEN` in the environment
 (`docs/data-access.md`) and `BRT_AS_OF`, the as-of date every stage reads
-(ADR-037): `export BRT_AS_OF=$(TZ=America/New_York date +%F)`. A stage that
+(ADR-039): `export BRT_AS_OF=$(TZ=America/New_York date +%F)`. A stage that
 runs without it stops; a `dvc repro` that runs nothing does not need it. Stages run one after the other, with no retries: a
 clean clone took 630 s on a laptop (2026-10-27), 389 s of it the seven downloads, and a
 second `dvc repro` 12 s. The data and the DVC cache take about 2.1 GB each.
@@ -1301,12 +1301,12 @@ files it names pushed to the remote. The versions so far:
 **Making one.** From `Data-Pipeline/`, after new public data (the 2026 legacy
 311 file and the new-system export refresh daily). `dvc repro` alone does not
 download it: the download stages depend only on their code and config, and the
-as-of date is not a dependency (ADR-037), so with nothing new on disk DVC
+as-of date is not a dependency (ADR-039), so with nothing new on disk DVC
 prints `Stage 'ingest_legacy_311' didn't change, skipping`. Fetch first, with
 the version's as-of date, then rebuild:
 
 ```bash
-export BRT_AS_OF=$(TZ=America/New_York date +%F)   # one date for every step and stage (ADR-037)
+export BRT_AS_OF=$(TZ=America/New_York date +%F)   # one date for every step and stage (ADR-039)
 for s in ingest_legacy_311 ingest_new_311 ingest_noaa_logan ingest_tides ingest_open_meteo ingest_alert_history; do
   python scripts/pipeline_steps.py $s                # replaces a file only when its content changed
 done
