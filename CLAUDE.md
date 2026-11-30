@@ -37,7 +37,7 @@ The map library (#172), the Gemini tier and daily call cap (#173), and the alert
 - Finish with a report: files changed, each acceptance-criteria command with its actual output, and anything skipped or uncertain. The user takes it to review before committing.
 - Out-of-scope findings: list them in your final report as “Maps to #n” or “Later”. Never propose or draft new issues.
 - docs/status.md is retired. Never recreate or edit it. Status lives in GitHub issues and PRs.
-- Update the runbook when an operational step changes: the section the table under Commands names (after #164 splits it, the matching file in `docs/runbook/`). Never create a new runbook file of your own.
+- Update the runbook when an operational step changes: the file and section in `docs/runbook/` that the table under Commands names (the index is `docs/runbook/README.md`). Never create a new runbook file of your own.
 - If your change makes a line of this file wrong (a moved doc, a renamed heading, a changed rule), fix that line in the same PR and say so in the PR body.
 - Docs cite run ids or dates, never counts that change with every run.
 - Do not write ADRs unless the task says so. Owners author them in `docs/decisions/` from the template.
@@ -80,19 +80,19 @@ Commands live in the READMEs and the runbook, not here. Use only commands docume
 
 | Task | Where |
 |---|---|
-| Local Airflow stack, hello DAG, venv, tests, lint | `README.md` "Local Airflow stack"; `docs/runbook.md` "Local Airflow stack (Docker Compose)", "Tests", "CI" |
-| Run the DAG, a slice, one task | `Data-Pipeline/README.md` "Run it in Airflow", "Small run: one year"; `docs/runbook.md` "Run the data pipeline DAG" |
-| Data step scripts (parse, map, spatial join, counts, labels, features, validation, stats) | `Data-Pipeline/README.md` "Run it step by step", "Code structure"; `docs/runbook.md` "Daily counts", "Surge labels and features (#16)", "Schema and statistics (every run)" |
-| Downloads (311, weather, tides, alerts, static layers) | `Data-Pipeline/README.md` "Get the raw data"; `docs/runbook.md` "311 ingestion (issue #6)", "Weather and tide downloads", "Weather download (Open-Meteo, issue #8)", "Static layers" |
-| Analyses behind ADRs (baselines, after-switch, units) | `docs/runbook.md` "Surge baseline re-check (ADR-005)", "After-switch policy (ADR-021)", "Spatial join (311 requests to tracts and neighborhoods)" |
-| Bias slicing and mitigation | `Data-Pipeline/README.md` "Bias detection and mitigation"; `docs/runbook.md` "Bias slicing (#32)", "Bias mitigation (#33, ADR-025)" |
-| DVC pull, repro, push, data versions | `README.md` "Versioned data (DVC)"; `docs/runbook.md` "Versioned data (DVC)", "Stages (#18, ADR-024)", "Data versions (#40)" |
-| Pipeline alerts | `docs/runbook.md` "Pipeline alerts (Slack)" |
-| Train, tune, select, bias check, sensitivity | `Model-Development/README.md` "Training core: candidate models, tracking, selection, hold-out results (M4)", "Hyperparameter tuning with Optuna (M6)", "Model bias check (M7)", "Sensitivity analysis: SHAP and hyperparameter importance (M10)"; `docs/runbook.md` "Training interface (#106, ADR-027)", "Model bias check (#110, ADR-033)", "Sensitivity analysis (#113)" |
-| Training stage in DVC, tuning runs | `docs/runbook.md` "Training stage (DVC, #107)", "Hyperparameter tuning (#109)" |
-| Gates, registry push, champion, rollback | `Model-Development/README.md` "Model registry: push, champion and rollback (M8)"; `docs/runbook.md` "Model registry (#111, ADR-006)", "dvc.lock check (#111)" |
-| Training image, workflow steps, local chain, Slack notice | `Model-Development/README.md` "Run it without our cloud", "Model CI/CD pipeline and training image"; `docs/runbook.md` "Model CI/CD pipeline (#123)", "A Slack alert did not arrive" |
-| MLflow server and local store | `Model-Development/README.md` "MLflow tracking server (M1)"; `docs/runbook.md` "MLflow tracking server (#104)", "MLflow tracking (#107)" |
-| Terraform, VM power, Airflow on the VM | `docs/runbook.md` "Project 1 infrastructure (Terraform)", "Project 2 infrastructure (Terraform)", "Stop the VM when idle", "Airflow on the VM"; `Deployment/terraform/README.md` "Testing the .env render" |
+| Local Airflow stack, hello DAG, venv, tests, lint | `README.md` "Local Airflow stack"; `docs/runbook/local-stack.md` "Local Airflow stack (Docker Compose)"; `docs/runbook/tests-and-ci.md` "Tests", "CI" |
+| Run the DAG, a slice, one task | `Data-Pipeline/README.md` "Run it in Airflow", "Small run: one year"; `docs/runbook/local-stack.md` "Run the data pipeline DAG" |
+| Data step scripts (parse, map, spatial join, counts, labels, features, validation, stats) | `Data-Pipeline/README.md` "Run it step by step", "Code structure"; `docs/runbook/data-pipeline.md` "Daily counts", "Surge labels and features (#16)", "Schema and statistics (every run)" |
+| Downloads (311, weather, tides, alerts, static layers) | `Data-Pipeline/README.md` "Get the raw data"; `docs/runbook/data-pipeline.md` "311 ingestion (issue #6)", "Weather and tide downloads", "Weather download (Open-Meteo, issue #8)", "Static layers" |
+| Analyses behind ADRs (baselines, after-switch, units) | `docs/runbook/data-pipeline.md` "Surge baseline re-check (ADR-005)", "After-switch policy (ADR-021)", "Spatial join (311 requests to tracts and neighborhoods)" |
+| Bias slicing and mitigation | `Data-Pipeline/README.md` "Bias detection and mitigation"; `docs/runbook/bias.md` "Bias slicing (#32)", "Bias mitigation (#33, ADR-025)" |
+| DVC pull, repro, push, data versions | `README.md` "Versioned data (DVC)"; `docs/runbook/dvc.md` "Versioned data (DVC)", "Stages (#18, ADR-024)", "Data versions (#40)" |
+| Pipeline alerts | `docs/runbook/local-stack.md` "Pipeline alerts (Slack)" |
+| Train, tune, select, bias check, sensitivity | `Model-Development/README.md` "Training core: candidate models, tracking, selection, hold-out results (M4)", "Hyperparameter tuning with Optuna (M6)", "Model bias check (M7)", "Sensitivity analysis: SHAP and hyperparameter importance (M10)"; `docs/runbook/training.md` "Training interface (#106, ADR-027)", "Model bias check (#110, ADR-033)", "Sensitivity analysis (#113)" |
+| Training stage in DVC, tuning runs | `docs/runbook/training.md` "Training stage (DVC, #107)", "Hyperparameter tuning (#109)" |
+| Gates, registry push, champion, rollback | `Model-Development/README.md` "Model registry: push, champion and rollback (M8)"; `docs/runbook/training.md` "Model registry (#111, ADR-006)", "dvc.lock check (#111)" |
+| Training image, workflow steps, local chain, Slack notice | `Model-Development/README.md` "Run it without our cloud", "Model CI/CD pipeline and training image"; `docs/runbook/model-ci.md` "Model CI/CD pipeline (#123)", "A Slack alert did not arrive" |
+| MLflow server and local store | `Model-Development/README.md` "MLflow tracking server (M1)"; `docs/runbook/mlflow.md` "MLflow tracking server (#104)"; `docs/runbook/training.md` "MLflow tracking (#107)" |
+| Terraform, VM power, Airflow on the VM | `docs/runbook/project-1-terraform.md` "Project 1 infrastructure (Terraform)"; `docs/runbook/project-2-terraform.md` "Project 2 infrastructure (Terraform)"; `docs/runbook/project-1-terraform.md` "Stop the VM when idle"; `docs/runbook/airflow-vm.md` "Airflow on the VM"; `Deployment/terraform/README.md` "Testing the .env render" |
 
 Human only, never run by Claude Code: `terraform apply` and `destroy`, `gcloud auth application-default login`, the project 2 bootstrap (ADR-030 "Bootstrap"), adding or rotating a secret value, and filling `.env` keys. The VM's `.env` is rendered at every boot from Secret Manager (ADR-034); nobody edits it. Steps: runbook "Adding a secret value", "API keys in .env", "Secrets on the VM (#64, ADR-034)", "Apply (human only)".

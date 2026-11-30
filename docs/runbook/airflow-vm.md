@@ -1,0 +1,373 @@
+# Runbook: Airflow on the VM
+
+## Airflow on the VM
+
+How Airflow runs on `airflow-vm`, and why: ADR-016, with the boot provisioning and the checkout owner in ADR-029. The VM runs the same `docker-compose.yaml` as the local stack, checked out from `main` at `/opt/boston-resilience-twin` and owned by the host user `airflow` (UID 50000). Run docker commands on the VM with `sudo` and git commands as `sudo -u airflow`. Nobody joins the `docker` group: it is root-equivalent, and `sudo` keeps the operator list equal to ADR-018's. The VM's `.env` is mode 600 and owned by UID 50000, so only that user and root can read it. `sudo docker compose` runs as root and reads it; `docker compose` without `sudo` cannot, so every compose command in this runbook uses `sudo`, and the file's mode is never loosened.
+
+The VM runs 24/7 only for the live run and for tests, and is stopped otherwise (ADR-029). Days it was stopped are caught up by the next full build (the DAG's default range): every download refetches what is new and every later step rebuilds from 2015. A date range writes a slice to data/slices/ and does not backfill. After a stop, run one full build with no `-c` ([Run the data pipeline DAG](local-stack.md#run-the-data-pipeline-dag)): `sudo docker compose exec airflow-scheduler airflow dags trigger daily_pipeline`.
+
+### First-time setup (new or rebuilt VM only)
+
+The VM's startup script (`Deployment/terraform/startup.sh`, set as the `startup-script` metadata key) installs Docker Engine and the compose plugin, creates the `airflow` user, clones `main` into `/opt/boston-resilience-twin` and, last, renders `.env` from Secret Manager ("Secrets on the VM"). It runs on every boot and does nothing for a part that is already done. It does not start the stack.
+
+1. Add the five `airflow-*` values to Secret Manager first ("Secrets on the VM", "Generating and adding values"). Without them the script stops at the `.env` step and the stack has no `.env`. Compose would then start on the dev defaults (`airflow`/`airflow`), which is why step 3 refuses to start without one.
+
+2. After `terraform apply`, check the startup log. Every line starts with `brt-startup:`, the `.env` line says `rendered /opt/boston-resilience-twin/.env: 10 keys`, and the last line is `brt-startup: done`:
+
+   ```bash
+   sudo journalctl -u google-startup-scripts.service --no-pager | grep brt-startup
+   ```
+
+   The script waits up to 10 minutes for apt's lock, because automatic updates hold it on first boot. A line starting `brt-startup: error:` names the problem (for a secret, its name, never its value); fix it, then rerun the script (step 4).
+
+3. Start the stack. The command refuses to start without a non-empty `.env` (root checks it, since the file is mode 600), so a failed render cannot leave the stack running on the dev defaults:
+
+   ```bash
+   cd /opt/boston-resilience-twin && { sudo test -s .env || { echo ".env is missing or empty: not starting. Read the startup log (step 2), fix the cause, rerun the script (step 4)." >&2; false; }; } && sudo docker compose up -d --build --wait
+   ```
+
+   The first start takes about 10 minutes on an e2-medium, half of it pulling the Airflow image. It is not hung.
+
+4. To rerun the startup script without a reboot (it renders `.env` again):
+
+   ```bash
+   sudo google_metadata_script_runner startup
+   ```
+
+   Editing `startup.sh` is an in-place Terraform update that takes effect at the next boot or with this command. A changed `.env` reaches the containers only when they are recreated: run the closing commands under "Rotation" instead of the bare command, so the stack is recreated only if `.env` was rewritten.
+
+To update after a merge to `main`, see "Update after a merge to main" below.
+
+The script never pulls, never changes ownership of an existing checkout, and exits with an error rather than touch a `/opt/boston-resilience-twin` that is not a git repository. A VM made before #60 has a root-owned checkout: replace it with `terraform apply -replace=google_compute_instance.airflow` instead of repairing it by hand. The `vm_admins` sudo grants are recreated in the same apply. DVC inside a container works only from the repo root (`/opt/airflow/repo`): from inside `Data-Pipeline/` it reports "not inside of a DVC repository", because that directory is a mount point.
+
+### Secrets on the VM (#64, ADR-034)
+
+airflow-vm does not run on the compose dev defaults. Its Airflow and Postgres secrets, the API keys and the Slack webhook are Secret Manager secrets in project 1. The startup script reads them as `airflow-vm-sa` and renders `/opt/boston-resilience-twin/.env` on every boot. Laptops are unchanged: they keep the dev defaults and their own `.env`.
+
+| Secret | `.env` variable | If it has no version |
+|---|---|---|
+| `airflow-postgres-password` | `POSTGRES_PASSWORD` | required: boot render stops |
+| `airflow-admin-password` | `_AIRFLOW_WWW_USER_PASSWORD` | required |
+| `airflow-jwt-secret` | `AIRFLOW__API_AUTH__JWT_SECRET` | required |
+| `airflow-api-secret-key` | `AIRFLOW__API__SECRET_KEY` | required |
+| `airflow-fernet-key` | `FERNET_KEY` | required |
+| `noaa-cdo-token` | `NOAA_CDO_TOKEN` | optional: written empty, warning logged |
+| `census-api-key` | `CENSUS_API_KEY` | optional |
+| `nws-user-agent` | `NWS_USER_AGENT` | optional |
+| `slack-alert-webhook` | `SLACK_ALERT_WEBHOOK` | optional |
+
+`.env` also holds `AIRFLOW_UID=50000`, the owner of the checkout (50000, not `id -u`, which is 0 under `sudo`).
+
+**How the render works.**
+
+- It fetches every secret first with `gcloud secrets versions access latest` (project named explicitly, trailing newlines stripped). Only then does it write.
+- If a required secret cannot be read, is empty, or has a value that cannot be written safely (a single quote or line break; for the Postgres password anything but letters and digits, because it sits in a connection URL; for the Fernet key anything but one or more comma-separated 44-character keys), the existing `.env` is not touched, the log names the secret (never its value) and the script exits non-zero, so there is no `brt-startup: done`.
+- A missing version on an optional secret writes `NAME=''` and logs `warning: optional secret <name> has no version`. "No version" means the read failed and `gcloud secrets versions list <name> --filter=state=ENABLED --limit=1` succeeded with no output (`airflow-vm-sa` holds `roles/secretmanager.viewer` on the four optional slots for this). A task that needs the key fails naming it (`credentials.require`). Any other failure to read an optional secret, including a failed listing or a slot that does not exist yet, stops the render like a required one, so a network blip never blanks a key.
+- It writes a temp file in the same directory under `umask 077`, sets owner `50000:50000` and mode 600, and renames it over `.env`. `.env` is never edited in place.
+- It never starts or restarts compose. Containers read `.env` only when they are created, so after any change run `sudo docker compose up -d --wait`.
+
+Rerun without a reboot: `sudo google_metadata_script_runner startup`, then recreate with `cd /opt/boston-resilience-twin && sudo docker compose up -d --wait` only if `.env`'s inode changed. The closing commands under "Rotation" run both and make that check.
+
+**Generating and adding values** (the project owner, from a laptop signed in with `gcloud auth login`; writers hold no grant on these five slots). Each value goes straight into `gcloud` and is never shown. The passwords and the JWT and API keys are hex only, because the Postgres password sits inside a connection URL:
+
+```bash
+P=boston-resilience-twin
+openssl rand -hex 24 | tr -d '\n' | gcloud secrets versions add airflow-admin-password --project=$P --data-file=-
+openssl rand -hex 24 | tr -d '\n' | gcloud secrets versions add airflow-postgres-password --project=$P --data-file=-
+openssl rand -hex 32 | tr -d '\n' | gcloud secrets versions add airflow-jwt-secret --project=$P --data-file=-
+openssl rand -hex 32 | tr -d '\n' | gcloud secrets versions add airflow-api-secret-key --project=$P --data-file=-
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())" | tr -d '\n' | gcloud secrets versions add airflow-fernet-key --project=$P --data-file=-
+```
+
+The `python` line needs `cryptography` (the repo venv has it). Without it, use the Airflow image: replace `python -c ...` with `docker compose run --rm -T --no-deps airflow-scheduler python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` and `tr -d '\r\n'`. Do not run the Postgres line on a VM that already has data until the migration says to ("One-time migration"): the password inside the running database must change first.
+
+**One-time migration of the existing VM** (keeps run history; no fresh volume). Do these in order. Terraform has been applied from `main` (slots, grants, the new startup script) and all five values exist.
+
+1. The VM is running on its old `.env`. Pause the DAGs and make sure no run is active. Between step 2 and step 4 the containers cannot open new database connections, so a run in flight would fail:
+
+   ```bash
+   cd /opt/boston-resilience-twin
+   sudo docker compose exec -T airflow-scheduler airflow dags list
+   sudo docker compose exec -T airflow-scheduler airflow dags pause <dag_id>          # each DAG
+   sudo docker compose exec -T airflow-scheduler airflow dags list-runs <dag_id> --state running
+   ```
+
+   `list-runs` must print nothing for every DAG (also check `--state queued`).
+
+2. Change the database user's password to the new secret. The password goes through stdin only (`printf` is a shell builtin, so it is not in any process's command line), and nothing runs if it is empty or not letters and digits (`ALTER USER ... PASSWORD ''` would remove the password):
+
+   ```bash
+   pw=$(gcloud secrets versions access latest --secret=airflow-postgres-password --project=boston-resilience-twin) &&
+   case "$pw" in ''|*[!A-Za-z0-9]*) echo "airflow-postgres-password is empty or not letters and digits; stopping" >&2; false;; esac &&
+   printf "ALTER USER airflow PASSWORD '%s';\n" "$pw" | sudo docker compose exec -T postgres psql -U airflow -d airflow -v ON_ERROR_STOP=1; unset pw
+   ```
+
+   It prints `ALTER ROLE`. `gcloud` on the VM runs as `airflow-vm-sa`, which reads the slot.
+
+3. Render the new `.env`. Record the inode first, so step 4 can tell whether the render wrote a new file:
+
+   ```bash
+   before="$(sudo stat -c %i .env 2>/dev/null || echo none)"
+   sudo google_metadata_script_runner startup
+   ```
+
+   The script's output ends with `rendered ... 10 keys`.
+
+4. Recreate the containers only if `.env` was rewritten (its inode changed from `$before`); otherwise stop and read the startup output above (the closing commands under "Rotation" do steps 3 and 4 together):
+
+   ```bash
+   after="$(sudo stat -c %i .env 2>/dev/null || echo none)"
+   if [ "$after" != "$before" ]; then
+     sudo docker compose up -d --wait
+   else
+     echo ".env was not rewritten: not recreating. Read the startup output above." >&2
+   fi
+   ```
+
+   Run steps 3 and 4 in the same shell session, since `$before` lives only there.
+
+5. Reset the admin password. The compose file uses the FAB auth manager (`AIRFLOW__CORE__AUTH_MANAGER` is `FabAuthManager`), whose user lives in the metadata database and keeps its first password: `_AIRFLOW_WWW_USER_PASSWORD` only matters when the user is first created. `users reset-password` without `--password` asks for it with `getpass`, which reads two lines from stdin when there is no terminal (`-T`). Never pass the value with `--password`: that is a command-line argument. The CLI prints a harmless `Password input may be echoed` warning:
+
+   ```bash
+   pw=$(gcloud secrets versions access latest --secret=airflow-admin-password --project=boston-resilience-twin) && [ -n "$pw" ] &&
+   printf '%s\n%s\n' "$pw" "$pw" | sudo docker compose exec -T airflow-scheduler airflow users reset-password --username airflow; unset pw
+   ```
+
+   It prints `User "airflow" password reset successfully`.
+
+6. Encrypt what the database already stores with the new Fernet key. `rotate-fernet-key` only re-encrypts rows already marked encrypted, so a variable or connection saved while the key was empty (the dev defaults) stays plain text. Nothing is stored today, but check instead of assuming:
+
+   ```bash
+   sudo docker compose exec -T airflow-scheduler airflow rotate-fernet-key
+   sudo docker compose exec -T postgres psql -U airflow -d airflow -At -c "select (select count(*) from variable where val is not null and is_encrypted is not true) || '|' || (select count(*) from connection where (password is not null and is_encrypted is not true) or (extra is not null and is_extra_encrypted is not true));"
+   ```
+
+   The query prints counts only, never a value: variables, then connections. Expect `0|0`. If it prints anything else, re-save the affected variables and connections so the new key encrypts them: export and import them again inside the container, with `umask 077`, the files in the container's `/tmp`, deleted as soon as the command ends (the trap runs even if a step fails). The files hold plain-text values for that short time:
+
+   ```bash
+   sudo docker compose exec -T airflow-scheduler bash -c '
+     umask 077
+     trap "rm -f /tmp/brt-variables.json /tmp/brt-connections.json" EXIT
+     airflow variables export /tmp/brt-variables.json &&
+     airflow variables import -a overwrite /tmp/brt-variables.json &&
+     airflow connections export /tmp/brt-connections.json --file-format json &&
+     airflow connections import --overwrite /tmp/brt-connections.json'
+   ```
+
+   Run the count query again; it must print `0|0`.
+
+7. Unpause the DAGs you paused, then run the checks below.
+
+**Checks** (print no secret):
+
+```bash
+# airflow/airflow must now fail: 401 (it was 201 on the dev defaults)
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8080/auth/token -H 'Content-Type: application/json' -d '{"username":"airflow","password":"airflow"}'
+# the Fernet key is set: more than 40 characters (45 for one key, 90 while a rotation holds two)
+sudo docker compose exec -T airflow-scheduler airflow config get-value core fernet_key | wc -c
+# .env is mode 600, owned by airflow
+sudo stat -c '%a %U' /opt/boston-resilience-twin/.env
+```
+
+**Rotation.** Every rotation ends with the closing commands, because containers read `.env` only when they are recreated. They record `.env`'s inode, rerun the startup script, read the inode again, and recreate the stack only if it changed. A successful render writes a temp file and renames it over `.env`, so the inode changes every time; a failed render leaves the old file, with the same inode (or `none`, on a VM with no `.env`, where recreating would start the stack on the dev defaults). The check is on the file, not on a log line, because a manual run from an SSH session may not log under `google-startup-scripts.service`:
+
+```bash
+cd /opt/boston-resilience-twin
+before="$(sudo stat -c %i .env 2>/dev/null || echo none)"
+sudo google_metadata_script_runner startup
+after="$(sudo stat -c %i .env 2>/dev/null || echo none)"
+if [ "$after" != "$before" ]; then
+  sudo docker compose up -d --wait
+else
+  echo ".env was not rewritten (inode $before): stack not recreated. Read the startup script's output above, or the boot log: sudo journalctl -u google-startup-scripts.service --no-pager | grep brt-startup" >&2
+fi
+```
+
+Then destroy the old version: disabled versions still bill, and a destroyed one cannot be read again, so check the stack first. List the versions with `gcloud secrets versions list <secret> --project=boston-resilience-twin` and run `gcloud secrets versions destroy <number> --secret=<secret> --project=boston-resilience-twin`. A leaked value is rotated the same way.
+
+- **`airflow-postgres-password`** (DAGs paused and no active run, as in the migration step 1): add the new version first, then change the password in the database from that version, then recreate. The value is never held only in a shell variable: it is in Secret Manager before anything uses it, so a failed step is repeated from the secret.
+  1. From the laptop, add the new version. `.env` does not change until the render reruns, so nothing breaks yet:
+
+     ```bash
+     openssl rand -hex 24 | tr -d '\n' | gcloud secrets versions add airflow-postgres-password --project=boston-resilience-twin --data-file=-
+     ```
+
+  2. On the VM, read it back and run `ALTER USER`: the command from migration step 2, unchanged (it refuses an empty value or one that is not letters and digits, and the password goes through stdin only).
+  3. The closing commands. Until they run, the containers still hold connections made with the old password. If step 2 fails, do not run them: fix the cause and repeat step 2, which reads the same version.
+  4. Destroy the old version (the closing paragraph).
+
+- **`airflow-jwt-secret`** and **`airflow-api-secret-key`**: only with no active DAG run (the JWT secret signs the tokens running tasks use, the API secret key signs UI sessions; people log in again afterwards). Add a new version with `openssl rand -hex 32 | tr -d '\n' | gcloud secrets versions add <secret> --project=boston-resilience-twin --data-file=-`, then the closing commands.
+- **`airflow-fernet-key`**: in four steps, so nothing stored is ever unreadable.
+  1. Add `new,old` as the version (the first key encrypts, any listed key decrypts):
+
+     ```bash
+     old=$(gcloud secrets versions access latest --secret=airflow-fernet-key --project=boston-resilience-twin)
+     new=$(python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
+     printf '%s,%s' "$new" "$old" | gcloud secrets versions add airflow-fernet-key --project=boston-resilience-twin --data-file=-
+     ```
+
+  2. The closing commands (this recreates the containers with both keys).
+  3. On the VM: `sudo docker compose exec -T airflow-scheduler airflow rotate-fernet-key`.
+  4. Add `new` alone: `printf '%s' "$new" | gcloud secrets versions add airflow-fernet-key --project=boston-resilience-twin --data-file=-; unset old new`, then the closing commands again. Destroy both older versions (the old key alone and `new,old`). If the laptop shell was closed since step 1, `new` is gone from the shell; recover it from the latest version, which is still `new,old` (do this before adding the new version): `new=$(gcloud secrets versions access latest --secret=airflow-fernet-key --project=boston-resilience-twin | cut -d, -f1)`.
+- **`airflow-admin-password`**: add a new version (`openssl rand -hex 24 | tr -d '\n' | gcloud secrets versions add airflow-admin-password --project=boston-resilience-twin --data-file=-`), run the reset command from migration step 5 on the VM, then the closing commands (they keep `.env` equal to the secret; the admin user itself only changes through the reset command).
+
+**Test the render on a laptop** (no root, no Docker, no cloud call): `Deployment/terraform/README.md` ("Testing the .env render") shows the stub that drives it.
+
+### After a VM start
+
+Nothing to do. The services use `restart: unless-stopped`, so Docker brings them back at boot, and the stack is healthy about 1 minute after the VM starts. Check with:
+
+```bash
+cd /opt/boston-resilience-twin && sudo docker compose ps
+```
+
+All four services (postgres, airflow-apiserver, airflow-scheduler, airflow-dag-processor) should show `(healthy)`.
+
+**Stop the VM, never the containers.** Running `docker compose stop` or `down` before a VM stop marks the containers as stopped by hand, and they stay down after the next start. If that happens, run `sudo docker compose up -d --build --wait`.
+
+### Open the UI (laptop)
+
+The API server listens on the VM's `127.0.0.1:8080` only, and no firewall rule opens 8080. Open a tunnel and leave its terminal running:
+
+```bash
+gcloud compute ssh airflow-vm --zone=us-east1-b -- -N -L 18080:localhost:8080
+```
+
+Then browse to `http://localhost:18080` and log in as `airflow` with the password in the Secret Manager secret `airflow-admin-password` (ADR-034). Read it on the VM, where `gcloud` runs as `airflow-vm-sa`: `gcloud secrets versions access latest --secret=airflow-admin-password --project=boston-resilience-twin`. Team members hold no grant on that slot, but this is not limited to people with sudo: any process on the VM, container tasks included, can get `airflow-vm-sa`'s token from the metadata server and read the slot. That adds no new exposure, since those processes can already read every slot `airflow-vm-sa` can, and the same values are in `.env`. Port 18080 avoids your local stack's 8080. Ctrl+C closes the tunnel. Health without a browser: `curl -s http://localhost:18080/api/v2/monitor/health`.
+
+### Update after a merge to main
+
+```bash
+sudo -u airflow git -C /opt/boston-resilience-twin pull --ff-only
+cd /opt/boston-resilience-twin && sudo docker compose up -d --build --wait
+```
+
+`Data-Pipeline/` is mounted as a directory (ADR-029), so the containers see the pulled files at once. The second line is needed only when `docker-compose.yaml`, the image inputs (`airflow.Dockerfile`, `Data-Pipeline/requirements.txt`) or `.dvcignore` changed, because `.dvcignore` is still a single-file mount. It reads the `.env` the startup script rendered. The VM runs `main` only. Test branches on your laptop.
+
+### Run a DAG from the CLI
+
+```bash
+cd /opt/boston-resilience-twin
+sudo docker compose exec airflow-scheduler airflow dags unpause <dag_id>
+sudo docker compose exec airflow-scheduler airflow dags trigger <dag_id>
+sudo docker compose exec airflow-scheduler airflow dags list-runs <dag_id>
+```
+
+New DAGs start paused (`DAGS_ARE_PAUSED_AT_CREATION`), and a run triggered on a paused DAG stays `queued`.
+
+A full build of `daily_pipeline` on a fresh airflow-vm (e2-medium, empty `Data-Pipeline/data/`, `main` at `1a46550`, started 2026-11-07 01:59 UTC) takes about 34 minutes: 4.5 to download everything (1.7 GB of 311 files), 7 for `validate_raw`, 5.5 for the 12 legacy years, 2 for merging, combining, `spatial_join` and `daily_counts`, 7 for labels, features and `validate_processed`, 7.5 for statistics and bias slicing, and under 1 for `push_data`. A second full build right after takes about 26 minutes, since the downloads skip what is settled, and writes byte-identical outputs to `interim/` and `processed/` (#39). Memory is tightest while `schema_and_statistics` and `bias_slicing` run together: 42 MB available at the low point of the first build, with no task killed.
+
+These times predate #107. A first build now also fetches the alert bulletins (1,134 on 2026-11-11) ("Alert history" in [Weather and tide downloads](data-pipeline.md#weather-and-tide-downloads)), about 20 minutes by that estimate, not yet timed on the VM. The downloads run side by side before `validate_raw`, so `ingest_alert_history` becomes the longest of them, and a first build should take about 15 minutes more, roughly 50 in all. A second build fetches only new bulletins, so its time should not change.
+
+### Troubleshooting
+
+- **Triggerer shows red in the UI's health panel.** Expected: the stack has no triggerer service (ADR-016).
+- **SSH stalls after "Server accepts key".** Your laptop's ssh-agent has the key but it is locked. Run `ssh-add ~/.ssh/google_compute_engine` on the laptop, then retry.
+- **A task is OOM-killed or the scheduler restarts.** With the stack idle, the VM has about 2.5 GB free and no swap. Check `sudo docker inspect -f '{{.Name}} restarts={{.RestartCount}} oom={{.State.OOMKilled}}' $(sudo docker compose ps -aq)` and `free -m`.
+- **`gcloud compute ssh` offers to create an SSH key.** You ran it on the VM itself. The prompt shows where you are: `@airflow-vm` is the VM.
+
+### Memory budget on airflow-vm
+
+The budget and its reasons: ADR-031 (it amends ADR-016's parallelism note by reference). Measured in run `mem-baseline-20261110` on airflow-vm (e2-medium, us-east1-b) at main `e200b8c`: a full build from 2026-11-10 01:59:37 to 02:25:16 UTC (25 min 39 s).
+
+**The budget.** Limits are set per service in `docker-compose.yaml`, so laptops get them too:
+
+| Service | Setting |
+|---|---|
+| airflow-scheduler | `mem_limit: 2560m` (tasks run here) |
+| airflow-dag-processor | `mem_limit: 640m` |
+| airflow-apiserver | `mem_limit: 512m` |
+| airflow-init | `mem_limit: 768m` |
+| postgres | no limit; `oom_score_adj: -500`, so the kernel kills a task before the database |
+
+`AIRFLOW__CORE__PARALLELISM` stays 4. Four tasks share the one-slot pool `heavy_memory`: `ingest_alert_history`, `ingest_static_layers`, `schema_and_statistics` and `bias_slicing` (the constant `HEAVY_MEMORY_TASKS` in `daily_pipeline.py`). `airflow-init` creates the pool on every start (`airflow pools set` updates an existing pool). With the pool, run 2 took 25 min 00 s, 39 s faster than the baseline, because the heavy tasks no longer contend.
+
+If the pool does not exist, the scheduler does not run the tasks that name it: it logs `Tasks using non-existent pool 'heavy_memory' will not be scheduled` (Airflow 3.3.2, `jobs/scheduler_job_runner.py`, line 788), and the run waits without failing. Fix: `docker compose run --rm airflow-init`.
+
+Baseline lows, before the pool and the limits (MiB available, 3908 MiB host, no swap):
+
+| Stage | Low |
+|---|---|
+| ingest, 4 downloads in parallel | 509 |
+| validate_raw | 1807 |
+| legacy parse, 4-wide | 1074 |
+| merge, combine, join, counts | 623 (combine_311) |
+| labels and features | 1726 |
+| validate_processed | 723 |
+| schema_and_statistics and bias_slicing overlapping (before the pool) | 81 |
+| bias_slicing alone | 1514 |
+| push_data | 2211 |
+
+Container peaks before the limits (`memory.peak`, includes page cache): scheduler 2805 MiB, dag-processor 446, apiserver 380, postgres 89. With the limits in place, the scheduler's `memory.peak` reads about its limit once page cache fills, so judge it by the anonymous peak. With the pool and the limits (run `mem-20261110`, `ba08086`, 2026-11-10): host low 463 MiB (485 MB) for about 3 s during `combine_311` alone, 15 MB short of the 500 MB target and accepted (ADR-031); scheduler anonymous peak 2219 MiB; `oom_kill 0` in every container; 1.58 s stalled for memory. The `combine_311` window varies by about 160 MiB between runs (623 MiB in the baseline).
+
+**When to re-measure.** A service or DAG joins the VM, a task becomes heavy (it needs about 1 GiB or more), or a check below fails. A new heavy task also joins the pool and its constant.
+
+**Pass rule.** All of these:
+
+- a host low of at least 450 MiB available (the target is 500 MB; run 2 measured 463 MiB, accepted short of target in ADR-031)
+- the scheduler's anonymous peak below its 2560m limit (flag it if it is within 250 MiB)
+- `oom_kill 0` in every container
+- the scheduler's `memory.pressure` full total under 10 s for the build
+
+A single low under 450 MiB is re-run once before it counts, because the `combine_311` window varied by about 160 MiB between runs.
+
+`docker inspect`'s `OOMKilled` reports only a container's main process. A task killed inside the scheduler shows up only as `oom_kill` in the scheduler's `memory.events`.
+
+**How to re-measure.** On the VM, from `/opt/boston-resilience-twin`. Start from freshly created containers, so `memory.peak`, `memory.events` and `memory.pressure` cover this build only:
+
+```bash
+sudo docker compose up -d --force-recreate --wait
+```
+
+Start the sampler. Every 1 s it logs host available memory and the scheduler's anonymous memory, plus the top processes when available memory is low. Every ~5 s it logs each container. Times are UTC.
+
+```bash
+cat > /tmp/memsample.sh <<'EOF'
+#!/bin/bash
+S=/sys/fs/cgroup/system.slice/docker-$(docker inspect -f '{{.Id}}' boston-resilience-twin-airflow-scheduler-1).scope
+( while true; do
+    a=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo)
+    n=$(awk '/^anon / {print int($2/1048576)}' "$S/memory.stat")
+    echo "$(date -u +%T) avail=$a sched_anon=$n"
+    if [ "$a" -lt 1500 ]; then
+      echo "$(date -u +%T) top $(ps -eo rss=,args= --sort=-rss | head -5 | awk '{printf "%dMiB:%s | ", $1/1024, substr($0, index($0,$2), 60)}')"
+    fi
+    sleep 1
+  done ) &
+while true; do
+  echo "$(date -u +%T) $(docker stats --no-stream --format '{{.Name}}={{.MemUsage}}' \
+    | sed -e 's/boston-resilience-twin-//' -e 's/-1=/=/' -e 's| / .*||' | tr '\n' ' ')"
+  sleep 3
+done
+EOF
+chmod +x /tmp/memsample.sh
+sudo nohup /tmp/memsample.sh > /tmp/mem.log 2>&1 &
+```
+
+Trigger a full build:
+
+```bash
+sudo docker compose exec -T airflow-scheduler airflow dags unpause daily_pipeline
+sudo docker compose exec -T airflow-scheduler airflow dags trigger daily_pipeline -r mem-<yyyymmdd>
+```
+
+When every task shows success: stop the sampler, keep its log, then read the host low, the scheduler's anonymous peak, each container's counters, and the task timeline that pins which tasks were running at the low:
+
+```bash
+sudo pkill -f memsample.sh
+cp /tmp/mem.log ~/                  # /tmp is cleared on every boot
+grep -o '^[0-9:]* avail=[0-9]*' ~/mem.log | sort -t= -k2 -n | head -5
+grep -o 'sched_anon=[0-9]*' ~/mem.log | cut -d= -f2 | sort -n | tail -1
+for c in $(sudo docker compose ps -q); do
+  s=/sys/fs/cgroup/system.slice/docker-$(sudo docker inspect -f '{{.Id}}' $c).scope
+  echo "$(sudo docker inspect -f '{{.Name}}' $c) peak=$(( $(cat $s/memory.peak) / 1048576 ))MiB $(grep -E '^(max|oom_kill) ' $s/memory.events | tr '\n' ' ')stall_full_us=$(awk '/^full/ {sub("total=","",$5); print $5}' $s/memory.pressure)"
+done
+sudo docker compose exec -T airflow-scheduler airflow tasks states-for-dag-run daily_pipeline mem-<yyyymmdd> \
+  | awk -F'|' 'NR>2 && $4 ~ /[a-z]/ {gsub(/ /,"",$3); gsub(/ /,"",$5); gsub(/ /,"",$6); gsub(/ /,"",$7); print substr($5,12,8), substr($6,12,8), $3, $7}' | sort
+```
+
+`memory.peak` resets when a container restarts, so read it before any restart (`docker compose up`, `down` or a VM stop). Stop the VM afterwards (ADR-029):
+
+```bash
+gcloud compute instances stop airflow-vm --zone=us-east1-b
+```
