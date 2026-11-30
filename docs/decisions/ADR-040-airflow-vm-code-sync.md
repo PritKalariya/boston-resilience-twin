@@ -7,7 +7,7 @@
 
 ## Context
 
-The evening run (#162) runs `daily_pipeline` on airflow-vm at 18:05 Boston. Until now the VM's checkout changed only when someone with sudo pulled by hand. A merge to `main` reached the evening run only if a person remembered, and a merge that changed the Airflow image's inputs also needed a rebuild by hand.
+The evening run (#162) will run `daily_pipeline` on airflow-vm at 18:05 Boston, on the schedule that part 2 of #162 sets. Until now the VM's checkout changed only when someone with sudo pulled by hand. A merge to `main` reached the evening run only if a person remembered, and a merge that changed the Airflow image's inputs also needed a rebuild by hand.
 
 These facts shape the decision:
 - **ADR-029.** The startup script runs as root on every boot, and it never pulls or runs `docker compose up`. `Data-Pipeline/` is a directory mount, so a pull reaches the containers at once. `.dvcignore` is a single-file mount, bound by inode, so a change to it reaches a container only when the container is recreated.
@@ -31,7 +31,7 @@ These facts shape the decision:
    - `TimeoutStartSec=60min` is the backstop.
 3. **The sync, in order:**
    1. **Branch check.** The checkout must be on `main`.
-   2. **Wait for a running run.** If a `daily_pipeline` run is in progress, the whole sync waits for the next 17:00, with an alert. If the scheduler is down, nothing is running and the sync goes on. If the runs cannot be read, the sync waits.
+   2. **Wait for a run.** If a `daily_pipeline` run is queued or in progress, the whole sync waits for the next 17:00, with an alert. A queued run counts, since it starts on its own. If the scheduler is down, nothing is running and the sync goes on. If the runs cannot be read, the sync waits.
    3. **Pull.** `git pull --ff-only origin main`, as `airflow`. A pull that cannot fast-forward changes nothing.
    4. **Plan** from the commit the stack was last built from, kept in `/var/lib/brt-code-sync/built`:
       - a change to `docker-compose.yaml`, `airflow.Dockerfile`, `airflow.Dockerfile.dockerignore`, a file the Dockerfile copies, or any `requirements*` file: rebuild;
@@ -46,7 +46,7 @@ These facts shape the decision:
       A run that started during the build postpones the recreate to the next 17:00. `.env` must exist and not be empty (ADR-034). A good rebuild is followed by `docker image prune -f`.
    6. **Record.** The record moves to the new commit only after a good rebuild, or when nothing needed one. So a rebuild that waited or failed is planned, and alerted, again at every 17:00 until it goes through.
 4. **Alerts.**
-   - Every failure goes to the journal (`journalctl -u brt-code-sync.service`): a step that fails, any other error ("failed unexpectedly"), and a record that cannot be written. That last one exits 0, since the sync's work stands.
+   - Every failure goes to the journal (`journalctl -u brt-code-sync.service`): a step that fails, any other error ("failed unexpectedly"), and a record that cannot be written. That last one exits 0, since the sync's work stands, and its alert says what the next sync does without the record (Consequences).
    - The same alert goes to Slack only once two things are true: the `slack-alert-webhook` secret has a version, and the boot render has written `SLACK_ALERT_WEBHOOK` into `.env`.
    - The service reads the webhook from `.env` as root and never logs it.
 5. **Trust.** What runs as root on airflow-vm is whatever `main` holds at 17:00.
@@ -60,14 +60,16 @@ These facts shape the decision:
 | Pull and rebuild by hand after each merge | $0 | None up front | A forgotten pull runs old code at 18:05; a missed rebuild runs new code on an old image |
 | A GitHub Actions job that deploys over SSH | $0 | An SSH key or IAP tunnel, plus a CI secret | A root credential for the VM sits in CI, and the job fails whenever the VM is stopped |
 | Pull in `startup.sh`, at boot | $0 | Low | The VM rarely reboots during the live run, so a merge waits for a restart; ADR-029 keeps the boot script to provisioning |
-| Rebuild at every sync, whatever changed | A cached build and a compose pass every evening | Lower | No record of what the image was built from, so a failed build looks the same as a finished one |
+| Rebuild at every sync, whatever changed | $0, but a cached build and a compose pass before every evening run, even when nothing changed | Lower: no record and no plan | As the chosen option: a failed build alerts, and the next evening tries again |
+| `Persistent=true`, or a sync at boot, so a VM started after 17:00 still syncs | $0 | Low | The sync starts whenever the VM boots, which can be just before or during the 18:05 run, and a rebuild's build then shares the e2-medium's memory with the run; the runbook's manual start lets an operator pick the moment instead |
 
 ## Consequences
 
 - **ADR-029.** "It does not ... run `docker compose up`" and the runbook's "never pulls" now hold for the startup script only. The timer it installs pulls `main` and runs compose.
 - **ADR-034.** "It never starts or restarts compose" still holds for the render. The timer runs compose only when the stack's inputs change on `main`, never because `.env` changed, so a changed secret still needs the runbook's recreate. A root service on the host now also reads `.env`, for the webhook.
-- **The first sync after the apply rebuilds and recreates every container,** because there is no record yet.
-- **Manual changes can still hit a run.** An operator's manual pull or rebuild can still swap the code under a running run, so the runbook says to check for a run first.
+- **The first sync after the apply rebuilds and recreates every container,** Postgres included, because there is no record yet.
+- **A record that cannot be written repeats the rebuild.** The sync alerts and exits 0, and the record stays as it was. With no record, every 17:00 then rebuilds and recreates every container, Postgres included, until the record can be written (a full disk, or a broken `/var/lib/brt-code-sync`). With an older one, the next sync plans from it.
+- **Manual changes can still hit a run.** An operator's manual pull or rebuild can still swap the code under a run, so the runbook says to check for a running or queued run first.
 - **A late start runs old code.** A VM started after 17:00 runs that evening on the code it last pulled, unless an operator starts the service by hand.
 - **One limit is untimed.** The 5-minute limit on `up -d --wait` has not been timed on the VM. If it is too short, the cost is one false alert and a retry the next evening that changes nothing.
 
