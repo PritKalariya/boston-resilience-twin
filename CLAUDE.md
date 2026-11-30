@@ -92,6 +92,7 @@ Commands live in the READMEs and the runbook, not here. Use only commands docume
 | Training stage in DVC, tuning runs | `docs/runbook.md` "Training stage (DVC, #107)", "Hyperparameter tuning (#109)" |
 | Gates, registry push, champion, rollback | `Model-Development/README.md` "Model registry: push, champion and rollback (M8)"; `docs/runbook.md` "Model registry (#111, ADR-006)", "dvc.lock check (#111)" |
 | Training image, workflow steps, local chain, Slack notice | `Model-Development/README.md` "Run it without our cloud", "Model CI/CD pipeline and training image"; `docs/runbook.md` "Model CI/CD pipeline (#123)", "A Slack alert did not arrive" |
+| Monitor workflow, retrain dispatch | `Monitoring/README.md`; `docs/runbook.md` "Monitor workflow (#163)" |
 | MLflow server and local store | `Model-Development/README.md` "MLflow tracking server (M1)"; `docs/runbook.md` "MLflow tracking server (#104)", "MLflow tracking (#107)" |
 | Terraform, VM power, Airflow on the VM | `docs/runbook.md` "Project 1 infrastructure (Terraform)", "Project 2 infrastructure (Terraform)", "Stop the VM when idle", "Airflow on the VM"; `Deployment/terraform/README.md` "Testing the .env render" |
 

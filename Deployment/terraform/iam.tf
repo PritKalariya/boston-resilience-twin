@@ -49,6 +49,24 @@ resource "google_storage_bucket_iam_member" "ci_data_bucket_reader" {
   member = "serviceAccount:${each.value}"
 }
 
+# #163, ADR-037 decisions 4 and 8: the monitor workflow (.github/workflows/monitor.yml) runs as ci-writer
+# and writes the monitoring outputs and decisions under monitoring/ (#169, #170). objectUser, not
+# objectCreator: monitoring/decisions/latest.json and a rerun of the same date replace objects, which
+# create alone cannot. Conditioned to objects under monitoring/, so the grant reaches nothing else in the
+# bucket (the DVC remote, forecasts, manifests). Reads and listing come from the objectViewer grant above.
+# The condition needs uniform bucket-level access, which the data bucket has.
+resource "google_storage_bucket_iam_member" "ci_writer_monitoring" {
+  bucket = google_storage_bucket.data.name
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:ci-writer@boston-resilience-twin-p2.iam.gserviceaccount.com"
+
+  condition {
+    title       = "monitoring-prefix-only"
+    description = "Create, replace and delete objects under monitoring/ only (#163, ADR-037)."
+    expression  = "resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.data.name}/objects/monitoring/\")"
+  }
+}
+
 # --- Model service runtime account (#161, ADR-038) ---------------------------
 
 # brt-serving (project 2) reads forecasts for the map. Objects under forecasts/ only: the service reads

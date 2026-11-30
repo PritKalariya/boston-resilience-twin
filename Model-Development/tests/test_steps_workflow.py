@@ -38,7 +38,8 @@ def step(steps, name_start: str) -> dict:
 def test_stub_outcome_is_gone():
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "STUB_OUTCOME" not in text and "stub_outcome" not in text.replace("stubs", "")
-    assert yaml.safe_load(text)[True]["workflow_dispatch"] is None  # no inputs
+    # The only dispatch inputs are the retrain's reason and manifest (#163); Monitoring/tests checks them.
+    assert set(yaml.safe_load(text)[True]["workflow_dispatch"]["inputs"]) == {"reason", "manifest"}
 
 
 def test_permissions_are_read_only_except_the_token_of_the_pipeline_job(workflow):
