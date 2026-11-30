@@ -1877,10 +1877,11 @@ The VM's startup script (`Deployment/terraform/startup.sh`, set as the `startup-
 
 1. Add the five `airflow-*` values to Secret Manager first ("Secrets on the VM", "Generating and adding values"). Without them the script stops at the `.env` step and the stack has no `.env`. Compose would then start on the dev defaults (`airflow`/`airflow`), which is why step 3 refuses to start without one.
 
-2. After `terraform apply`, check the startup log. Every line starts with `brt-startup:`, the `.env` line says `rendered /opt/boston-resilience-twin/.env: 11 keys`, and the last line is `brt-startup: done`:
+2. After `terraform apply`, check the startup log and the code-sync timer. Every log line starts with `brt-startup:`, the `.env` line says `rendered /opt/boston-resilience-twin/.env: 10 keys`, and the last line is `brt-startup: done`. A failed timer install only logs `warning: brt-code-sync.timer is not installed`, so also check that `list-timers` shows a NEXT time (17:00 Boston), not `n/a` or `0 timers listed`:
 
    ```bash
    sudo journalctl -u google-startup-scripts.service --no-pager | grep brt-startup
+   systemctl list-timers brt-code-sync.timer
    ```
 
    The script waits up to 10 minutes for apt's lock, because automatic updates hold it on first boot. A line starting `brt-startup: error:` names the problem (for a secret, its name, never its value); fix it, then rerun the script (step 4).
@@ -1976,7 +1977,7 @@ The `python` line needs `cryptography` (the repo venv has it). Without it, use t
    sudo google_metadata_script_runner startup
    ```
 
-   The script's output ends with `rendered ... 11 keys`.
+   The script's output ends with `rendered ... 10 keys`.
 
 4. Recreate the containers only if `.env` was rewritten (its inode changed from `$before`); otherwise stop and read the startup output above (the closing commands under "Rotation" do steps 3 and 4 together):
 
@@ -2090,6 +2091,12 @@ All four services (postgres, airflow-apiserver, airflow-scheduler, airflow-dag-p
 
 **Stop the VM, never the containers.** Running `docker compose stop` or `down` before a VM stop marks the containers as stopped by hand, and they stay down after the next start. If that happens, run `sudo docker compose up -d --build --wait`.
 
+**A start after 17:00 runs that evening on old code.** The code-sync timer ("Update after a merge to main") runs at 17:00 Boston and does not catch up at boot. A VM started after 17:00 runs that evening's 18:05 run on the code it last pulled. To sync first, start the service by hand; it waits if a run is already in progress:
+
+```bash
+sudo systemctl start brt-code-sync.service
+```
+
 ### Open the UI (laptop)
 
 The API server listens on the VM's `127.0.0.1:8080` only, and no firewall rule opens 8080. Open a tunnel and leave its terminal running:
@@ -2102,7 +2109,16 @@ Then browse to `http://localhost:18080` and log in as `airflow` with the passwor
 
 ### Update after a merge to main
 
-The VM updates itself at 17:30 Boston, before the 18:05 evening run: `brt-code-sync.timer`, which the startup script installs (ADR-029, note of 2026-11-25), runs `Data-Pipeline/scripts/code_sync.py`. It pulls `main` and rebuilds the stack only when the second line below is needed, and alerts Slack when anything fails. While a `daily_pipeline` run is in progress it waits for the next 17:30, so a run never has its code changed under it. It builds the image before it recreates the containers, so a build never stops a run, and it records the commit the stack was last built from (`/var/lib/brt-code-sync/built`), so a rebuild that waited or failed is tried again, and alerted again, at every 17:30 until it goes through. A rebuild by hand is picked up at the next 17:30 as a cached one. Check the timer and the last run, or run it now instead of waiting:
+The VM updates itself at 17:00 Boston, so every step ends before the 18:05 evening run (ADR-040):
+- **The timer.** `brt-code-sync.timer`, which the startup script installs, runs `Data-Pipeline/scripts/code_sync.py` with `python3 -B`.
+- **What it does.** It pulls `main` and rebuilds the stack only when the second line below is needed. Every failure alerts, in the journal and, once the webhook secret has a version, in Slack.
+- **It never changes code under a run.** While a `daily_pipeline` run is in progress, it waits for the next 17:00.
+- **A build never stops a run.** It builds the image before it recreates the containers.
+- **A rebuild that waited or failed is retried.** It records the commit the stack was last built from (`/var/lib/brt-code-sync/built`), so that rebuild is tried again, and alerted again, at every 17:00 until it goes through.
+- **With no record, it rebuilds everything.** On the first sync, or with a lost or damaged record, it rebuilds and recreates every container, since nothing says what the image was built from.
+- **A rebuild by hand is picked up as a cached one** at the next 17:00.
+
+Check the timer and the last run, or run it now instead of waiting:
 
 ```bash
 systemctl list-timers brt-code-sync.timer
@@ -2110,14 +2126,26 @@ sudo journalctl -u brt-code-sync.service -n 20 --no-pager
 sudo systemctl start brt-code-sync.service
 ```
 
-By hand, the same two steps:
+By hand, the same two steps. **Unlike the timer, they do not wait for a run, and they swap the code under one.** First check that this prints `No data found`:
+
+```bash
+cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags list-runs daily_pipeline --state running
+```
 
 ```bash
 sudo -u airflow git -C /opt/boston-resilience-twin pull --ff-only
 cd /opt/boston-resilience-twin && sudo docker compose up -d --build --wait
 ```
 
-`Data-Pipeline/` is mounted as a directory (ADR-029), so the containers see the pulled files at once. The second line is needed only when `docker-compose.yaml`, the image inputs (`airflow.Dockerfile`, `Data-Pipeline/requirements.txt`) or `.dvcignore` changed. `.dvcignore` is still a single-file mount, and `up -d` keeps a container whose settings did not change, so after a `.dvcignore` change add `--force-recreate`. It reads the `.env` the startup script rendered. The VM runs `main` only. Test branches on your laptop.
+`Data-Pipeline/` is mounted as a directory (ADR-029), so the containers see the pulled files at once.
+
+The second line is needed only when one of these changed (the rebuild triggers code_sync.py uses):
+- `docker-compose.yaml`;
+- `airflow.Dockerfile` or `airflow.Dockerfile.dockerignore`;
+- a file the Dockerfile copies (today `Data-Pipeline/requirements.txt`), or any `requirements*` file;
+- `.dvcignore`. It is still a single-file mount, and `up -d` keeps a container whose settings did not change, so after a `.dvcignore` change add `--force-recreate`.
+
+The rebuild reads the `.env` the startup script rendered. The VM runs `main` only. Test branches on your laptop.
 
 ### Run a DAG from the CLI
 
