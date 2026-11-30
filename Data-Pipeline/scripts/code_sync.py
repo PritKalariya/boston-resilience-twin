@@ -6,10 +6,10 @@ the VM host as root, with the host's `python3 -B` (so no bytecode is written int
 clone), and so it uses the standard library only (alerts.py and credentials.py, which it imports, do
 too).
 
-1. Wait for a running run. If a daily_pipeline run is in progress, the whole sync waits for the next
+1. Wait for a run. If a daily_pipeline run is queued or in progress, the whole sync waits for the next
    17:00, with an alert: Data-Pipeline/ is a directory mount (ADR-029), so a pull would change the
-   code under the run's later tasks. When the scheduler is not up, nothing is running and the sync
-   goes on. When the runs cannot be read, the sync waits too.
+   code under the run's later tasks, and a queued run starts on its own. When the scheduler is not
+   up, nothing is running and the sync goes on. When the runs cannot be read, the sync waits too.
 2. Pull. As the airflow user that owns the checkout, `git pull --ff-only origin main`. The VM runs
    main only, so a checkout on another branch is an error. A pull that cannot fast-forward, or cannot
    reach GitHub, changes nothing: git leaves HEAD and the working tree as they were. Either way the
@@ -39,7 +39,8 @@ too).
 5. Every failure alerts: always in the journal, and in Slack when the repo's .env has
    SLACK_ALERT_WEBHOOK (the host has no such environment variable; startup.sh renders it from Secret
    Manager). That covers a SyncFailed, any other error ("failed unexpectedly"), and a record that
-   cannot be written, which exits 0 since the sync's work stands. The webhook URL is never printed.
+   cannot be written, which exits 0 since the sync's work stands; its alert says what the next sync
+   does without it. The webhook URL is never printed.
 
     sudo systemctl start brt-code-sync.service     # run it now
     sudo journalctl -u brt-code-sync.service --no-pager
@@ -68,6 +69,9 @@ BRANCH = "main"
 TIMER = "17:00"  # brt-code-sync.timer's OnCalendar time, America/New_York (startup.sh)
 AIRFLOW_USER = "airflow"  # owns the checkout (#60)
 DAG_ID = "daily_pipeline"
+# A queued run starts on its own, so it counts as a run. Queued first: a run that starts between the
+# two checks is then seen in one of them.
+ACTIVE_STATES = ("queued", "running")
 DOCKERFILE = "airflow.Dockerfile"
 # The stack's definition and the Airflow image's build files (ADR-022). image_inputs adds the files
 # the Dockerfile copies.
@@ -226,7 +230,7 @@ def parse_runs(stdout: str) -> list[str]:
             continue
         if isinstance(rows, list):
             return [str(row.get("run_id", "?")) if isinstance(row, dict) else "?" for row in rows]
-    raise SyncFailed(f"could not read the running {DAG_ID} runs from: {first_line(text)}")
+    raise SyncFailed(f"could not read the {DAG_ID} runs from: {first_line(text)}")
 
 
 def scheduler_up(repo: Path, run: Runner) -> bool:
@@ -239,23 +243,28 @@ def scheduler_up(repo: Path, run: Runner) -> bool:
     return bool(result.stdout.strip())
 
 
-def running_runs(repo: Path, run: Runner) -> list[str]:
-    """The daily_pipeline runs in progress; none when the scheduler is not up."""
+def active_runs(repo: Path, run: Runner) -> list[str]:
+    """The daily_pipeline runs queued or in progress, as "<run id> is <state>"; none when the scheduler
+    is not up."""
     if not scheduler_up(repo, run):
         return []
-    args = ["docker", "compose", "exec", "-T", "airflow-scheduler",
-            "airflow", "dags", "list-runs", DAG_ID, "--state", "running", "-o", "json"]
-    result = call(run, args, cwd=repo, timeout=CHECK_TIMEOUT_SECONDS)
-    if result.returncode != 0:
-        reason = last_line(result.stderr) or f"exit {result.returncode}"
-        raise SyncFailed(f"could not check for a running {DAG_ID} run ({reason}); the sync waits for the next {TIMER}")
-    return parse_runs(result.stdout)
+    found = []
+    for state in ACTIVE_STATES:
+        args = ["docker", "compose", "exec", "-T", "airflow-scheduler",
+                "airflow", "dags", "list-runs", DAG_ID, "--state", state, "-o", "json"]
+        result = call(run, args, cwd=repo, timeout=CHECK_TIMEOUT_SECONDS)
+        if result.returncode != 0:
+            reason = last_line(result.stderr) or f"exit {result.returncode}"
+            raise SyncFailed(f"could not check for a {state} {DAG_ID} run ({reason}); the sync waits for the next {TIMER}")
+        found += [f"{run_id} is {state}" for run_id in parse_runs(result.stdout)]
+    return found
 
 
 def wait_for_runs(repo: Path, run: Runner, what: str) -> None:
-    runs = running_runs(repo, run)
+    runs = active_runs(repo, run)
     if runs:
-        raise SyncFailed(f"{DAG_ID} run {', '.join(runs)} is in progress, so {what} waits for the next {TIMER}")
+        raise SyncFailed(f"{DAG_ID} has a run queued or in progress ({'; '.join(runs)}), "
+                         f"so {what} waits for the next {TIMER}")
 
 
 def read_built(state_dir: Path) -> str | None:
@@ -388,8 +397,14 @@ def sync(repo: Path = REPO, run: Runner | None = None, post: Callable[[str, str]
             log.info("stack rebuilt (%s) at %s", mode, new[:7])
         problem = write_built(state_dir, new)
         if problem:
+            # The record stays as it was, and the next sync plans from it.
+            if built is None:
+                then = (f"with no readable record, every {TIMER} rebuilds and recreates every container, "
+                        "Postgres included, until it can be written")
+            else:
+                then = f"the record still says {built[:7]}, so the next sync plans from there and may rebuild again"
             alert(repo, f"the stack is synced at {new[:7]}, but the record of the build could not be written "
-                        f"({problem}), so the next sync may rebuild again; check the disk and {state_dir}", post)
+                        f"({problem}): {then}; check the disk and {state_dir}", post)
         return 0
     except SyncFailed as e:
         alert(repo, str(e), post)

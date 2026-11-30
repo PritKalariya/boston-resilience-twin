@@ -57,7 +57,8 @@ service runs `python3 -B Data-Pipeline/scripts/code_sync.py` (ADR-040).
 
 On a machine with systemd, `systemd-analyze calendar '*-*-* 17:00:00 America/New_York'`
 prints the next run in local time and in UTC, and `systemd-analyze verify` checks both
-files.
+files. `Data-Pipeline/tests/test_code_sync.py` renders the units the same way in CI and
+checks that their time, clone and state folder match `code_sync.py`.
 
 ## Teardown
 

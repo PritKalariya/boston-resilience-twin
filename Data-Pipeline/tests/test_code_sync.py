@@ -1,6 +1,7 @@
 import ast
 import json
 import logging
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -16,11 +17,15 @@ WEBHOOK = "https://hooks.slack.com/services/T000/B000/xyz"
 AS_AIRFLOW = ["runuser", "-u", "airflow", "--", "env", "HOME=/nonexistent"]
 NO_RUNS = "No data found"
 RUNNING = json.dumps([{"dag_id": "daily_pipeline", "run_id": "manual__2026-11-30T17:00:00+00:00", "state": "running"}])
+QUEUED = json.dumps([{"dag_id": "daily_pipeline", "run_id": "manual__2026-11-30T16:59:30+00:00", "state": "queued"}])
 # The one COPY line of the real airflow.Dockerfile, which the test service does not mount.
 REAL_COPY = "COPY --chown=airflow:0 Data-Pipeline/requirements.txt /opt/airflow/requirements.txt\n"
 PS = ["docker", "compose", "ps", "--status", "running", "--quiet", "airflow-scheduler"]
+LIST_QUEUED = ["docker", "compose", "exec", "-T", "airflow-scheduler",
+               "airflow", "dags", "list-runs", "daily_pipeline", "--state", "queued", "-o", "json"]
 LIST_RUNS = ["docker", "compose", "exec", "-T", "airflow-scheduler",
              "airflow", "dags", "list-runs", "daily_pipeline", "--state", "running", "-o", "json"]
+CHECK = [PS, LIST_QUEUED, LIST_RUNS]  # one run check
 BUILD = ["docker", "compose", "build"]
 UP = ["docker", "compose", "up", "-d", "--wait"]
 PRUNE = ["docker", "image", "prune", "-f"]
@@ -31,15 +36,17 @@ def done(args, returncode=0, stdout="", stderr=""):
 
 
 class Host:
-    """A scripted VM host: answers each command code_sync runs and records it. `runs` gives the
-    list-runs answers in order (the last one repeats); `unknown` holds commits git does not know."""
+    """A scripted VM host: answers each command code_sync runs and records it. `runs` and `queued` give
+    the running and the queued list-runs answers in order (the last one repeats); `unknown` holds commits
+    git does not know."""
 
     def __init__(self, *, branch="main", head=OLD, new=NEW, pull_error="", changed=(), up=True,
-                 runs=(NO_RUNS,), runs_error="", ps_error="", build_error="", build_timeout=False,
-                 up_error="", unknown=()):
+                 runs=(NO_RUNS,), runs_error="", queued=(NO_RUNS,), queued_error="", ps_error="",
+                 build_error="", build_timeout=False, up_error="", unknown=()):
         self.branch, self.head, self.new = branch, head, new
         self.pull_error, self.changed = pull_error, list(changed)
         self.up, self.runs, self.runs_error, self.ps_error = up, list(runs), runs_error, ps_error
+        self.queued, self.queued_error = list(queued), queued_error
         self.build_error, self.build_timeout, self.up_error = build_error, build_timeout, up_error
         self.unknown = set(unknown)
         self.calls = []
@@ -69,6 +76,10 @@ class Host:
             if self.runs_error:
                 return done(args, 1, stderr=self.runs_error)
             return done(args, stdout=self.runs.pop(0) if len(self.runs) > 1 else self.runs[0])
+        if args == LIST_QUEUED:
+            if self.queued_error:
+                return done(args, 1, stderr=self.queued_error)
+            return done(args, stdout=self.queued.pop(0) if len(self.queued) > 1 else self.queued[0])
         if args == BUILD:
             if self.build_timeout:
                 raise subprocess.TimeoutExpired(args, kwargs["timeout"])
@@ -172,7 +183,7 @@ def test_up_to_date_builds_nothing(repo, state, caplog):
     host = Host(new=OLD)
     with caplog.at_level(logging.INFO):
         assert sync(repo, run=host, post=recorder(), state_dir=state) == 0
-    assert host.docker() == [PS, LIST_RUNS]  # only the run check
+    assert host.docker() == CHECK  # only the run check
     assert "main is up to date at aaaaaaa" in caplog.text
     assert built(state) == OLD
 
@@ -189,7 +200,7 @@ def test_a_code_only_change_needs_no_rebuild_and_moves_the_record(repo, state, c
     post = recorder()
     with caplog.at_level(logging.INFO):
         assert sync(repo, run=host, post=post, state_dir=state) == 0
-    assert host.docker() == [PS, LIST_RUNS]
+    assert host.docker() == CHECK
     assert post.sent == []
     assert "2 files changed since the build at aaaaaaa: none" in caplog.text
     assert built(state) == NEW
@@ -198,7 +209,7 @@ def test_a_code_only_change_needs_no_rebuild_and_moves_the_record(repo, state, c
 def test_an_image_change_builds_then_checks_for_a_run_then_recreates(repo, state):
     host = Host(changed=["Data-Pipeline/requirements.txt"])
     assert sync(repo, run=host, post=recorder(), state_dir=state) == 0
-    assert host.docker() == [PS, LIST_RUNS, BUILD, PS, LIST_RUNS, UP, PRUNE]
+    assert host.docker() == [*CHECK, BUILD, *CHECK, UP, PRUNE]
     assert all(kwargs["cwd"] == repo for args, kwargs in host.calls if args[0] == "docker")
     timeouts = {tuple(args[:3]): kwargs["timeout"] for args, kwargs in host.calls if args[0] == "docker"}
     assert timeouts[("docker", "compose", "build")] == code_sync.BUILD_TIMEOUT_SECONDS
@@ -218,20 +229,30 @@ def test_a_running_run_postpones_the_whole_sync(repo, state):
     post = recorder()
     assert sync(repo, run=host, post=post, state_dir=state) == 1
     assert not host.pulled() and host.head == OLD
-    assert host.docker() == [PS, LIST_RUNS]
-    assert ("daily_pipeline run manual__2026-11-30T17:00:00+00:00 is in progress, "
+    assert host.docker() == CHECK
+    assert ("daily_pipeline has a run queued or in progress (manual__2026-11-30T17:00:00+00:00 is running), "
             "so the pull waits for the next 17:00") in post.sent[0][1]
+
+
+# Review of #200, round 3 (Prit, for Srikar): a queued run starts on its own, so it waits the sync too.
+def test_a_queued_run_postpones_the_whole_sync(repo, state):
+    host = Host(changed=["Data-Pipeline/scripts/feature_table.py"], queued=(QUEUED,))
+    post = recorder()
+    assert sync(repo, run=host, post=post, state_dir=state) == 1
+    assert not host.pulled() and host.docker() == CHECK
+    assert "(manual__2026-11-30T16:59:30+00:00 is queued), so the pull waits for the next 17:00" in post.sent[0][1]
 
 
 def test_with_the_stack_down_nothing_runs_and_the_pull_goes_ahead(repo, state):
     host = Host(up=False, changed=["Data-Pipeline/scripts/feature_table.py"])
     assert sync(repo, run=host, post=recorder(), state_dir=state) == 0
     assert host.pulled()
-    assert LIST_RUNS not in host.docker()  # no scheduler to ask
+    assert LIST_QUEUED not in host.docker() and LIST_RUNS not in host.docker()  # no scheduler to ask
 
 
 @pytest.mark.parametrize("host_args, message", [
     ({"runs_error": 'service "airflow-scheduler" is restarting\n'}, "could not check for a running daily_pipeline run"),
+    ({"queued_error": 'service "airflow-scheduler" is restarting\n'}, "could not check for a queued daily_pipeline run"),
     ({"ps_error": "Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n"},
      "could not tell whether the stack is up"),
 ])
@@ -248,9 +269,18 @@ def test_a_run_started_during_the_build_postpones_only_the_recreate(repo, state)
     host = Host(changed=["Data-Pipeline/requirements.txt"], runs=(NO_RUNS, RUNNING))
     post = recorder()
     assert sync(repo, run=host, post=post, state_dir=state) == 1
-    assert host.docker() == [PS, LIST_RUNS, BUILD, PS, LIST_RUNS]  # built, not recreated
+    assert host.docker() == [*CHECK, BUILD, *CHECK]  # built, not recreated
     assert "so the recreate (the image is built) waits for the next 17:00" in post.sent[0][1]
     assert built(state) == OLD  # still due
+
+
+def test_a_run_queued_during_the_build_postpones_only_the_recreate(repo, state):
+    host = Host(changed=["Data-Pipeline/requirements.txt"], queued=(NO_RUNS, QUEUED))
+    post = recorder()
+    assert sync(repo, run=host, post=post, state_dir=state) == 1
+    assert host.docker() == [*CHECK, BUILD, *CHECK] and not host.ups()
+    assert "is queued), so the recreate (the image is built) waits for the next 17:00" in post.sent[0][1]
+    assert built(state) == OLD
 
 
 # Review of #200, finding 1: a postponed or failed rebuild is retried until it goes through.
@@ -322,7 +352,7 @@ def test_a_missing_record_rebuilds_and_recreates(repo, tmp_path, caplog):
     host = Host(new=OLD)  # nothing new on main either
     with caplog.at_level(logging.INFO):
         assert sync(repo, run=host, post=recorder(), state_dir=fresh) == 0
-    assert host.docker() == [PS, LIST_RUNS, BUILD, PS, LIST_RUNS, UP + ["--force-recreate"], PRUNE]
+    assert host.docker() == [*CHECK, BUILD, *CHECK, UP + ["--force-recreate"], PRUNE]
     assert "no record of the last build" in caplog.text
     assert not any("diff" in args for args, _ in host.calls)  # nothing to diff from
     assert built(fresh) == OLD
@@ -367,13 +397,25 @@ def test_a_record_that_cannot_be_written_alerts_and_the_next_sync_still_rebuilds
     assert day2.ups() == [UP + ["--force-recreate"]]  # rebuilt: no record says it was built before
     [(_, message)] = post.sent
     assert "the stack is synced at bbbbbbb, but the record of the build could not be written" in message
+    # Review of #200, round 3 (Prit): the alert says what that costs until the record can be written.
+    assert ("with no readable record, every 17:00 rebuilds and recreates every container, "
+            "Postgres included, until it can be written") in message
+
+
+def test_a_record_that_cannot_be_replaced_alerts_with_the_older_one(repo, state, monkeypatch):
+    monkeypatch.setattr(code_sync, "write_built", lambda state_dir, commit: "[Errno 28] No space left on device")
+    post = recorder()
+    assert sync(repo, run=Host(changed=["Data-Pipeline/requirements.txt"]), post=post, state_dir=state) == 0
+    [(_, message)] = post.sent
+    assert ("could not be written ([Errno 28] No space left on device): the record still says aaaaaaa, "
+            "so the next sync plans from there and may rebuild again") in message
 
 
 def test_a_failed_pull_alerts_and_touches_nothing(repo, state):
     host = Host(pull_error="fatal: Not possible to fast-forward, aborting.\n")
     post = recorder()
     assert sync(repo, run=host, post=post, state_dir=state) == 1
-    assert host.docker() == [PS, LIST_RUNS]
+    assert host.docker() == CHECK
     assert not any("diff" in args for args, _ in host.calls)
     [(url, message)] = post.sent
     assert url == WEBHOOK
@@ -484,7 +526,7 @@ def test_parse_runs():
     assert parse_runs("UserWarning: something\n" + runs) == ["scheduled__x", "manual__y"]
     log_line = "[2026-11-24T22:30:01.123+0000] {dagbag.py:588} INFO - Filling up the DagBag\n"
     assert parse_runs(log_line + runs) == ["scheduled__x", "manual__y"]
-    with pytest.raises(SyncFailed, match="could not read the running daily_pipeline runs"):
+    with pytest.raises(SyncFailed, match="could not read the daily_pipeline runs"):
         parse_runs("Traceback (most recent call last):")
 
 
@@ -506,3 +548,26 @@ def test_the_host_needs_only_the_standard_library():
         imported = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
         imported |= {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
         assert imported <= allowed, (name, imported - allowed)
+
+
+# ---- the units startup.sh writes ----
+
+# Review of #200, round 3 (Prit): the timer's time, the clone and the state folder are written in
+# startup.sh and again in code_sync.py, so render the units as the Terraform README does and compare.
+# The test service mounts startup.sh read-only for this.
+@pytest.mark.skipif(sys.platform == "win32", reason="bash renders the units; CI and the compose test service run this")
+def test_the_units_match_code_sync(tmp_path):
+    startup = Path(__file__).resolve().parents[2] / "Deployment" / "terraform" / "startup.sh"
+    script = tmp_path / "startup.sh"  # LF, so a checkout with CRLF line endings renders the same
+    script.write_text(startup.read_text(encoding="utf-8").replace("\r\n", "\n"), encoding="utf-8")
+    units = tmp_path / "units"
+    units.mkdir()
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "BRT_UNITS_ONLY": "1", "BRT_SYSTEMD_DIR": str(units)}
+    result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    timer = (units / "brt-code-sync.timer").read_text(encoding="utf-8").splitlines()
+    assert f"OnCalendar=*-*-* {code_sync.TIMER}:00 America/New_York" in timer
+    service = (units / "brt-code-sync.service").read_text(encoding="utf-8").splitlines()
+    assert (f"ExecStart=/usr/bin/python3 -B {code_sync.REPO}/Data-Pipeline/scripts/code_sync.py "
+            f"--repo {code_sync.REPO} --state-dir {code_sync.STATE_DIR}") in service
+    assert f"StateDirectory={code_sync.STATE_DIR.name}" in service
