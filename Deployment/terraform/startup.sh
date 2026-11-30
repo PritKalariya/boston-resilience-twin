@@ -6,8 +6,8 @@
 # It installs Docker, creates the `airflow` host user, clones the repo, installs the
 # code-sync timer and, last, renders the repo's `.env` from Secret Manager. It never
 # pulls and never runs `docker compose` itself: the timer's service runs
-# Data-Pipeline/scripts/code_sync.py at 17:30 Boston, which pulls main and rebuilds the
-# stack only when its inputs changed (ADR-029, note of 2026-11-25). Containers read
+# Data-Pipeline/scripts/code_sync.py at 17:00 Boston, which pulls main and rebuilds the
+# stack only when its inputs changed (ADR-040). Containers read
 # `.env` only when they are created, so after a changed secret run
 # `sudo docker compose up -d --wait` (runbook, "Airflow on the VM").
 #
@@ -152,10 +152,7 @@ render_env() {
     return 1
   fi
 
-  # Constants, not secrets. BRT_EVENING_RUN marks this machine as the live evening run
-  # (#162): #162's evening tasks run, and fail on a lost data bucket instead of skipping,
-  # only where it is set. A laptop's .env never has it.
-  lines=("AIRFLOW_UID=$AIRFLOW_UID" "BRT_EVENING_RUN=1")
+  lines=("AIRFLOW_UID=$AIRFLOW_UID")
 
   for pair in "${REQUIRED_SECRETS[@]}"; do
     var="${pair%%=*}"
@@ -225,12 +222,13 @@ render_env() {
   log "rendered $ENV_FILE: $count keys, $empty optional empty, owner $ENV_OWNER, mode 600"
 }
 
-# ---- Code sync (#162, ADR-029 note of 2026-11-25) ----
+# ---- Code sync (#162, ADR-040) ----
 
-# brt-code-sync.timer starts brt-code-sync.service at 17:30 Boston, before the 18:05
-# evening run. The service runs Data-Pipeline/scripts/code_sync.py from the checkout
-# with the host's python3: it pulls main as the airflow user, rebuilds the stack only
-# when its inputs changed, and alerts Slack when anything fails.
+# brt-code-sync.timer starts brt-code-sync.service at 17:00 Boston, so every step of the
+# sync ends before the 18:05 evening run. The service runs Data-Pipeline/scripts/code_sync.py
+# from the checkout with the host's `python3 -B`, so root writes no bytecode into the
+# airflow-owned clone: it pulls main as the airflow user, rebuilds the stack only when its
+# inputs changed, and alerts Slack when anything fails.
 SYNC_UNIT="brt-code-sync"
 SYSTEMD_DIR="${BRT_SYSTEMD_DIR:-/etc/systemd/system}"
 
@@ -250,17 +248,17 @@ After=network-online.target docker.service
 Type=oneshot
 # systemd creates /var/lib/brt-code-sync, where code_sync.py records the commit the stack was last built from.
 StateDirectory=brt-code-sync
-ExecStart=/usr/bin/python3 $CLONE_DIR/Data-Pipeline/scripts/code_sync.py --repo $CLONE_DIR --state-dir /var/lib/brt-code-sync
+ExecStart=/usr/bin/python3 -B $CLONE_DIR/Data-Pipeline/scripts/code_sync.py --repo $CLONE_DIR --state-dir /var/lib/brt-code-sync
 # code_sync.py stops each step on its own timeout (30 minutes for the build, 5 for the recreate); this is the backstop.
 TimeoutStartSec=60min
 EOF
   cat >"$SYSTEMD_DIR/$SYNC_UNIT.timer" <<EOF || return 1
 [Unit]
-Description=Run $SYNC_UNIT.service at 17:30 Boston, before the 18:05 evening run (#162)
+Description=Run $SYNC_UNIT.service at 17:00 Boston, before the 18:05 evening run (#162)
 
 [Timer]
-OnCalendar=*-*-* 17:30:00 America/New_York
-# A VM started after 17:30 does not sync at boot; start the service by hand if it should.
+OnCalendar=*-*-* 17:00:00 America/New_York
+# A VM started after 17:00 runs that evening on the code it last pulled; start the service by hand to sync first.
 Persistent=false
 Unit=$SYNC_UNIT.service
 
@@ -276,7 +274,7 @@ install_code_sync() {
   write_code_sync_units || return 1
   systemctl daemon-reload || return 1
   systemctl enable --now "$SYNC_UNIT.timer" || return 1
-  log "$SYNC_UNIT.timer enabled (daily at 17:30 America/New_York)"
+  log "$SYNC_UNIT.timer enabled (daily at 17:00 America/New_York)"
 }
 
 # Render alone: no root, no Docker, no clone. For the stub test.
