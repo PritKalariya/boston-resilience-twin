@@ -160,9 +160,10 @@ def main(argv: list[str] | None = None) -> int:
         now = "missing from the tree" if m.actual is None else f"tree {m.actual}"
         print(f"::error file={lock}::{lock} stage {m.stage}: {m.path} is {now}, lock records {m.recorded}")
     stale = sorted({(m.lock.parent.relative_to(ROOT).as_posix(), m.stage) for m in mismatches})
+    steps = "; ".join(f"cd {folder} && dvc repro --single-item {stage}" for folder, stage in stale)
     print(f"lock check: {len(mismatches)} of {checked} tracked dependencies do not match. Refresh the lock from an "
-          "LF checkout and commit it: " + "; ".join(f"cd {folder} && dvc repro --single-item {stage}"
-                                                    for folder, stage in stale), file=sys.stderr)
+          f"LF checkout, with BRT_AS_OF set to the data version's as-of date (ADR-039), and commit it: {steps}",
+          file=sys.stderr)
     return 1
 
 
