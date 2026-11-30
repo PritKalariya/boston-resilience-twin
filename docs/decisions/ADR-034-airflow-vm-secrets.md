@@ -1,10 +1,9 @@
 # ADR-034: airflow-vm's Airflow secrets live in Secret Manager and the startup script renders them into .env at every boot
 
-- Status: accepted; amends ADR-029 (the startup script now writes `.env` and reads Secret Manager) and ADR-016 (its consequence that the VM runs on the compose dev defaults, and the "Revisit" note that W4-3 moves them)
+- Status: accepted; amends ADR-029 (the startup script now writes `.env` and reads Secret Manager) and ADR-016 (its consequence that the VM runs on the compose dev defaults, and the "Revisit" note that W4-3 moves them); "It never starts or restarts compose" is amended by ADR-040 (the code-sync timer runs compose when the stack's inputs change, and its root service reads the Slack webhook from `.env`)
 - Date: 2026-11-13
 - Owner: PritKalariya
 - Phase: deploy
-- Note (2026-11-25): #162. The render writes a second constant line after `AIRFLOW_UID=50000`, `BRT_EVENING_RUN=1`, so the log reads `11 keys`. It is not a secret: it marks this VM as the live evening run, and #162's evening tasks run, and fail on a lost data bucket instead of skipping, only where it is set. "It never starts or restarts compose" still holds for the startup script. The code-sync timer it installs (ADR-029, note of 2026-11-25) runs `docker compose up -d --build --wait` only when the stack's inputs change on `main`, never because `.env` changed, so a changed secret still needs the runbook's recreate. The timer's service reads `SLACK_ALERT_WEBHOOK` from `.env` as root to send its alerts.
 
 ## Context
 
