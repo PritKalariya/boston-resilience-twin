@@ -1,12 +1,13 @@
-"""Code sync on airflow-vm (#162): pull main, and rebuild the Airflow stack when its inputs changed.
+"""Code sync on airflow-vm (#162, ADR-040): pull main, and rebuild the Airflow stack when its inputs changed.
 
-brt-code-sync.timer starts brt-code-sync.service at 17:30 America/New_York, before the 18:05 evening
-run. Deployment/terraform/startup.sh installs both units at boot (ADR-029, dated note). The service
-runs this script on the VM host as root, with the host's python3, so it uses the standard library
-only (alerts.py and credentials.py, which it imports, do too).
+brt-code-sync.timer starts brt-code-sync.service at 17:00 America/New_York, before the 18:05 evening
+run. Deployment/terraform/startup.sh installs both units at boot. The service runs this script on
+the VM host as root, with the host's `python3 -B` (so no bytecode is written into the airflow-owned
+clone), and so it uses the standard library only (alerts.py and credentials.py, which it imports, do
+too).
 
 1. Wait for a running run. If a daily_pipeline run is in progress, the whole sync waits for the next
-   17:30, with an alert: Data-Pipeline/ is a directory mount (ADR-029), so a pull would change the
+   17:00, with an alert: Data-Pipeline/ is a directory mount (ADR-029), so a pull would change the
    code under the run's later tasks. When the scheduler is not up, nothing is running and the sync
    goes on. When the runs cannot be read, the sync waits too.
 2. Pull. As the airflow user that owns the checkout, `git pull --ff-only origin main`. The VM runs
@@ -14,11 +15,12 @@ only (alerts.py and credentials.py, which it imports, do too).
    reach GitHub, changes nothing: git leaves HEAD and the working tree as they were. Either way the
    script alerts and exits 1.
 3. Plan from the commit the stack was last built from, kept in <state dir>/built (systemd's
-   StateDirectory, /var/lib/brt-code-sync). The first sync records the HEAD it found before pulling.
-   The record moves to the new HEAD only after a good rebuild, or when nothing between them needs one,
-   so a rebuild that was postponed or failed is planned again, and alerted again, at every 17:30 until
-   it goes through. A recorded commit that git does not know plans a rebuild that recreates every
-   container. The files changed between the record and HEAD decide what runs:
+   StateDirectory, /var/lib/brt-code-sync). With no readable record (the first sync, or a record lost
+   or damaged), nothing says what the image was built from, so the sync rebuilds and recreates every
+   container; so does a recorded commit that git does not know. The record moves to the new HEAD only
+   after a good rebuild, or when nothing between them needs one, so a rebuild that was postponed or
+   failed is planned again, and alerted again, at every 17:00 until it goes through. The files changed
+   between the record and HEAD decide what runs:
    - a change to the stack's definition or the Airflow image's inputs (docker-compose.yaml,
      airflow.Dockerfile and its .dockerignore, every file the Dockerfile copies, any requirements
      file) needs a rebuild. A rebuild that changes nothing is cheap (the build is cached, and compose
@@ -29,13 +31,15 @@ only (alerts.py and credentials.py, which it imports, do too).
    - anything else needs nothing: the directory mount shows it at once.
 4. Rebuild in two steps, so no run is killed. `docker compose build` runs first, up to 30 minutes
    after a requirements change, while the old containers keep running. Then the run check again, and
-   `docker compose up -d --wait` (with --force-recreate for .dvcignore), which takes seconds from the
-   built image. A run that started during the build postpones the recreate to the next 17:30. .env
-   must exist and not be empty, since without it compose starts on its development defaults (ADR-034).
-   A good rebuild is followed by `docker image prune -f`, since old images would fill the 30 GB disk.
-5. Alerts go to the journal, and to Slack when the repo's .env has SLACK_ALERT_WEBHOOK (the host has
-   no such environment variable; startup.sh renders it from Secret Manager). The webhook URL is never
-   printed.
+   `docker compose up -d --wait` (with --force-recreate for .dvcignore, or when the record is missing
+   or unknown), which takes seconds from the built image. A run that started during the build
+   postpones the recreate to the next 17:00. .env must exist and not be empty, since without it
+   compose starts on its development defaults (ADR-034). A good rebuild is followed by
+   `docker image prune -f`, since old images would fill the 30 GB disk.
+5. Every failure alerts: always in the journal, and in Slack when the repo's .env has
+   SLACK_ALERT_WEBHOOK (the host has no such environment variable; startup.sh renders it from Secret
+   Manager). That covers a SyncFailed, any other error ("failed unexpectedly"), and a record that
+   cannot be written, which exits 0 since the sync's work stands. The webhook URL is never printed.
 
     sudo systemctl start brt-code-sync.service     # run it now
     sudo journalctl -u brt-code-sync.service --no-pager
@@ -61,6 +65,7 @@ REPO = Path("/opt/boston-resilience-twin")  # startup.sh's CLONE_DIR
 STATE_DIR = Path("/var/lib/brt-code-sync")  # StateDirectory=brt-code-sync in the service unit
 BUILT_FILE = "built"  # the commit the stack was last built from
 BRANCH = "main"
+TIMER = "17:00"  # brt-code-sync.timer's OnCalendar time, America/New_York (startup.sh)
 AIRFLOW_USER = "airflow"  # owns the checkout (#60)
 DAG_ID = "daily_pipeline"
 DOCKERFILE = "airflow.Dockerfile"
@@ -70,8 +75,9 @@ STACK_FILES = ("docker-compose.yaml", DOCKERFILE, f"{DOCKERFILE}.dockerignore")
 FILE_MOUNTS = (".dvcignore",)  # single-file bind mounts in docker-compose.yaml
 GIT_TIMEOUT_SECONDS = 120
 CHECK_TIMEOUT_SECONDS = 120
-# A build after a requirements change reinstalls packages. 30 minutes fits between the timer (17:30)
-# and the evening run (18:05).
+# A build after a requirements change reinstalls packages. From 17:00, every step at its limit (each
+# check and git command at 2 minutes, this build, the recreate) still ends before 18:00, ahead of the
+# 18:05 evening run.
 BUILD_TIMEOUT_SECONDS = 30 * 60
 # Recreating from a built image takes seconds; --wait then waits for the health checks.
 UP_TIMEOUT_SECONDS = 5 * 60
@@ -229,7 +235,7 @@ def scheduler_up(repo: Path, run: Runner) -> bool:
                   cwd=repo, timeout=CHECK_TIMEOUT_SECONDS)
     if result.returncode != 0:
         reason = last_line(result.stderr) or f"exit {result.returncode}"
-        raise SyncFailed(f"could not tell whether the stack is up ({reason}); the sync waits for the next 17:30")
+        raise SyncFailed(f"could not tell whether the stack is up ({reason}); the sync waits for the next {TIMER}")
     return bool(result.stdout.strip())
 
 
@@ -242,14 +248,14 @@ def running_runs(repo: Path, run: Runner) -> list[str]:
     result = call(run, args, cwd=repo, timeout=CHECK_TIMEOUT_SECONDS)
     if result.returncode != 0:
         reason = last_line(result.stderr) or f"exit {result.returncode}"
-        raise SyncFailed(f"could not check for a running {DAG_ID} run ({reason}); the sync waits for the next 17:30")
+        raise SyncFailed(f"could not check for a running {DAG_ID} run ({reason}); the sync waits for the next {TIMER}")
     return parse_runs(result.stdout)
 
 
 def wait_for_runs(repo: Path, run: Runner, what: str) -> None:
     runs = running_runs(repo, run)
     if runs:
-        raise SyncFailed(f"{DAG_ID} run {', '.join(runs)} is in progress, so {what} waits for the next 17:30")
+        raise SyncFailed(f"{DAG_ID} run {', '.join(runs)} is in progress, so {what} waits for the next {TIMER}")
 
 
 def read_built(state_dir: Path) -> str | None:
@@ -259,26 +265,30 @@ def read_built(state_dir: Path) -> str | None:
         text = path.read_text(encoding="utf-8").strip()
     except FileNotFoundError:
         return None
-    except OSError as e:
-        log.warning("cannot read %s (%s); starting a new record", path, e)
+    except (OSError, UnicodeDecodeError) as e:
+        log.warning("cannot read %s (%s); treating the record as missing", path, e)
         return None
     if not COMMIT.fullmatch(text):
-        log.warning("%s does not hold a commit (%r); starting a new record", path, text[:60])
+        log.warning("%s does not hold a commit (%r); treating the record as missing", path, text[:60])
         return None
     return text
 
 
-def write_built(state_dir: Path, commit: str) -> None:
-    """Record the commit the stack is built from, whole (a temp file renamed over the record)."""
+def write_built(state_dir: Path, commit: str) -> str | None:
+    """Record the commit the stack is built from, whole (a temp file renamed over the record).
+    Returns None, or why the record could not be written."""
     path = state_dir / BUILT_FILE
     try:
         state_dir.mkdir(parents=True, exist_ok=True)
         temp = path.with_name(BUILT_FILE + ".tmp")
         temp.write_text(commit + "\n", encoding="utf-8")
         os.replace(temp, path)
+        return None
     except OSError as e:
-        # Not fatal: the next sync plans from the older record, so at worst it rebuilds (cached) again.
+        # The sync's work stands, but the next sync cannot see it: with no record it rebuilds and
+        # recreates everything, and with an older one it plans from that. The caller alerts.
         log.warning("cannot write %s (%s)", path, e)
+        return str(e)
 
 
 def plan_from(repo: Path, run: Runner, built: str, new: str) -> tuple[list[str], str]:
@@ -301,14 +311,14 @@ def rebuild(repo: Path, run: Runner, mode: str) -> None:
     if build.returncode != 0:
         reason = last_line(build.stderr) or f"exit {build.returncode}"
         raise SyncFailed(f"`docker compose build` failed ({reason}); the stack keeps running the old image, "
-                         "and the next 17:30 tries again")
+                         f"and the next {TIMER} tries again")
     wait_for_runs(repo, run, "the recreate (the image is built)")
     args = ["docker", "compose", "up", "-d", "--wait", *(["--force-recreate"] if mode == RECREATE else [])]
     result = call(run, args, cwd=repo, timeout=UP_TIMEOUT_SECONDS)
     if result.returncode != 0:
         reason = last_line(result.stderr) or f"exit {result.returncode}"
         raise SyncFailed(f"`{shlex.join(args)}` failed ({reason}); check `sudo docker compose ps`, "
-                         "and the next 17:30 tries again")
+                         f"and the next {TIMER} tries again")
     pruned = call(run, ["docker", "image", "prune", "-f"], cwd=repo, timeout=CHECK_TIMEOUT_SECONDS)
     if pruned.returncode != 0:
         log.warning("docker image prune failed: %s", last_line(pruned.stderr) or f"exit {pruned.returncode}")
@@ -316,10 +326,13 @@ def rebuild(repo: Path, run: Runner, mode: str) -> None:
 
 def webhook_from_env(repo: Path) -> str | None:
     """SLACK_ALERT_WEBHOOK from the repo's .env, whose lines are VAR='value' (startup.sh), or None
-    when it is absent, empty or not a Slack incoming webhook."""
+    when it is absent, empty, unreadable or not a Slack incoming webhook."""
     try:
         lines = (repo / ".env").read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as e:
+        log.warning("cannot read %s (%s)", repo / ".env", type(e).__name__)
         return None
     for line in lines:
         name, sep, value = line.partition("=")
@@ -343,6 +356,8 @@ def alert(repo: Path, message: str, post: Callable[[str, str], None] | None = No
         log.info("alert sent to Slack")
     except alerts.AlertNotSent as e:
         log.error("could not send the alert: %s", e)
+    except Exception as e:  # never raise from here; the type only, since another error's text could hold the URL
+        log.error("could not send the alert: %s", type(e).__name__)
 
 
 def sync(repo: Path = REPO, run: Runner | None = None, post: Callable[[str, str], None] | None = None,
@@ -355,22 +370,33 @@ def sync(repo: Path = REPO, run: Runner | None = None, post: Callable[[str, str]
         old, new = pull(repo, run)
         built = read_built(state_dir)
         if built is None:
-            built = old  # the first sync: the stack runs what was checked out before this pull
-            write_built(state_dir, built)
-        if built == new:
+            # The first sync, or a lost or damaged record: nothing says what the image was built
+            # from, and main may have changed its inputs since, so rebuild and recreate everything.
+            mode = RECREATE
+            log.info("no record of the last build in %s; rebuilding and recreating everything at %s",
+                     state_dir, new[:7])
+        elif built == new:
             log.info("%s is up to date at %s, and the stack is built from it", BRANCH, new[:7])
             return 0
-        changed, mode = plan_from(repo, run, built, new)
-        pending = f" (a rebuild since {built[:7]} is still due)" if built != old else ""
-        log.info("pulled %s..%s; %d files changed since the build at %s: %s%s",
-                 old[:7], new[:7], len(changed), built[:7], mode, pending)
+        else:
+            changed, mode = plan_from(repo, run, built, new)
+            pending = f" (a rebuild since {built[:7]} is still due)" if built != old else ""
+            log.info("pulled %s..%s; %d files changed since the build at %s: %s%s",
+                     old[:7], new[:7], len(changed), built[:7], mode, pending)
         if mode != NONE:
             rebuild(repo, run, mode)
             log.info("stack rebuilt (%s) at %s", mode, new[:7])
-        write_built(state_dir, new)
+        problem = write_built(state_dir, new)
+        if problem:
+            alert(repo, f"the stack is synced at {new[:7]}, but the record of the build could not be written "
+                        f"({problem}), so the next sync may rebuild again; check the disk and {state_dir}", post)
         return 0
     except SyncFailed as e:
         alert(repo, str(e), post)
+        return 1
+    except Exception as e:  # a bug or an unreadable file still alerts, not only the journal
+        log.exception("code sync failed unexpectedly")
+        alert(repo, f"code sync failed unexpectedly: {type(e).__name__}: {e}", post)
         return 1
 
 

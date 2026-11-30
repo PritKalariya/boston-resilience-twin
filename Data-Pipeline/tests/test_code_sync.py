@@ -99,7 +99,10 @@ def repo(tmp_path):
 
 @pytest.fixture
 def state(tmp_path):
-    return tmp_path / "state"
+    """A state folder whose record says the stack was built from OLD, as after an earlier sync."""
+    state = tmp_path / "state"
+    assert code_sync.write_built(state, OLD) is None
+    return state
 
 
 def built(state):
@@ -171,7 +174,7 @@ def test_up_to_date_builds_nothing(repo, state, caplog):
         assert sync(repo, run=host, post=recorder(), state_dir=state) == 0
     assert host.docker() == [PS, LIST_RUNS]  # only the run check
     assert "main is up to date at aaaaaaa" in caplog.text
-    assert built(state) == OLD  # the first sync records what it found
+    assert built(state) == OLD
 
 
 def test_git_pulls_main_fast_forward_only_as_the_checkout_owner(repo, state):
@@ -217,7 +220,7 @@ def test_a_running_run_postpones_the_whole_sync(repo, state):
     assert not host.pulled() and host.head == OLD
     assert host.docker() == [PS, LIST_RUNS]
     assert ("daily_pipeline run manual__2026-11-30T17:00:00+00:00 is in progress, "
-            "so the pull waits for the next 17:30") in post.sent[0][1]
+            "so the pull waits for the next 17:00") in post.sent[0][1]
 
 
 def test_with_the_stack_down_nothing_runs_and_the_pull_goes_ahead(repo, state):
@@ -237,7 +240,7 @@ def test_runs_that_cannot_be_read_postpone_the_sync(repo, state, host_args, mess
     post = recorder()
     assert sync(repo, run=host, post=post, state_dir=state) == 1
     assert not host.pulled()
-    assert message in post.sent[0][1] and "the sync waits for the next 17:30" in post.sent[0][1]
+    assert message in post.sent[0][1] and "the sync waits for the next 17:00" in post.sent[0][1]
 
 
 # Review of #200, finding 2: a run started during the build is no longer killed.
@@ -246,7 +249,7 @@ def test_a_run_started_during_the_build_postpones_only_the_recreate(repo, state)
     post = recorder()
     assert sync(repo, run=host, post=post, state_dir=state) == 1
     assert host.docker() == [PS, LIST_RUNS, BUILD, PS, LIST_RUNS]  # built, not recreated
-    assert "so the recreate (the image is built) waits for the next 17:30" in post.sent[0][1]
+    assert "so the recreate (the image is built) waits for the next 17:00" in post.sent[0][1]
     assert built(state) == OLD  # still due
 
 
@@ -305,7 +308,6 @@ def test_no_env_file_postpones_the_rebuild(repo, state, env):
 
 
 def test_a_record_git_does_not_know_rebuilds_and_recreates(repo, state):
-    state.mkdir()
     (state / code_sync.BUILT_FILE).write_text("c" * 40 + "\n")
     host = Host(changed=["README.md"], unknown={"c" * 40})
     assert sync(repo, run=host, post=recorder(), state_dir=state) == 0
@@ -313,29 +315,58 @@ def test_a_record_git_does_not_know_rebuilds_and_recreates(repo, state):
     assert built(state) == NEW
 
 
-def test_an_unreadable_record_starts_a_new_one(repo, state, caplog):
-    state.mkdir()
-    (state / code_sync.BUILT_FILE).write_text("not a commit\n")
+# Review of #200, round 2 (Prit, 6): the first sync, after the operator's manual pull, no longer
+# trusts that the running image matches the checkout. Main changed its inputs several times.
+def test_a_missing_record_rebuilds_and_recreates(repo, tmp_path, caplog):
+    fresh = tmp_path / "fresh"
+    host = Host(new=OLD)  # nothing new on main either
+    with caplog.at_level(logging.INFO):
+        assert sync(repo, run=host, post=recorder(), state_dir=fresh) == 0
+    assert host.docker() == [PS, LIST_RUNS, BUILD, PS, LIST_RUNS, UP + ["--force-recreate"], PRUNE]
+    assert "no record of the last build" in caplog.text
+    assert not any("diff" in args for args, _ in host.calls)  # nothing to diff from
+    assert built(fresh) == OLD
+
+
+@pytest.mark.parametrize("content", [b"not a commit\n", b"\xff\xfe not text"])
+def test_an_unreadable_record_rebuilds_and_recreates(repo, state, caplog, content):
+    (state / code_sync.BUILT_FILE).write_bytes(content)
     host = Host(new=OLD)
     with caplog.at_level(logging.WARNING):
         assert sync(repo, run=host, post=recorder(), state_dir=state) == 0
-    assert "does not hold a commit" in caplog.text
+    assert "treating the record as missing" in caplog.text
+    assert host.ups() == [UP + ["--force-recreate"]]
     assert built(state) == OLD
 
 
 def test_the_record_is_replaced_whole(state):
-    code_sync.write_built(state, OLD)
-    code_sync.write_built(state, NEW)
+    assert code_sync.write_built(state, NEW) is None
     assert (state / code_sync.BUILT_FILE).read_text() == NEW + "\n"
     assert [p.name for p in state.iterdir()] == [code_sync.BUILT_FILE]  # no temp file left
 
 
-def test_a_record_that_cannot_be_written_is_a_warning(tmp_path, caplog):
+def test_a_record_that_cannot_be_written_returns_why(tmp_path, caplog):
     blocker = tmp_path / "state"
     blocker.write_text("a file where the folder should be")
     with caplog.at_level(logging.WARNING):
-        code_sync.write_built(blocker, NEW)
+        assert code_sync.write_built(blocker, NEW)  # the reason, for the caller's alert
     assert "cannot write" in caplog.text
+
+
+# Review of #200, round 2 (Srikar): a record that cannot be written no longer loses a pending
+# rebuild in silence. His test, with the asserts flipped.
+def test_a_record_that_cannot_be_written_alerts_and_the_next_sync_still_rebuilds(repo, tmp_path):
+    blocked = tmp_path / "file"
+    blocked.write_text("x")
+    state = blocked / "state"  # mkdir under a file fails
+    day1 = Host(changed=["Data-Pipeline/requirements.txt"], runs=(NO_RUNS, RUNNING))
+    assert sync(repo, run=day1, post=recorder(), state_dir=state) == 1
+    day2 = Host(head=NEW, new=NEW, changed=["Data-Pipeline/requirements.txt"])
+    post = recorder()
+    assert sync(repo, run=day2, post=post, state_dir=state) == 0  # the sync's work stands
+    assert day2.ups() == [UP + ["--force-recreate"]]  # rebuilt: no record says it was built before
+    [(_, message)] = post.sent
+    assert "the stack is synced at bbbbbbb, but the record of the build could not be written" in message
 
 
 def test_a_failed_pull_alerts_and_touches_nothing(repo, state):
@@ -365,6 +396,18 @@ def test_a_missing_command_is_an_alert(repo, state):
     post = recorder()
     assert sync(repo, run=no_runuser, post=post, state_dir=state) == 1
     assert "could not run `git -C" in post.sent[0][1]
+
+
+# Review of #200, round 2 (Prit, for Srikar): an error that is not a SyncFailed alerts too.
+def test_an_unexpected_error_alerts_and_exits_1(repo, state, caplog):
+    def broken(args, **kwargs):
+        raise ValueError("a bug")
+
+    post = recorder()
+    with caplog.at_level(logging.ERROR):
+        assert sync(repo, run=broken, post=post, state_dir=state) == 1
+    assert "code sync failed unexpectedly: ValueError: a bug" in post.sent[0][1]
+    assert "Traceback" in caplog.text  # the journal keeps the details
 
 
 # ---- the alert channel ----
@@ -404,6 +447,25 @@ def test_a_refused_alert_is_logged_not_raised(repo, state, caplog):
     with caplog.at_level(logging.ERROR):
         assert sync(repo, run=Host(pull_error="fatal: boom\n"), post=refused, state_dir=state) == 1
     assert "could not send the alert: Slack refused the alert: HTTP 404" in caplog.text
+
+
+def test_an_undecodable_env_file_leaves_the_alert_in_the_journal(repo, state, caplog):
+    (repo / ".env").write_bytes(b"SLACK_ALERT_WEBHOOK='\xff\xfe'\n")
+    post = recorder()
+    with caplog.at_level(logging.WARNING):
+        assert sync(repo, run=Host(pull_error="fatal: boom\n"), post=post, state_dir=state) == 1
+    assert post.sent == []
+    assert "the alert is in the journal only" in caplog.text
+
+
+def test_an_unexpected_send_error_is_logged_by_its_type_only(repo, state, caplog):
+    def broken(url, message):
+        raise RuntimeError(f"could not post to {url}")
+
+    with caplog.at_level(logging.ERROR):
+        assert sync(repo, run=Host(pull_error="fatal: boom\n"), post=broken, state_dir=state) == 1
+    assert "could not send the alert: RuntimeError" in caplog.text
+    assert "hooks.slack.com" not in caplog.text
 
 
 def test_alerts_use_the_pipeline_slack_sender_by_default(repo, state, monkeypatch):
