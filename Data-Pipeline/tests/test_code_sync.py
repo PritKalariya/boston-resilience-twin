@@ -571,3 +571,49 @@ def test_the_units_match_code_sync(tmp_path):
     assert (f"ExecStart=/usr/bin/python3 -B {code_sync.REPO}/Data-Pipeline/scripts/code_sync.py "
             f"--repo {code_sync.REPO} --state-dir {code_sync.STATE_DIR}") in service
     assert f"StateDirectory={code_sync.STATE_DIR.name}" in service
+
+
+# ---- the evening run's switch: the .env render and the compose wiring that carries it ----
+
+# Review of #205 (Prit): the 18:05 schedule needs both the render's BRT_EVENING_RUN line and the compose
+# file that passes it to the dag processor, which picks the schedule when it parses the DAG (#162, ADR-041).
+ROOT = Path(__file__).resolve().parents[2]
+# The stub fetch command of the Terraform README's "Testing the .env render".
+STUB_FETCH = '#!/usr/bin/env bash\n[ -e "$STUB_DIR/$1.fail" ] && exit 1\n[ -e "$STUB_DIR/$1" ] || exit 4\ncat "$STUB_DIR/$1"\n'
+# Made-up values for the five required secrets and the webhook; the other three optional slots have no version.
+STUB_SECRETS = {"airflow-postgres-password": "stubpassword1", "airflow-admin-password": "stub-admin",
+                "airflow-jwt-secret": "stub-jwt", "airflow-api-secret-key": "stub-api",
+                "airflow-fernet-key": "A" * 43 + "=", "slack-alert-webhook": "https://example.invalid/stub-hook"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="bash renders .env; CI and the compose test service run this")
+def test_the_render_writes_the_evening_switch_once(tmp_path):
+    script = tmp_path / "startup.sh"  # LF, as in test_the_units_match_code_sync
+    script.write_text((ROOT / "Deployment" / "terraform" / "startup.sh").read_text(encoding="utf-8").replace("\r\n", "\n"),
+                      encoding="utf-8")
+    stub = tmp_path / "stub_fetch.sh"
+    stub.write_text(STUB_FETCH, encoding="utf-8")
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    for name, value in STUB_SECRETS.items():
+        (secrets / name).write_text(value, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "STUB_DIR": str(secrets), "BRT_RENDER_ONLY": "1",
+           "BRT_ENV_FILE": str(repo / ".env"), "BRT_ENV_OWNER": f"{os.getuid()}:{os.getgid()}",
+           "BRT_SECRET_FETCH_CMD": f"bash {stub}"}  # through bash, so the stub needs no exec bit
+    result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = (repo / ".env").read_text(encoding="utf-8").splitlines()
+    assert [line for line in lines if line.startswith("BRT_EVENING_RUN")] == ["BRT_EVENING_RUN='1'"]
+    assert len(lines) == 11 and "11 keys, 3 optional empty" in result.stdout
+    assert not any(value in result.stdout + result.stderr for value in STUB_SECRETS.values())  # names, never values
+
+
+def test_compose_passes_the_switch_and_the_contracts_to_the_scheduler_and_the_dag_processor():
+    import yaml
+
+    services = yaml.safe_load((ROOT / "docker-compose.yaml").read_text(encoding="utf-8"))["services"]
+    for name in ("airflow-scheduler", "airflow-dag-processor"):
+        assert services[name]["environment"]["BRT_EVENING_RUN"] == "${BRT_EVENING_RUN:-0}", name
+        assert "./docs/contracts:/opt/airflow/repo/docs/contracts:ro" in services[name]["volumes"], name
