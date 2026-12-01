@@ -4,7 +4,8 @@
 # as root on every boot. Every step is safe to repeat.
 #
 # It installs Docker, creates the `airflow` host user, clones the repo, installs the
-# code-sync timer and, last, renders the repo's `.env` from Secret Manager. It never
+# code-sync timer and, last, renders the repo's `.env` from Secret Manager, with
+# BRT_EVENING_RUN=1, the evening run's live switch (ADR-041). It never
 # pulls and never runs `docker compose` itself: the timer's service runs
 # Data-Pipeline/scripts/code_sync.py at 17:00 Boston, which pulls main and rebuilds the
 # stack only when its inputs changed (ADR-040). Containers read
@@ -152,7 +153,9 @@ render_env() {
     return 1
   fi
 
-  lines=("AIRFLOW_UID=$AIRFLOW_UID")
+  # Not secrets. BRT_EVENING_RUN=1 makes this the machine that runs the evening run: daily_pipeline at
+  # 18:05 Boston, forecast_check at 20:00, and the tasks that publish the forecast (#162, ADR-041).
+  lines=("AIRFLOW_UID=$AIRFLOW_UID" "BRT_EVENING_RUN='1'")
 
   for pair in "${REQUIRED_SECRETS[@]}"; do
     var="${pair%%=*}"
