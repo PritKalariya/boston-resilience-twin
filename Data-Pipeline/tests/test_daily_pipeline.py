@@ -23,6 +23,7 @@ import pipeline_steps as steps
 DAGS = Path(__file__).resolve().parents[1] / "dags"
 FULL = steps.DateRange()
 DEFINES_A_DAG = re.compile(r"^@dag\b|\bDAG\(", re.MULTILINE)  # a file that builds a DAG, not a helper
+EVENING_TASKS = ("write_manifest", "score_forecast", "evening_summary")  # the evening run, in order (#162)
 _BAGS: dict = {}
 
 
@@ -142,16 +143,24 @@ def test_the_pipeline_and_the_smoke_test_are_there(bag):
 def test_every_real_step_and_placeholder_is_one_task(dag):
     ids = [task.task_id for task in dag.tasks]
     assert len(ids) == len(set(ids))
-    assert set(ids) == set(steps.SCRIPTS) | set(steps.LOCAL) | set(steps.PLANNED) | {"check_range", "push_data"}
+    assert set(ids) == (set(steps.SCRIPTS) | set(steps.LOCAL) | set(steps.PLANNED)
+                        | {"check_range", "push_data", *EVENING_TASKS})
 
 
-def test_every_task_runs_after_the_range_check_and_before_the_push(dag):
-    # Anything else at the start would run before the params are checked; anything else at
-    # the end would finish after the data is pushed to the DVC remote. forecast_rows is the one
-    # other end: its file is not a DVC output, so the push does not wait for it (#160).
+def test_every_task_runs_after_the_range_check_and_the_evening_summary_ends_the_run(dag):
+    # Anything else at the start would run before the params are checked. The evening run (#162) is the
+    # end: the summary reports the forecast, which comes after the push and tomorrow's rows. The push still
+    # does not wait for forecast_rows, whose file is not a DVC output (#160).
     assert [task.task_id for task in dag.roots] == ["check_range"]
-    assert sorted(task.task_id for task in dag.leaves) == ["forecast_rows", "push_data"]
+    assert [task.task_id for task in dag.leaves] == ["evening_summary"]
     assert "forecast_rows" not in upstream_of(dag, "push_data")
+
+
+def test_the_evening_run_writes_the_manifest_then_scores_then_sums_up(dag):
+    # The manifest names the pushed data and the rows file; scoring reads the manifest (#162).
+    assert {"push_data", "forecast_rows"} <= upstream_of(dag, "write_manifest")
+    for before, after in zip(EVENING_TASKS, EVENING_TASKS[1:]):
+        assert before in upstream_of(dag, after), f"{after} must run after {before}"
 
 
 def test_each_step_runs_after_the_steps_that_write_its_inputs(dag):
@@ -194,9 +203,10 @@ def test_every_task_sends_the_failure_alert(dag):
         assert alerts.on_task_failure in callbacks, task.task_id
 
 
-def test_exactly_the_four_heavy_tasks_use_the_heavy_memory_pool(dag):
+def test_exactly_the_five_heavy_tasks_use_the_heavy_memory_pool(dag):
     # ADR-031: one slot, so these never overlap. The pool itself is created by airflow-init.
-    heavy = {"ingest_alert_history", "ingest_static_layers", "schema_and_statistics", "bias_slicing"}
+    # forecast_rows joined for the evening run (#162).
+    heavy = {"ingest_alert_history", "ingest_static_layers", "schema_and_statistics", "bias_slicing", "forecast_rows"}
     assert {task.task_id for task in dag.tasks if task.pool == "heavy_memory"} == heavy
     assert all(task.pool != "heavy_memory" for task in dag.tasks if task.task_id not in heavy)
 
@@ -229,3 +239,101 @@ def test_every_task_of_a_run_reads_the_as_of_date_of_its_run_after(bag, monkeypa
     noon = SimpleNamespace(conf={}, run_after=datetime(2026, 11, 24, 17, 0, tzinfo=timezone.utc))
     monkeypatch.setattr(module, "get_current_context", lambda: {"params": params, "dag_run": noon})
     assert not module.run_range().evening
+
+
+# ---- the evening run (#162) ----
+
+def test_on_the_vm_it_runs_every_day_at_1805_boston(monkeypatch):
+    # airflow-vm's .env sets BRT_EVENING_RUN=1. A fresh parse with it set, since the schedule is chosen
+    # when the file is parsed.
+    import pendulum
+
+    monkeypatch.setenv("BRT_EVENING_RUN", "1")
+    fresh = dag_bag_class()(dag_folder=str(DAGS / "daily_pipeline.py"), safe_mode=False)
+    assert not fresh.import_errors, fresh.import_errors
+    dag = fresh.dags["daily_pipeline"]
+    assert (dag.timetable.expression, dag.timetable.timezone) == ("5 18 * * *", "America/New_York")
+    assert dag.catchup is False and dag.max_active_runs == 1
+    # The scheduler's own timetable for that expression: 18:05 Boston in winter (EST) and in summer (EDT).
+    from airflow.timetables.base import TimeRestriction
+    from airflow.timetables.trigger import CronTriggerTimetable
+
+    scheduler = CronTriggerTimetable(dag.timetable.expression, timezone=dag.timetable.timezone)
+    for earliest, expected in ((pendulum.datetime(2026, 12, 1, 12, tz="UTC"), pendulum.datetime(2026, 12, 1, 23, 5, tz="UTC")),
+                               (pendulum.datetime(2026, 7, 1, 12, tz="UTC"), pendulum.datetime(2026, 7, 1, 22, 5, tz="UTC"))):
+        restriction = TimeRestriction(earliest=earliest, latest=None, catchup=True)
+        assert scheduler.next_dagrun_info(last_automated_data_interval=None, restriction=restriction).run_after == expected
+
+
+def test_off_the_vm_it_is_triggered_by_hand(dag):
+    # The test service, CI and a laptop do not set BRT_EVENING_RUN, so a full run never starts on its own there.
+    assert type(dag.timetable).__name__ == "NullTimetable"
+
+
+def test_the_evening_tasks_publish_only_in_the_evening_run_on_the_vm(bag, monkeypatch):
+    import importlib.util
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from airflow.sdk.exceptions import AirflowSkipException
+
+    spec = importlib.util.spec_from_file_location("daily_pipeline_for_live_test", DAGS / "daily_pipeline.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    params = {"start": "2015-01-01", "end": None, "as_of": None}
+
+    def triggered(run_after, conf=None):
+        run = SimpleNamespace(conf=conf or {}, run_after=run_after)
+        monkeypatch.setattr(module, "get_current_context", lambda: {"params": params, "dag_run": run})
+
+    evening = datetime(2026, 11, 24, 23, 5, tzinfo=timezone.utc)  # 18:05 in Boston
+    triggered(evening)
+    monkeypatch.delenv("BRT_EVENING_RUN", raising=False)
+    with pytest.raises(AirflowSkipException, match="BRT_EVENING_RUN is not 1"):
+        module.live_evening()
+    monkeypatch.setenv("BRT_EVENING_RUN", "1")
+    assert module.live_evening().as_of.isoformat() == "2026-11-24"
+    for run_after, conf in ((datetime(2026, 11, 24, 17, 0, tzinfo=timezone.utc), None),  # noon in Boston
+                            (evening, {"as_of": "2026-11-20"})):  # back-dated: not that evening's run
+        triggered(run_after, conf)
+        with pytest.raises(AirflowSkipException, match="not the evening run"):
+            module.live_evening()
+
+
+# ---- the 20:00 check (#162) ----
+
+def test_the_check_is_one_task_that_alerts_when_it_fails(bag):
+    check = bag.dags["forecast_check"]
+    assert [task.task_id for task in check.tasks] == ["check_forecast_file"]
+    callbacks = check.tasks[0].on_failure_callback
+    assert alerts.on_task_failure in (callbacks if isinstance(callbacks, (list, tuple)) else [callbacks])
+    assert check.tasks[0].retries == 0  # a missing file at 20:00 is the alert itself
+    assert type(check.timetable).__name__ == "NullTimetable"  # off the VM: by hand only
+
+
+def test_on_the_vm_the_check_runs_every_day_at_2000_boston(monkeypatch):
+    monkeypatch.setenv("BRT_EVENING_RUN", "1")
+    fresh = dag_bag_class()(dag_folder=str(DAGS / "forecast_check.py"), safe_mode=False)
+    assert not fresh.import_errors, fresh.import_errors
+    timetable = fresh.dags["forecast_check"].timetable
+    assert (timetable.expression, timetable.timezone) == ("0 20 * * *", "America/New_York")
+
+
+def test_the_check_looks_for_tomorrows_file_and_skips_off_the_vm(bag, monkeypatch):
+    import importlib.util
+    from datetime import date, datetime, timezone
+    from types import SimpleNamespace
+
+    from airflow.sdk.exceptions import AirflowSkipException
+
+    spec = importlib.util.spec_from_file_location("forecast_check_for_test", DAGS / "forecast_check.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    # 20:00 in Boston on 2026-11-24 is 01:00 UTC on the 25th: the file to find is the 25th's.
+    run = SimpleNamespace(run_after=datetime(2026, 11, 25, 1, 0, tzinfo=timezone.utc))
+    monkeypatch.setattr(module, "get_current_context", lambda: {"dag_run": run})
+    monkeypatch.delenv("BRT_EVENING_RUN", raising=False)
+    with pytest.raises(AirflowSkipException, match="BRT_EVENING_RUN is not 1"):
+        module.date_to_check()
+    monkeypatch.setenv("BRT_EVENING_RUN", "1")
+    assert module.date_to_check() == date(2026, 11, 25)
