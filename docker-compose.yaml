@@ -318,6 +318,7 @@ services:
       - ./.env.example:/opt/airflow/repo/.env.example:ro
       - ./.dvc/config:/opt/airflow/repo/.dvc/config:ro  # the remote URL only, not DVC's cache
       - ./docker-compose.yaml:/opt/airflow/repo/docker-compose.yaml:ro  # for the mlflow service checks (#104)
+      - ./Deployment/terraform/startup.sh:/opt/airflow/repo/Deployment/terraform/startup.sh:ro  # the code-sync units, for test_code_sync.py (#162)
     tmpfs:
       - /opt/airflow/repo/Data-Pipeline/data
     user: "${AIRFLOW_UID:-50000}:0"
