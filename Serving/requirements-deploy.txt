@@ -1,5 +1,9 @@
-# What Serving/scripts/deploy.py needs on the host (a laptop or a runner): nothing else. Install with
+# What Serving/scripts/deploy.py and rollout.py need on the host (a laptop or a runner), and the registry CLI
+# they call for the one alias move: nothing else. Install with
 #   pip install -r Serving/requirements-deploy.txt -c Model-Development/requirements.lock
 # Both pins are the lock's versions, and the same ones Serving/requirements.txt ships.
 google-auth==2.58.0
 requests==2.34.2
+# Model-Development/scripts/registry.py imports training_data, which imports pandas (numpy comes with it). The
+# lock's version, the one Serving/requirements.txt ships too.
+pandas==3.0.5

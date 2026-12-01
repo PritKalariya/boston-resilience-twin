@@ -58,7 +58,7 @@ variable "project_admins" {
 }
 
 variable "airflow_vm_sa_email" {
-  description = "The Airflow VM's service account in project 1 (Deployment/terraform service_account.tf). It is the only identity besides project admins that may call brt-model (roles/run.invoker, ADR-038)."
+  description = "The Airflow VM's service account in project 1 (Deployment/terraform service_account.tf). It is the only identity holding roles/run.invoker on brt-model (ADR-038). Project admins (roles/run.admin) and ci-writer (project-level roles/run.developer, which includes run.routes.invoke) can also call it (ADR-041)."
   type        = string
   default     = "airflow-vm-sa@boston-resilience-twin.iam.gserviceaccount.com"
 }

@@ -15,7 +15,7 @@
 !Model-Development/requirements.lock
 !Serving/deploy.csv
 !Model-Development/registry/registry.csv
-!.github/workflows/deploy-serving.yml
+!.github/workflows/deploy.yml
 !.github/workflows/model.yml
 !Model-Development/scripts/models.py
 !Model-Development/scripts/inner_folds.py
