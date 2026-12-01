@@ -13,10 +13,11 @@ The contracts are docs/contracts/predict.md and docs/contracts/forecast-file.md 
    before it is sent, so a null the contract does not allow is caught here, with its column, instead
    of coming back as the service's 422.
 4. POST <predict_url>/predict, with an ID token for the service URL from the VM's service account
-   (the metadata server). A 5xx, a 429, a timeout or a lost connection is retried after each wait in
-   evening_run.csv (a cold start or a model still loading is a 503); a 401 or 403 means airflow-vm-sa
-   lacks roles/run.invoker on the service; any other 4xx fails at once with the service's detail,
-   since sending the same body again cannot fix it.
+   (the metadata server). A 429, 500, 502, 503 or 504, a timeout, a lost connection, or a metadata
+   server that cannot be reached for the token is retried after each wait in evening_run.csv (a cold
+   start or a model still loading is a 503); a 401 or 403 means airflow-vm-sa lacks roles/run.invoker
+   on the service; any other status fails at once with the service's detail, since sending the same
+   body again cannot fix it.
 5. The response is checked against its schema and the contract's rules: one prediction per row in
    the request's order, the same unit and date, the data_version echoed, one model, and
    prediction = 1 exactly when probability >= threshold.
@@ -63,6 +64,10 @@ class ScoringError(RuntimeError):
 
 class MissingInputs(ScoringError):
     """More than half of tomorrow's rows have no value for some model input."""
+
+
+class TokenUnavailable(ScoringError):
+    """The metadata server could not be reached for an ID token: a retry can fix it."""
 
 
 class ForecastMissing(RuntimeError):
@@ -145,7 +150,9 @@ def id_token(audience: str) -> str:
 
     try:
         return google.oauth2.id_token.fetch_id_token(google.auth.transport.requests.Request(), audience)
-    except google.auth.exceptions.GoogleAuthError as e:
+    except google.auth.exceptions.TransportError as e:  # the metadata server did not answer: retried
+        raise TokenUnavailable(f"could not reach the metadata server for an ID token for {audience}: {e}") from None
+    except google.auth.exceptions.GoogleAuthError as e:  # no credentials, or a refusal: a retry cannot fix it
         raise ScoringError(f"could not get an ID token for {audience}: {e}") from None
 
 
@@ -163,7 +170,13 @@ def post_predict(url: str, body: dict, config: evening_run.Settings, *, token=No
         if attempt:
             sleep(config.retry_waits[attempt - 1])
         try:
-            response = session.post(endpoint, json=body, headers={"Authorization": f"Bearer {token(url)}"},
+            bearer = token(url)
+        except TokenUnavailable as e:
+            last = str(e)
+            log.warning("/predict try %d of %d: %s", attempt + 1, tries, last)
+            continue
+        try:
+            response = session.post(endpoint, json=body, headers={"Authorization": f"Bearer {bearer}"},
                                     timeout=config.timeout_seconds)
         except (requests.ConnectionError, requests.Timeout) as e:
             last = f"{type(e).__name__}: {e}"

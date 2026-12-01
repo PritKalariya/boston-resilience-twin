@@ -32,6 +32,14 @@ def test_no_waits_means_one_try(tmp_path):
     assert settings(path).retry_waits == ()
 
 
+def test_a_file_saved_with_a_bom_still_reads(tmp_path):
+    # A Windows editor may save the file with a byte order mark before the header.
+    path = tmp_path / "evening_run.csv"
+    path.write_bytes(b"\xef\xbb\xbf" + (HEADER + "predict_url,,,\npredict_timeout_seconds,60,,\n"
+                                         "predict_retry_waits_seconds,5,,\n").encode("utf-8"))
+    assert settings(path) == Settings("", 60, (5,))
+
+
 @pytest.mark.parametrize("body, message", [
     ("predict_url,http://brt-model.run.app,,\npredict_timeout_seconds,60,,\npredict_retry_waits_seconds,5,,\n", "https://"),
     ("predict_url,,,\npredict_timeout_seconds,0,,\npredict_retry_waits_seconds,5,,\n", "1 or more"),

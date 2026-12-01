@@ -249,6 +249,35 @@ def test_a_200_that_is_not_json_fails():
         fs.post_predict("https://brt-model.example", {}, FAST, token=lambda a: "t", session=session, sleep=Waits())
 
 
+def flaky_token(failures: int):
+    """A token function whose first `failures` calls find no metadata server."""
+    calls = []
+
+    def token(audience):
+        calls.append(audience)
+        if len(calls) <= failures:
+            raise fs.TokenUnavailable("could not reach the metadata server for an ID token")
+        return "t"
+
+    token.calls = calls
+    return token
+
+
+def test_a_metadata_server_that_does_not_answer_is_retried():
+    session = FlakySession((200, {"contract": "predict/v1", "predictions": []}))
+    waits, token = Waits(), flaky_token(1)
+    answer = fs.post_predict("https://brt-model.example", {"rows": []}, FAST, token=token, session=session, sleep=waits)
+    assert answer == {"contract": "predict/v1", "predictions": []}
+    assert len(token.calls) == 2 and session.calls == 1 and waits == [30]
+
+
+def test_a_token_that_never_comes_fails_after_every_try():
+    session, waits = FlakySession(), Waits()
+    with pytest.raises(fs.ScoringError, match="after 5 tries; the last: could not reach the metadata server"):
+        fs.post_predict("https://brt-model.example", {"rows": []}, FAST, token=flaky_token(5), session=session, sleep=waits)
+    assert session.calls == 0 and waits == [30, 60, 120, 240]
+
+
 # ---- what stops scoring before a request ----
 
 def rewrite_rows(repo, change):
@@ -371,7 +400,20 @@ def test_an_id_token_failure_is_a_scoring_error(monkeypatch):
         raise DefaultCredentialsError("Neither metadata server or valid service account credentials are found.")
 
     monkeypatch.setattr(google.oauth2.id_token, "fetch_id_token", no_token)
-    with pytest.raises(fs.ScoringError, match="could not get an ID token for https://brt-model.example"):
+    with pytest.raises(fs.ScoringError, match="could not get an ID token for https://brt-model.example") as caught:
+        fs.id_token("https://brt-model.example")
+    assert not isinstance(caught.value, fs.TokenUnavailable)  # no credentials: a retry cannot fix it
+
+
+def test_a_metadata_server_that_does_not_answer_is_retryable(monkeypatch):
+    import google.oauth2.id_token
+    from google.auth.exceptions import TransportError
+
+    def no_answer(request, audience):
+        raise TransportError("Failed to retrieve http://metadata.google.internal/...: timed out")
+
+    monkeypatch.setattr(google.oauth2.id_token, "fetch_id_token", no_answer)
+    with pytest.raises(fs.TokenUnavailable, match="could not reach the metadata server"):
         fs.id_token("https://brt-model.example")
 
 
