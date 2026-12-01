@@ -58,7 +58,7 @@ x-airflow-common:
     LEGACY_PARALLEL: ${LEGACY_PARALLEL:-4}
     # The evening run's live switch (#162, ADR-041). Only airflow-vm's .env sets it to 1 (its startup
     # script renders it): there daily_pipeline runs at 18:05 Boston and publishes the forecast.
-    # Anywhere else it is 0: the DAGs are triggered by hand, and the evening tasks skip.
+    # Anywhere else it is 0: daily_pipeline is triggered by hand, and the evening tasks skip.
     BRT_EVENING_RUN: ${BRT_EVENING_RUN:-0}
     # The MLflow server for runs logged from a task (#104), from .env: http://mlflow:5000.
     # Empty: runs go to a local store instead (Model-Development/scripts/tracking.py).

@@ -34,14 +34,15 @@ What #162 has to settle:
    - It starts after the 18:00 cutoff, so it is an evening run with #160's as-of date.
    - A VM that is off at 18:05 runs no evening run that day (`run_immediately` is off). A manual trigger before midnight Boston is still that evening's run; after midnight it is back-dated and publishes nothing.
 
-2. **The live switch.** The evening tasks run, and the two DAGs have schedules, only where `BRT_EVENING_RUN=1`:
+2. **The live switch.** The evening tasks run, and `daily_pipeline` has its schedule, only where `BRT_EVENING_RUN=1`:
    - That is airflow-vm only. Its startup script renders the line into `.env` (this ADR amends ADR-034 for it), and `docker-compose.yaml` passes it into the Airflow containers, as 0 where `.env` lacks it.
-   - Anywhere else (a laptop, CI, a grader), both DAGs are triggered by hand, each evening task skips with a log line, and `push_data` keeps skipping without bucket access. So `daily_pipeline` still runs with no cloud at all, and a laptop with the DAG unpaused never starts a full build on its own.
+   - Anywhere else (a laptop, CI, a grader), `daily_pipeline` is triggered by hand, each evening task skips with a log line, and `push_data` keeps skipping without bucket access. So `daily_pipeline` still runs with no cloud at all, and a laptop with the DAG unpaused never starts a full build on its own.
+   - `forecast_check` (decision 8) is the exception: it is scheduled everywhere, so a missing switch cannot silence it.
 
 3. **The tasks and their order.**
    - `forecast_rows` (#160) runs beside `push_data`, in the `heavy_memory` pool (ADR-031), so it never overlaps `schema_and_statistics` or `bias_slicing`. The push does not wait for it, since the rows file is not a DVC output.
-   - After both come `write_manifest`, then `score_forecast`, then `evening_summary`.
-   - Each new task skips unless the run is an evening run and live.
+   - After `validate_processed` and `forecast_rows` come `write_manifest`, then `score_forecast`, then `evening_summary`. They wait for neither the push nor the two reports: the manifest uploads its three files itself, so a failed report or push does not stop the forecast.
+   - Each new task skips unless the run is the full build's evening run and live. A slice gets no rows from `forecast_rows`, so it publishes nothing.
    - The manifest comes first because every `/predict` request carries its `data_version`.
 
 4. **A lost bucket fails the run.**
@@ -61,8 +62,8 @@ What #162 has to settle:
    - **Authentication.** The request carries an ID token from the metadata server, with the service URL as its audience.
    - **Timeout and retries.**
      - Each try may take 120 seconds.
-     - A 5xx, a 429, a timeout or a lost connection is retried after 30, 60, 120 and 240 seconds: five tries over about 7.5 minutes. A cold start or a model still loading is a 503.
-     - A 401 or 403 fails at once and names `roles/run.invoker`. Any other 4xx fails at once with the service's detail.
+     - A 429, 500, 502, 503 or 504, a timeout, a lost connection, or a metadata server that does not answer for the token is retried after 30, 60, 120 and 240 seconds. That is five tries: the waits add 7.5 minutes, and with every try running into its timeout the worst case is about 17.5 minutes. A cold start or a model still loading is a 503.
+     - A 401 or 403 fails at once and names `roles/run.invoker`. Any other status fails at once with the service's detail.
    - **Checks before sending.**
      - The rows file must still have the md5 the manifest names, so the manifest names exactly what was scored.
      - It must hold the 24 units once each, for one as_of and forecast date.
@@ -77,8 +78,8 @@ What #162 has to settle:
    - **No partial forecast:** no forecast file is written without a full, checked response.
 
 8. **The 20:00 check.** A second DAG, `forecast_check`, runs at 20:00 America/New_York.
-   - If `forecasts/<the Boston date + 1>.parquet` is missing, its task fails, and `on_task_failure` posts one Slack alert.
-   - Like `daily_pipeline`, it has its schedule only where live, and its task skips anywhere else.
+   - If `forecasts/<the Boston date + 1>.parquet` is missing, its task fails, and `on_task_failure` posts one Slack alert. When tonight's `daily_pipeline` run is still queued or running, the alert says so, since the file may yet come, so nobody reruns the evening under it.
+   - Unlike `daily_pipeline`, it is scheduled everywhere. Like every new DAG it starts paused, and only airflow-vm unpauses it. Without the switch its task fails instead of skipping, so a VM whose containers lack the switch, and so run no evening run, is reported at 20:00 instead of going quiet.
    - A stopped VM runs neither DAG. For that case, the monitoring workflow's freshness alert covers it (#169, from `issued_at_utc`).
 
 9. **The summary.** After scoring, one Slack message per evening run, through the alerts webhook under its own title, "Evening forecast". It gives:
@@ -89,7 +90,7 @@ What #162 has to settle:
    - the start time in Boston and the run's duration;
    - the forecast file's URI.
 
-   It is logged at INFO, not as an alert. Without a webhook it stays in the task log.
+   It is logged at INFO, not as an alert. Without a webhook it stays in the task log. A summary Slack refuses is logged as a warning, and the run still succeeds: the forecast is already published, and a failed run could lead someone to rerun the evening for nothing.
 
 10. **Code on the VM.** The VM pulls `main` at 17:00 Boston and rebuilds the stack only when its inputs changed (ADR-040, #162 part 1).
 
@@ -102,6 +103,8 @@ What #162 has to settle:
 | The 20:00 check as a sensor task inside `daily_pipeline` | $0 | Low | It holds one of four LocalExecutor slots for up to two hours; there is no triggerer for a deferrable sensor (ADR-016); a run that fails early never reaches it, so it cannot report the missing forecast it exists for |
 | The 20:00 check in a scheduled GitHub workflow | $0 | Low | GitHub starts scheduled workflows minutes to an hour late. It is the monitoring owner's workflow (#163), and its freshness alert already covers a stopped VM |
 | The 18:05 schedule on every machine | $0 | None | A laptop with `daily_pipeline` unpaused starts a full build, downloads included, at 18:05 every day |
+| The 20:00 check scheduled only where the switch is on, like `daily_pipeline` | $0 | None | A VM whose containers lack the switch runs neither DAG, and nothing alerts |
+| The evening tasks after `push_data` | $0 | None | `push_data` waits for `schema_and_statistics` and `bias_slicing`, so a failed report, or a push failing on files the manifest does not need, stops a forecast whose inputs are valid |
 | Strictness and the evening tasks keyed on the run type (scheduled or manual) | $0 | None | A manual rerun on the VM after a failure would skip the strict push and the forecast; a laptop run unpaused by mistake would call the cloud |
 | The live switch as an Airflow Variable | $0 | Low | Set by hand; lost when the VM or its Postgres volume is replaced (ADR-016) |
 | Version the evening files with `dvc add` and `dvc push` inside the DAG | $0 | Medium | It writes `.dvc` and `dvc.lock` changes into the VM's checkout, so the checkout drifts from `main` and the code sync's fast-forward pull fails |
@@ -114,14 +117,14 @@ What #162 has to settle:
 - **Cost.** The VM runs 24/7 from the first live evening through Dec 8, at about $1 a day (ADR-029).
 - **Bucket growth.** Each evening adds its three files under their md5 (labels and features are about 15 MB together, the rows a few KB, and an unchanged file is not uploaded again), a manifest and a forecast file. Replaced objects are kept as noncurrent versions for 30 days (`Deployment/terraform/storage.tf`).
 - **Timing.**
-  - Every evening is a full build, 26 to 50 minutes on the VM (runbook, "Run a DAG from the CLI"), so the forecast lands around 18:35 to 19:05 and the 20:00 check leaves about an hour of margin.
+  - Every evening is a full build, 26 to 50 minutes on the VM (runbook, "Run a DAG from the CLI"), so the forecast lands around 18:35 to 19:05. The 20:00 check leaves about an hour of margin, or more than half an hour with scoring's worst case of about 17.5 minutes of retries.
   - The first live evening's memory low, recorded against ADR-031's 450 MiB line in #162 part 3, decides whether `validate_processed` joins `heavy_memory` too.
 - **Manual triggers and reruns.**
   - A manual trigger before 18:00 Boston is not an evening run: no rows, no manifest, no forecast.
   - A rerun of an evening replaces its manifest, `data_version` and forecast file. Readers key on `issued_at_utc` and `data_version`, as `forecast-file.md` says.
 - **Containers.** `docker-compose.yaml` mounts `docs/contracts/` read-only into the Airflow services and passes `BRT_EVENING_RUN`. `Data-Pipeline/requirements.txt` pins the four packages the evening run imports (`google-auth`, `google-cloud-storage`, `jsonschema`, `requests`) at the Airflow constraints' versions, which the image already had. The code sync (ADR-040) rebuilds and recreates the stack after that merge.
-- **Terraform.** `startup.sh` changes, so the instance's `startup-script` metadata changes in place. After the apply, the startup script must run again (`sudo google_metadata_script_runner startup`) before the next 17:00 sync, so `.env` has the switch when the containers are recreated. Until it does, the evening tasks skip, which is the safe direction.
-- **No cloud elsewhere.** No laptop, CI or grader run of `daily_pipeline` needs the cloud: without the switch every evening task skips, and neither DAG runs on its own.
+- **Terraform.** `startup.sh` changes, so the instance's `startup-script` metadata changes in place, and the running VM does not rerun it. After the apply, the runbook's closing commands under "Rotation" rerun it and recreate the stack when `.env` was rewritten. The containers get the switch once that and the first 17:00 sync after the merge, which brings the compose change, have both run (runbook, "The evening run"). Until then the evening tasks skip, and `forecast_check`, once unpaused, alerts at 20:00.
+- **No cloud elsewhere.** No laptop, CI or grader run of `daily_pipeline` needs the cloud: without the switch every evening task skips, and `daily_pipeline` never runs on its own. `forecast_check` starts paused and stays paused off the VM.
 - **`dvc gc -c` must never run against `gs://boston-resilience-twin-data/dvc`.** It would delete every evening file, since no commit references them.
 
 ## Revisit when

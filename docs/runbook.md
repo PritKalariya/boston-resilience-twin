@@ -2156,14 +2156,26 @@ The rebuild reads the `.env` the startup script rendered. The VM runs `main` onl
 cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler printenv BRT_EVENING_RUN
 ```
 
-- **Schedules.** With the switch, `daily_pipeline` runs at 18:05 Boston and `forecast_check` at 20:00. Both start paused, so unpause each once ("Run a DAG from the CLI" below). On any other machine both are triggered by hand.
-- **What an evening run adds.** After `push_data` and `forecast_rows` come:
+**Turning it on, once.** The switch needs two things on the VM, and a recreate after both:
+- the `docker-compose.yaml` that passes it into the containers, which the first 17:00 code sync after the merge pulls, before it recreates the stack;
+- a `.env` that has it. The running VM does not rerun its startup script after a Terraform apply.
+
+So after the merge and the apply:
+1. Run the closing commands under "Rotation". They rerun the startup script and recreate the stack if `.env` was rewritten.
+2. Once step 1 and that 17:00 sync have both run, in either order, run the check above. It prints `1`.
+3. Unpause `daily_pipeline` and `forecast_check` ("Run a DAG from the CLI" below).
+
+- **Schedules.** With the switch, `daily_pipeline` runs at 18:05 Boston. Without it, it is triggered by hand. `forecast_check` runs at 20:00 wherever it is unpaused, and it fails when the switch is missing, so a VM whose containers lack the switch alerts instead of going quiet. Keep it paused on a laptop.
+- **What an evening run adds.** After `validate_processed` and `forecast_rows` come:
   - `write_manifest`, which writes `manifests/<as_of>.json`;
   - `score_forecast`, which calls `brt-model`'s `/predict` and writes `forecasts/<forecast_date>.parquet`;
   - `evening_summary`, which posts one Slack message.
 
-  Each skips outside the evening run. On the VM a lost bucket fails `push_data` instead of skipping.
-- **Alerts.** A failed task alerts Slack. At 20:00, `forecast_check` fails, and so alerts, when tomorrow's forecast file is not in the bucket.
+  They do not wait for `push_data` or the reports, so a failed report does not stop the forecast. Each skips outside the full build's evening run. On the VM a lost bucket fails `push_data` instead of skipping.
+- **Alerts.**
+  - A failed task alerts Slack.
+  - At 20:00, `forecast_check` fails, and so alerts, when tomorrow's forecast file is not in the bucket. When tonight's run is still queued or running, the alert says so: let it end before you rerun the evening.
+  - A summary that Slack refuses is only a warning in the task log, since the forecast is already published.
 - **A missed evening.** A VM that is off at 18:05 runs no evening run that day. A manual trigger before midnight Boston is still that evening's run; after midnight it publishes nothing.
 
 ### Run a DAG from the CLI

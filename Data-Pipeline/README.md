@@ -44,16 +44,18 @@ ingest_legacy_311 -> ingest_new_311     ingest_static_layers     ingest_noaa_log
             /       \
   schema_and_statistics   bias_slicing   ->  processed/stats/, interim/reports/bias/
             \       /
-             push_data   (DVC)         forecast_rows  ->  forecast/<as_of>/features.parquet
-                   \                     /
-                    write_manifest   ->  manifests/<as_of>.json
-                          |
-                    score_forecast   ->  forecasts/<forecast_date>.parquet
-                          |
-                    evening_summary  ->  Slack
+             push_data   (DVC)
+
+  validate_processed   forecast_rows   ->  forecast/<as_of>/features.parquet
+                  \     /
+              write_manifest   ->  manifests/<as_of>.json
+                    |
+              score_forecast   ->  forecasts/<forecast_date>.parquet
+                    |
+              evening_summary  ->  Slack
 ```
 
-`forecast_rows` follows `feature_table`. The last three tasks publish the evening's forecast, and only on airflow-vm (#162, ADR-041); everywhere else they skip.
+`forecast_rows` follows `feature_table`. The last three tasks publish the evening's forecast, only in the full build's evening run on airflow-vm (#162, ADR-041); everywhere else they skip. They wait for neither the push nor the two reports.
 
 - **Two 311 systems.** The city is moving from the legacy system (yearly files since 2015) to a new one (one export, starting in 2025), category by category. `combine_311` maps both onto one set of categories with `docs/data/category-map.csv`, records each category's switch date in `docs/data/change-points.csv`, and drops legacy cases that were resubmitted in the new system. New-system times carry a `+00` suffix but are Boston local (ADR-020).
 - **Placement.** `spatial_join` puts every request in a 2020 Census tract and its neighborhood by coordinates. The modeling unit is one of 24 tract-built neighborhoods (ADR-004). Requests with no coordinates, at the City Hall placeholder point, or outside Boston are kept and labeled, not dropped.
@@ -258,7 +260,8 @@ python Data-Pipeline/scripts/daily_counts.py --start 2025-01-01 --end 2025-12-31
 ```
 Data-Pipeline/
 ├── dags/
-│   ├── daily_pipeline.py        the pipeline DAG: one task per step
+│   ├── daily_pipeline.py        the pipeline DAG: one task per step, and the evening run (#162)
+│   ├── forecast_check.py        the 20:00 check that tomorrow's forecast file is in the bucket (#162)
 │   └── hello.py                 smoke test for the stack
 ├── scripts/                     one module per step, each also a CLI
 │   ├── pipeline_steps.py        each step's inputs, outputs and arguments; run_step, log line
@@ -285,8 +288,13 @@ Data-Pipeline/
 │   ├── schema_stats.py          schema, statistics and drift of the processed tables
 │   ├── alerts.py                failure alert line, to the log and Slack
 │   ├── credentials.py           read API keys from the environment
-│   ├── dvc_push.py              dvc push, skipped without bucket access
+│   ├── dvc_push.py              dvc push, skipped without bucket access (failed with --require-access)
 │   ├── dvc_stages.py            writes dvc.yaml from step_plan (#18)
+│   ├── code_sync.py             airflow-vm's 17:00 pull and rebuild (#162, ADR-040)
+│   ├── evening_run.py           the evening run's live switch, settings and Slack summary (#162)
+│   ├── data_bucket.py           the data bucket, any refusal a NoBucketAccess (#162)
+│   ├── live_manifest.py         the evening's manifest and its three files (#162)
+│   ├── forecast_scoring.py      /predict, the forecast file and the 20:00 check (#162)
 │   ├── after_switch.py          analysis behind ADR-021
 │   ├── live_baselines.py        analysis behind ADR-005
 │   ├── compare_units.py         analysis behind ADR-004
@@ -303,6 +311,7 @@ Data-Pipeline/
 │   ├── bias_slicing.csv           slice thresholds and test settings
 │   ├── placeholder_locations.csv  the City Hall placeholder point
 │   ├── processing.csv             after_switch_policy (ADR-021)
+│   ├── evening_run.csv            the model service's URL, timeout and retry waits (#162)
 │   └── validation_bounds.csv      Great Expectations bounds
 ├── reports/bias/                bias results: report.md, slices.csv, gaps.csv (#32); mitigation.md, mitigation.csv (#33)
 ├── tests/                       pytest, with small fixture files
@@ -331,7 +340,7 @@ dvc repro daily_counts
 
 `dvc remote list` prints `gcs  gs://boston-resilience-twin-data/dvc  (default)` (#19). On the fresh clone's data, the first `dvc repro daily_counts` ran the 20 stages it needs in 63 seconds, and the second printed `Data and pipelines are up to date.` **Without bucket access** (a grader), skip `dvc pull` and rebuild everything with `dvc repro`, which needs `NOAA_CDO_TOKEN` and `BRT_AS_OF` (about 2 GB of downloads; 630 seconds in Kirtan's clean-clone run). Your download is newer than the one `dvc.lock` pins (the 2026 and new-system 311 files change daily), so your row counts and hashes will differ a little from ours; that is new data, not a reproducibility failure. If `ingest_static_layers` stops with `... could not be read as a vector layer`, delete that file in `Data-Pipeline/data/raw/static/` and run `dvc repro` again; it resumes from that stage. `dvc repro` updates `dvc.lock` in your working copy; keep the committed one with `git checkout dvc.lock`.
 
-`push_data` runs `scripts/dvc_push.py`. Without access to the team bucket, a grader's own machine included, it logs `dvc push skipped: no Google credentials ...` and succeeds, so the run does not fail on it. Only on airflow-vm, where `BRT_EVENING_RUN=1`, does a lost bucket fail it instead (#162). To run it alone, pause the DAG first, as for `dags test`:
+`push_data` runs `scripts/dvc_push.py`. Without access to the team bucket, a grader's own machine included, it logs `dvc push skipped: no Google credentials ...` and succeeds, so the run does not fail on it. Only on airflow-vm, where `BRT_EVENING_RUN=1`, does a lost bucket fail it instead (#162). From a shell, `python Data-Pipeline/scripts/dvc_push.py --require-access` does what the VM's task does: it fails, instead of skipping, when the bucket cannot be reached. To run it alone, pause the DAG first, as for `dags test`:
 
 ```bash
 docker compose exec airflow-scheduler airflow dags pause daily_pipeline

@@ -154,7 +154,7 @@ render_env() {
   fi
 
   # Not secrets. BRT_EVENING_RUN=1 makes this the machine that runs the evening run: daily_pipeline at
-  # 18:05 Boston, forecast_check at 20:00, and the tasks that publish the forecast (#162, ADR-041).
+  # 18:05 Boston and the tasks that publish the forecast, which forecast_check checks at 20:00 (#162, ADR-041).
   lines=("AIRFLOW_UID=$AIRFLOW_UID" "BRT_EVENING_RUN='1'")
 
   for pair in "${REQUIRED_SECRETS[@]}"; do
