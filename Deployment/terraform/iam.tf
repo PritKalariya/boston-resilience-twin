@@ -34,10 +34,14 @@ resource "google_secret_manager_secret_iam_member" "vm_sa_secret_viewer" {
 
 # #112, ADR-030: CI reads the DVC remote in this project. The identities live in
 # project 2 (#131), so the grant is made here, on the bucket only, read-only.
+# ci-writer is named once here: the reader grant below and the monitoring grant use it. The for_each keys
+# of ci_data_bucket_reader stay the two emails.
 locals {
+  ci_writer_email = "ci-writer@boston-resilience-twin-p2.iam.gserviceaccount.com"
+
   ci_reader_emails = [
     "ci-reader@boston-resilience-twin-p2.iam.gserviceaccount.com",
-    "ci-writer@boston-resilience-twin-p2.iam.gserviceaccount.com",
+    local.ci_writer_email,
   ]
 }
 
@@ -58,7 +62,7 @@ resource "google_storage_bucket_iam_member" "ci_data_bucket_reader" {
 resource "google_storage_bucket_iam_member" "ci_writer_monitoring" {
   bucket = google_storage_bucket.data.name
   role   = "roles/storage.objectUser"
-  member = "serviceAccount:ci-writer@boston-resilience-twin-p2.iam.gserviceaccount.com"
+  member = "serviceAccount:${local.ci_writer_email}"
 
   condition {
     title       = "monitoring-prefix-only"

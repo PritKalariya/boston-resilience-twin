@@ -43,13 +43,16 @@ def latest(bucket: Path, data: dict) -> None:
     write(bucket, f"monitoring/decisions/{data['date']}.json", data)
 
 
-def run(title: str = "Model", status: str = "completed", event: str = "workflow_dispatch") -> dict:
-    return {"status": status, "displayTitle": title, "event": event,
+def run(title: str = "Model", status: str = "completed", event: str = "workflow_dispatch",
+        conclusion: str | None = None) -> dict:
+    if conclusion is None:
+        conclusion = "success" if status == "completed" else ""  # gh prints "" for a run not finished
+    return {"status": status, "conclusion": conclusion, "displayTitle": title, "event": event,
             "url": "https://github.com/o/r/actions/runs/1", "createdAt": "2026-12-03T01:31:00Z"}
 
 
-def dispatched_run(day: str, status: str = "completed") -> dict:
-    return run(f"Model: retrain, decision {day}: fairness_gap", status=status)
+def dispatched_run(day: str, status: str = "completed", conclusion: str | None = None) -> dict:
+    return run(f"Model: retrain, decision {day}: fairness_gap", status=status, conclusion=conclusion)
 
 
 # --- The three cases of #163 ------------------------------------------------------------------------------
@@ -145,6 +148,37 @@ def test_only_dispatched_runs_count_as_dispatched(bucket):
     latest(bucket, decision("2026-12-03"))
     runs = [run("Model: retrain, decision 2026-12-03: fairness_gap", event="push")]
     assert dispatch.plan(bucket, date(2026, 12, 3), runs)["dispatch"] is True
+
+
+@pytest.mark.parametrize("status, conclusion", [("completed", "success"), ("completed", "failure"),
+                                                ("in_progress", ""), ("queued", "")])
+def test_a_dispatch_that_ran_or_will_run_counts(bucket, status, conclusion):
+    latest(bucket, decision("2026-12-03"))
+    runs = [dispatched_run("2026-12-03", status=status, conclusion=conclusion)]
+    assert "already dispatched" in dispatch.plan(bucket, date(2026, 12, 3), runs)["why"]
+
+
+def test_a_cancelled_dispatch_is_retried(bucket):
+    """A pending dispatch that a later push to main replaced never ran: the same date dispatches again."""
+    latest(bucket, decision("2026-12-03"))
+    runs = [dispatched_run("2026-12-03", conclusion="cancelled")]
+    assert dispatch.plan(bucket, date(2026, 12, 3), runs)["dispatch"] is True
+
+
+def test_a_cancelled_dispatch_opens_no_cooldown(bucket):
+    write(bucket, "monitoring/decisions/2026-12-03.json", decision("2026-12-03", cooldown_until="2026-12-05"))
+    latest(bucket, decision("2026-12-04"))
+    runs = [dispatched_run("2026-12-03", conclusion="cancelled")]
+    assert dispatch.plan(bucket, date(2026, 12, 4), runs)["dispatch"] is True
+
+
+@pytest.mark.parametrize("title", ["Model: retrain, decision 2026-13-45: x", "Model: retrain, decision 2026-02-30: x"])
+def test_a_title_whose_date_does_not_parse_is_skipped(bucket, title):
+    """A hand-dispatched model.yml run with a reason like this one must not stop the plan every day."""
+    latest(bucket, decision("2026-12-03"))
+    result = dispatch.plan(bucket, date(2026, 12, 3), [run(title)])
+    assert result["dispatch"] is True
+    assert dispatch.dispatched_dates([run(title), dispatched_run("2026-12-01")]) == {date(2026, 12, 1)}
 
 
 def test_a_decision_does_not_block_itself_with_its_own_cooldown(bucket):

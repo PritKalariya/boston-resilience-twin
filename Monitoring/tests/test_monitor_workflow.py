@@ -112,12 +112,42 @@ def check_no_splicing(text: str) -> list[str]:
 
 
 def check_order(workflow: dict) -> list[str]:
+    """The data steps in order; the build before the auth, which writes credentials into the build context;
+    the auth before the downloads, which need it."""
     ids = [s.get("id") for s in steps(workflow)]
-    wanted = ["auth", "build", "download", "grade", "drift", "decide", "decisions", "runs", "plan", "dispatch"]
+    wanted = ["build", "download", "grade", "drift", "decide", "decisions", "runs", "plan", "dispatch"]
     present = [i for i in ids if i in wanted]
     problems = [] if present == wanted else [f"steps run in the order {present}, not {wanted}"]
+    if "auth" not in ids:
+        return problems + ["no auth step"]
+    auth = ids.index("auth")
+    if "build" in ids and ids.index("build") > auth:
+        problems.append("the image is built after the auth step, with its credentials file in the build context")
+    late = [i for i in ("download", "decisions") if i in ids and ids.index(i) < auth]
+    if late:
+        problems.append(f"{late} run before the auth step")
     if steps(workflow)[-1].get("name") != "Notify Slack" or steps(workflow)[-1].get("if") != "always()":
         problems.append("Notify Slack is not the last step, run always")
+    return problems
+
+
+def check_today_is_boston(workflow: dict) -> list[str]:
+    """`today` is Boston's date: a UTC date would read every evening decision as stale, and the workflow
+    would go quiet with no alert."""
+    wanted = 'echo "today=$(TZ=America/New_York date +%F)" >> "$GITHUB_ENV"'
+    lines = [line.strip() for line in step(workflow, "build")["run"].splitlines() if "today=" in line]
+    return [] if lines == [wanted] else [f"today is set by {lines}, not {wanted!r}"]
+
+
+def check_runs_list(workflow: dict) -> list[str]:
+    """model.yml's runs on main only, with the conclusion the dispatch rule skips cancelled runs by."""
+    script = step(workflow, "runs")["run"]
+    problems = []
+    if "--branch main" not in script:
+        problems.append("the runs list is not limited to main")
+    fields = re.search(r"--json (\S+)", script)
+    if not fields or not {"status", "conclusion", "displayTitle", "event"} <= set(fields.group(1).split(",")):
+        problems.append("the runs list lacks status, conclusion, displayTitle or event")
     return problems
 
 
@@ -148,8 +178,16 @@ def test_the_steps_run_in_order(monitor):
     assert check_order(monitor) == []
 
 
-def test_one_monitor_at_a_time_and_none_cancelled(monitor):
-    assert monitor["concurrency"] == {"group": "monitor", "cancel-in-progress": False}
+def test_one_monitor_at_a_time_per_ref_and_none_cancelled(monitor):
+    assert monitor["concurrency"] == {"group": "monitor-${{ github.ref }}", "cancel-in-progress": False}
+
+
+def test_today_is_the_boston_date(monitor):
+    assert check_today_is_boston(monitor) == []
+
+
+def test_it_lists_model_runs_on_main_with_their_conclusion(monitor):
+    assert check_runs_list(monitor) == []
 
 
 def test_the_stubs_and_the_plan_run_in_the_image_with_no_network(monitor):
@@ -158,6 +196,7 @@ def test_the_stubs_and_the_plan_run_in_the_image_with_no_network(monitor):
         script = step(monitor, step_id)["run"]
         assert "docker run --rm --network none" in script and f"python -m {module}" in script, step_id
         assert '-v "$PWD/bucket:/data:ro"' in script, f"{step_id} must read the bucket copy read-only"
+        assert '--user "$(id -u):$(id -g)"' in script, f"{step_id} must run as the user who owns the copy"
 
 
 def test_it_reads_the_latest_decision_from_the_bucket(monitor):
@@ -215,6 +254,10 @@ def test_model_yml_does_not_splice_its_inputs():
 # --- Each check catches its mistake ------------------------------------------------------------------------------
 
 
+def auth_index(workflow: dict) -> int:
+    return next(n for n, s in enumerate(steps(workflow)) if s.get("id") == "auth")
+
+
 def mutated(workflow: dict, change) -> dict:
     copied = copy.deepcopy(workflow)
     change(copied)
@@ -229,10 +272,23 @@ def test_the_checks_catch_their_mistakes(monitor, model, text):
     assert check_main_only(mutated(monitor, lambda w: job(w).pop("if")))
     assert check_permissions(mutated(monitor, lambda w: job(w)["permissions"].update(contents="write")))
     assert check_permissions(mutated(monitor, lambda w: w.update(permissions="write-all")))
-    assert check_auth(mutated(monitor, lambda w: steps(w)[1]["with"].update(
+    assert check_auth(mutated(monitor, lambda w: steps(w)[auth_index(w)]["with"].update(
         service_account="ci-reader@boston-resilience-twin-p2.iam.gserviceaccount.com")), model)
-    assert check_auth(mutated(monitor, lambda w: steps(w)[1].update(uses="google-github-actions/auth@v3")), model)
-    assert check_auth(mutated(monitor, lambda w: steps(w).pop(1)), model)
+    assert check_auth(mutated(monitor, lambda w: steps(w)[auth_index(w)].update(
+        uses="google-github-actions/auth@v3")), model)
+    assert check_auth(mutated(monitor, lambda w: steps(w).pop(auth_index(w))), model)
     assert check_no_splicing(text.replace('--reason "$RETRAIN_REASON"', '--reason "${{ inputs.retrain_reason }}"'))
     assert check_order(mutated(monitor, lambda w: steps(w).insert(3, steps(w).pop(8))))
     assert check_order(mutated(monitor, lambda w: steps(w).append({"name": "after", "run": "true"})))
+    # the build moved back after the auth, the auth after the downloads, the auth removed
+    assert check_order(mutated(monitor, lambda w: steps(w).insert(auth_index(w), steps(w).pop(auth_index(w) - 1))))
+    assert check_order(mutated(monitor, lambda w: steps(w).insert(
+        auth_index(w) + 2, steps(w).pop(auth_index(w)))))
+    assert check_order(mutated(monitor, lambda w: steps(w).pop(auth_index(w))))
+    for utc in ("date +%F", "TZ=UTC date +%F", "date -u +%F"):
+        assert check_today_is_boston(mutated(monitor, lambda w, utc=utc: step(w, "build").update(
+            run=step(w, "build")["run"].replace("TZ=America/New_York date +%F", utc))))
+    assert check_runs_list(mutated(monitor, lambda w: step(w, "runs").update(
+        run=step(w, "runs")["run"].replace(" --branch main", ""))))
+    assert check_runs_list(mutated(monitor, lambda w: step(w, "runs").update(
+        run=step(w, "runs")["run"].replace("conclusion,", ""))))

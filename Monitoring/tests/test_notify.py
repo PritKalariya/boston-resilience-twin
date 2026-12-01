@@ -50,6 +50,26 @@ def test_a_failure_after_the_dispatch_says_the_retrain_runs():
                                         f"Model run: {MODEL}"]
 
 
+def test_a_failure_after_the_dispatch_with_no_link_still_says_the_retrain_runs():
+    """The run was not found (listing it failed): the message must not say no retrain was dispatched."""
+    message = notify.build_message(PLAN, "failure", "", MONITOR, "Dispatch model.yml", dispatched=True)
+    assert message.splitlines() == [
+        "Monitor workflow failed at: Dispatch model.yml",
+        "Retraining was triggered before the failure: decision 2026-12-03: fairness_gap",
+        "Model run: not found; see the Model workflow runs, do not dispatch again",
+        f"Monitor run: {MONITOR}",
+    ]
+    assert "No retrain was dispatched" not in message
+
+
+def test_the_command_passes_dispatched_through(monkeypatch, plan_file, posts):
+    monkeypatch.setenv(notify.WEBHOOK_ENV, "https://hooks.slack.invalid/x")
+    argv = ["--plan", plan_file(PLAN), "--job-status", "failure", "--monitor-run-url", MONITOR,
+            "--failed-step", "Dispatch model.yml", "--dispatched"]
+    assert notify.main(argv) == 0
+    assert "Retraining was triggered before the failure" in posts[0][1]["text"]
+
+
 def test_slack_control_characters_are_escaped():
     message = notify.build_message({**PLAN, "reason": "manual 2026-12-03: <b> & co"}, "success", MODEL, MONITOR)
     assert "manual 2026-12-03: &lt;b&gt; &amp; co" in message

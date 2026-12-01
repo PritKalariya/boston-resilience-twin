@@ -1,7 +1,7 @@
 """Whether the monitor workflow dispatches a retrain today (#163, ADR-037 decision 5).
 
 Reads the decision #170 writes (monitoring/decisions/latest.json, retrain-decision/v1), the latest data
-manifest (manifests/latest.json) and the recent runs of model.yml as `gh run list --json` prints them, and
+manifest (manifests/latest.json) and the recent runs of model.yml on main as `gh run list --json` prints them, and
 writes a plan: dispatch or not, and why. The workflow does the dispatch and the Slack message from the
 plan, so this module makes no call.
 
@@ -13,10 +13,14 @@ The rule, in order:
    (the decide step did not run, or failed) is never acted on again.
 3. **The decision says no retrain:** no dispatch, the quiet day.
 4. **This decision was already dispatched** (a rerun of the same day): no dispatch, forced or not. A
-   dispatched run's name carries its decision's date, `Model: retrain, decision <date>: <reasons>`.
-5. Unless the decision is `forced`: **a model.yml run in progress** (any event), or **a cooldown**: the
+   dispatched run's name carries its decision's date, `Model: retrain, decision <date>: <reasons>`. A run
+   that succeeded, failed or has not finished counts; a cancelled one does not, since it never ran (a
+   pending dispatch that a later push to main replaced in model.yml's concurrency group). A name whose
+   date does not parse is not a decision's run and is skipped.
+5. Unless the decision is `forced`: **a model.yml run in progress** on main, or **a cooldown**: the
    newest earlier decision that was dispatched has `cooldown_until` after today. A decision's own
-   `cooldown_until` is the cooldown its retrain opens, so it never blocks itself.
+   `cooldown_until` is the cooldown its retrain opens, so it never blocks itself. Only the dispatches
+   step 4 counts open one (docs/contracts/retrain-decision.md).
 6. Otherwise one dispatch, with the reason `decision <date>: <reasons>` and the manifest URI.
 
 Exit codes: 0 the plan was written (dispatch or not), 2 it could not be made (a contract file that does not
@@ -45,6 +49,8 @@ TITLE_PREFIX = "Model: retrain, "
 DECISION_TITLE = re.compile(r"^Model: retrain, decision (\d{4}-\d{2}-\d{2}):")
 # gh run list statuses of a run that has not finished.
 ACTIVE = {"queued", "in_progress", "waiting", "requested", "pending"}
+# The gh run list conclusion of a run that never ran: it is not a dispatch.
+CANCELLED = "cancelled"
 REASON_MAX = 200
 
 
@@ -70,14 +76,21 @@ def check_reason(text: str) -> str:
 
 
 def dispatched_dates(runs: list[dict]) -> set[date]:
-    """The decision dates model.yml was already dispatched for, from the run names."""
+    """The decision dates model.yml was already dispatched for, from the run names. A cancelled run is not a
+    dispatch, and a name whose date does not parse (a hand-dispatched reason) is not a decision's run."""
     dates = set()
     for run in runs:
         if run.get("event") != "workflow_dispatch":
             continue
+        if str(run.get("conclusion") or "").lower() == CANCELLED:
+            continue
         match = DECISION_TITLE.match(str(run.get("displayTitle", "")))
-        if match:
+        if not match:
+            continue
+        try:
             dates.add(date.fromisoformat(match.group(1)))
+        except ValueError:
+            continue
     return dates
 
 
@@ -165,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Decide whether to dispatch a retrain today (#163).")
     parser.add_argument("--bucket", required=True, help="local copy of the data bucket's layout")
     parser.add_argument("--today", required=True, help="today's Boston date, YYYY-MM-DD")
-    parser.add_argument("--runs", required=True, help="model.yml's recent runs, from gh run list --json")
+    parser.add_argument("--runs", required=True, help="model.yml's recent runs on main, from gh run list --json")
     parser.add_argument("--reason", default="", help="a person's reason: forces one retrain")
     parser.add_argument("--out", required=True, help="where to write the plan JSON")
     args = parser.parse_args(argv)

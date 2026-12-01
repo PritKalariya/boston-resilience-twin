@@ -6,7 +6,9 @@ model.yml uses; its value is never printed.
 
 - A dispatched retrain: "Retraining triggered", with the reason and a link to the model run.
 - A quiet day (no dispatch): no message.
-- A failed run: one message naming the step, so a broken monitor is not mistaken for a quiet day.
+- A failed run: one message naming the step, so a broken monitor is not mistaken for a quiet day. When
+  model.yml was dispatched before the failure (`--dispatched`, the dispatch step's output), it says so,
+  with or without the model run's link, so nobody forces a second retrain.
 - A dry run (the workflow's `dry_run` input) that succeeds: no message, since nothing was dispatched.
 
 Empty webhook or a Slack outage: a warning, exit 0. Slack never fails the run.
@@ -39,15 +41,15 @@ def read_plan(path: Path) -> dict:
 
 
 def build_message(plan: dict, job_status: str, model_run_url: str, monitor_run_url: str,
-                  failed_step: str = "") -> str | None:
-    """The message to send, or None on a quiet day."""
-    dispatched = bool(plan.get("dispatch")) and bool(model_run_url)
+                  failed_step: str = "", dispatched: bool = False) -> str | None:
+    """The message to send, or None on a quiet day. `dispatched`: model.yml was dispatched in this run."""
+    dispatched = dispatched or (bool(plan.get("dispatch")) and bool(model_run_url))
     if job_status != "success":
         lines = [f"Monitor workflow failed at: {failed_step.strip() or 'unknown (see the run)'}",
                  f"Monitor run: {monitor_run_url}"]
         if dispatched:
-            lines.insert(1, f"Retraining was triggered before the failure: {plan.get('reason')}")
-            lines.insert(2, f"Model run: {model_run_url}")
+            lines.insert(1, f"Retraining was triggered before the failure: {plan.get('reason') or 'see the run'}")
+            lines.insert(2, f"Model run: {model_run_url or 'not found; see the Model workflow runs, do not dispatch again'}")
         else:
             lines.insert(1, "No retrain was dispatched")
         return escape("\n".join(lines))
@@ -79,6 +81,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--monitor-run-url", required=True)
     parser.add_argument("--failed-step", default="")
     parser.add_argument("--dry-run", action="store_true", help="a dry run: no message unless it failed")
+    parser.add_argument("--dispatched", action="store_true", help="model.yml was dispatched in this run")
     args = parser.parse_args(argv)
     if args.job_status == "cancelled":
         print("no Slack message for a cancelled run")
@@ -87,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
         print("dry run: nothing was dispatched, no Slack message")
         return 0
     message = build_message(read_plan(Path(args.plan)), args.job_status, args.model_run_url,
-                            args.monitor_run_url, args.failed_step)
+                            args.monitor_run_url, args.failed_step, args.dispatched)
     if message is None:
         print("quiet day: no retrain dispatched, no Slack message")
         return 0

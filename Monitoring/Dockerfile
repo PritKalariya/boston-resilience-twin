@@ -3,7 +3,7 @@
 #   docker build -f Monitoring/Dockerfile --target runtime -t brt-monitor:local .   # what monitor.yml runs
 #   docker build -f Monitoring/Dockerfile --target test -t brt-monitor:test .       # CI (component-ci.yml)
 # Two stages, as in .github/component-template: `runtime` ships (requirements.txt, the schemas and src/);
-# `test` adds the test packages, the contract fixtures, the two workflow files and tests/ on top of it.
+# `test` adds jq, the test packages, the contract fixtures, the two workflow files and tests/ on top of it.
 # The base is the one Model-Development/Dockerfile pins: the multi-arch index of python:3.12.13-slim, by
 # digest, so a rebuilt tag cannot change the image.
 
@@ -31,6 +31,12 @@ USER app
 FROM runtime AS test
 
 USER root
+# jq for test_workflow_steps.py, which runs monitor.yml's step scripts as the runner does (the runner has
+# jq). Debian trixie's package, unpinned: the archive drops a superseded build, so a pinned version would
+# stop building at its next security update. It was 1.7.1-6+deb13u4 on 2026-12-01. Test stage only.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends jq \
+    && rm -rf /var/lib/apt/lists/*
 COPY Monitoring/requirements-test.txt /app/Monitoring/requirements-test.txt
 RUN pip install --no-cache-dir -r Monitoring/requirements-test.txt \
     && pip check

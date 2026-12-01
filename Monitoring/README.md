@@ -12,17 +12,17 @@ The code of the monitor workflow, `.github/workflows/monitor.yml`. Each evening 
 | Plan the dispatch | `monitoring.dispatch` | dispatch or not, and why (below) | stays |
 | Slack | `monitoring.notify` | "Retraining triggered" on a dispatch, nothing on a quiet day, the failed step on a failure | stays |
 
-Every module reads a local copy of the data bucket's layout (`docs/contracts/README.md`, "Where files live") and checks each contract file it reads against its JSON Schema in `docs/contracts/schemas/`. None of them calls Google Cloud or GitHub, so the image runs with no network. The stubs write nothing, so the workflow never puts a made-up monitoring output or decision in the bucket.
+The plan and the stubs read a local copy of the data bucket's layout (`docs/contracts/README.md`, "Where files live") and check each contract file they read against its JSON Schema in `docs/contracts/schemas/`. They call no service, so the image runs them with no network. The one exception is `monitoring.notify`: it runs on the runner, not in the image, reads only the plan, and posts to Slack. The stubs write nothing, so the workflow never puts a made-up monitoring output or decision in the bucket.
 
 ## The dispatch rule
 
-`monitoring.dispatch` reads `monitoring/decisions/latest.json` (retrain-decision/v1), `manifests/latest.json` (manifest/v1) and `model.yml`'s recent runs as `gh run list --json status,displayTitle,event,url,createdAt` prints them, and writes a plan:
+`monitoring.dispatch` reads `monitoring/decisions/latest.json` (retrain-decision/v1), `manifests/latest.json` (manifest/v1) and `model.yml`'s recent runs on main as `gh run list --branch main --json status,conclusion,displayTitle,event,url,createdAt` prints them, and writes a plan:
 
 1. A person's reason forces one retrain, whatever else holds.
 2. No decision file, or one dated another day than today (Boston): no dispatch.
 3. The decision says no retrain: no dispatch.
-4. The decision was already dispatched (a dispatched run is named `Model: retrain, decision <date>: <reasons>`): no dispatch, forced or not.
-5. Unless the decision is `forced`: a `model.yml` run in progress, or the cooldown of the newest earlier dispatched decision running past today: no dispatch.
+4. The decision was already dispatched (a dispatched run is named `Model: retrain, decision <date>: <reasons>`): no dispatch, forced or not. A run that succeeded, failed or has not finished counts; a cancelled one does not, since it never ran. A name whose date does not parse is skipped.
+5. Unless the decision is `forced`: a `model.yml` run on main in progress, or the cooldown of the newest earlier dispatched decision running past today: no dispatch.
 6. Otherwise one dispatch, with `reason` and `manifest` for `model.yml`.
 
 The plan:
@@ -39,12 +39,13 @@ Exit codes: 0 the plan was written, 2 a contract file that does not match its sc
 ## Layout
 
 ```
-Dockerfile                runtime stage (ships: packages, schemas, src/) and test stage (adds fixtures, the two workflow files, tests/)
+Dockerfile                runtime stage (ships: packages, schemas, src/) and test stage (adds jq, fixtures, the two workflow files, tests/)
 Dockerfile.dockerignore   the build context is the repo root, minus what the Dockerfile does not copy
 requirements.txt          jsonschema and what it needs, pinned
 requirements-test.txt     pytest, pytest-cov, PyYAML
 src/monitoring/           contracts.py, dispatch.py, stubs.py, notify.py
-tests/                    the rule, the stubs, the Slack message, and checks on monitor.yml and model.yml
+tests/                    the rule, the stubs, the Slack message, checks on monitor.yml and model.yml, and
+                          monitor.yml's step scripts run against a fake gcloud and gh (test_workflow_steps.py)
 ```
 
 `notify.py` imports the standard library only: the workflow runs it on the runner, where the webhook is.
