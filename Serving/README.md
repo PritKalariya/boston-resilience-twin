@@ -72,7 +72,7 @@ Expected:
 - The third prints `{"detail":"no forecast for 1999-01-01"} 404`.
 - The fourth prints `forecast 2026-11-26: 200`: the compose service reads the synthetic forecast fixtures in `docs/contracts/fixtures/forecasts`, not the bucket.
 
-Stop it with `docker compose --profile serve down`.
+Stop it with `docker compose --profile serve down serving`. Name the service: without it, `down` also stops every other service of this compose project, such as a running Airflow stack.
 
 ## Run it locally with project 2 read access
 
