@@ -39,8 +39,9 @@ The drift-threshold rule's answer for one day: retrain or not, and why. It is wh
 - `latest.json` is byte-identical to the dated file with the newest `date`.
 - Only decisions with `source` `live` or `manual` are written under `monitoring/decisions/`. A `replay` decision is valid under the schema (it is #170's calibration output) but is never written there, so `latest.json` is always a decision #163 may act on.
 - At most one triggered retrain a day (project spec), so a day has one decision file. How long the cooldown lasts is #170's.
-- How `cooldown_until` is read: before dispatching, the workflow finds the newest earlier decision that dispatched a retrain; while that decision's `cooldown_until` is after the date being decided, no triggered retrain is dispatched. A decision's own `cooldown_until` never blocks it, and on a rerun for the same date, the first run's dispatched decision counts as earlier (see "A rerun for the same date").
-- Which dispatches count: a dispatched retrain counts whether its `model.yml` run succeeded or failed; a cancelled run does not, since it never ran. A forced dispatch overrides the cooldown.
+- Each decision date is dispatched at most once, forced or not. The workflow checks the date against the dates of already-dispatched runs before it reads any cooldown, so a rerun for the same date never dispatches again. A dispatched run that hasn't finished yet counts.
+- `cooldown_until` applies to later dates only: the newest earlier decision that dispatched a retrain blocks a new one while its `cooldown_until` is after the date being decided. A dispatch counts whether its `model.yml` run succeeded or failed; a cancelled run does not, since it never ran.
+- A person's forced retrain (the monitor workflow's `retrain_reason` input) is not a decision: neither check applies to it, and it opens no cooldown.
 
 ## Example
 
