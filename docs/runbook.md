@@ -1924,7 +1924,7 @@ airflow-vm does not run on the compose dev defaults. Its Airflow and Postgres se
 | `nws-user-agent` | `NWS_USER_AGENT` | optional |
 | `slack-alert-webhook` | `SLACK_ALERT_WEBHOOK` | optional |
 
-`.env` also holds `AIRFLOW_UID=50000`, the owner of the checkout (50000, not `id -u`, which is 0 under `sudo`).
+`.env` also holds two keys that are not secrets: `AIRFLOW_UID=50000`, the owner of the checkout (50000, not `id -u`, which is 0 under `sudo`), and `BRT_EVENING_RUN='1'`, the evening run's live switch (#162, ADR-041; "The evening run" below).
 
 **How the render works.**
 
@@ -2119,6 +2119,7 @@ The VM updates itself at 17:00 Boston, so every step ends before the 18:05 eveni
 - **A rebuild that waited or failed is retried.** It records the commit the stack was last built from (`/var/lib/brt-code-sync/built`), so that rebuild is tried again, and alerted again, at every 17:00 until it goes through.
 - **With no record, it rebuilds everything.** On the first sync, or with a lost or damaged record, it rebuilds and recreates every container, Postgres included, since nothing says what the image was built from. If the record cannot be written (a full disk), the alert says so, and every 17:00 does this again until it can.
 - **A rebuild by hand is picked up as a cached one** at the next 17:00.
+- **A recreate that fails after a good build.** The alert names the command that failed: `docker compose up -d --wait`, with `--force-recreate` when it was a recreate. The image is built, but the stack may be half recreated: check `sudo docker compose ps`. Once the two `list-runs` checks under "By hand" below print `No data found`, rerun that command from the clone, as the alert shows it and without `--build`. The record still names the old build, so the next 17:00 plans the same rebuild, finds the image cached and writes the record.
 
 Check the timer (its NEXT time is in UTC) and the last run, or run it now instead of waiting:
 
@@ -2152,20 +2153,44 @@ The rebuild reads the `.env` the startup script rendered. The VM runs `main` onl
 
 ### The evening run (#162, ADR-041)
 
-`.env` holds `BRT_EVENING_RUN='1'`, which the startup script renders. It is the evening run's live switch, and only airflow-vm has it. Check that the containers see it (this prints `1`):
+`.env` holds `BRT_EVENING_RUN='1'`, which the startup script renders. It is the evening run's live switch, and only airflow-vm has it. The dag processor reads it when it parses `daily_pipeline` and picks the schedule then, so check the schedule itself:
 
 ```bash
-cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler printenv BRT_EVENING_RUN
+cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags details daily_pipeline | grep -E 'timetable_(summary|description)'
 ```
+
+With the switch it prints these two rows (the table pads them with spaces):
+
+```text
+timetable_summary               | 5 18 * * *
+timetable_description           | At 18:05
+```
+
+Without it, they read `None` and `Never, external triggers only`. The dag processor parses the DAG again within about a minute of a recreate, so check again after a minute. If the rows still say `Never`, `cd /opt/boston-resilience-twin && sudo docker compose exec airflow-dag-processor printenv BRT_EVENING_RUN` prints `1` only when the dag processor has the switch.
 
 **Turning it on, once.** The switch needs two things on the VM, and a recreate after both:
 - the `docker-compose.yaml` that passes it into the containers, which the first 17:00 code sync after the merge pulls, before it recreates the stack;
 - a `.env` that has it. The running VM does not rerun its startup script after a Terraform apply.
 
 So after the merge and the apply:
-1. Run the closing commands under "Rotation". They rerun the startup script and recreate the stack if `.env` was rewritten.
-2. Once step 1 and that 17:00 sync have both run, in either order, run the check above. It prints `1`.
+1. With no `daily_pipeline` run queued or running, run the closing commands under "Rotation". They rerun the startup script and recreate the stack if `.env` was rewritten, and a recreate kills a task that is running. Both of these must print `No data found` first:
+
+   ```bash
+   cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags list-runs daily_pipeline --state running
+   cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags list-runs daily_pipeline --state queued
+   ```
+
+2. Once step 1 and that 17:00 sync have both run, in either order, run the check above. It prints the 18:05 rows.
 3. Unpause `daily_pipeline` and `forecast_check` ("Run a DAG from the CLI" below).
+
+**Turning it off.** The switch has no off value. Pause both DAGs, since `forecast_check` would otherwise alert every night:
+
+```bash
+cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags pause daily_pipeline
+cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags pause forecast_check
+```
+
+While the switch is `1`, a manual trigger of `daily_pipeline` from 18:00 to midnight Boston still publishes that evening's forecast. Removing the switch takes a PR that drops it from `startup.sh`, an apply, and then the closing commands under "Rotation". Stopping the VM ("Stop the VM when idle") also stops the evening run.
 
 - **Schedules.** With the switch, `daily_pipeline` runs at 18:05 Boston. Without it, it is triggered by hand. `forecast_check` runs at 20:00 wherever it is unpaused, and it fails when the switch is missing, so a VM whose containers lack the switch alerts instead of going quiet. Keep it paused on a laptop.
 - **What an evening run adds.** After `validate_processed` and `forecast_rows` come:
@@ -2216,7 +2241,7 @@ The budget and its reasons: ADR-031 (it amends ADR-016's parallelism note by ref
 | airflow-init | `mem_limit: 768m` |
 | postgres | no limit; `oom_score_adj: -500`, so the kernel kills a task before the database |
 
-`AIRFLOW__CORE__PARALLELISM` stays 4. Four tasks share the one-slot pool `heavy_memory`: `ingest_alert_history`, `ingest_static_layers`, `schema_and_statistics` and `bias_slicing` (the constant `HEAVY_MEMORY_TASKS` in `daily_pipeline.py`). `airflow-init` creates the pool on every start (`airflow pools set` updates an existing pool). With the pool, run 2 took 25 min 00 s, 39 s faster than the baseline, because the heavy tasks no longer contend.
+`AIRFLOW__CORE__PARALLELISM` stays 4. Five tasks share the one-slot pool `heavy_memory`: `ingest_alert_history`, `ingest_static_layers`, `schema_and_statistics`, `bias_slicing` and, since #162 (ADR-041), `forecast_rows` (the constant `HEAVY_MEMORY_TASKS` in `daily_pipeline.py`). `airflow-init` creates the pool on every start (`airflow pools set` updates an existing pool). With the pool, then holding the first four, run 2 took 25 min 00 s, 39 s faster than the baseline, because the heavy tasks no longer contend.
 
 If the pool does not exist, the scheduler does not run the tasks that name it: it logs `Tasks using non-existent pool 'heavy_memory' will not be scheduled` (Airflow 3.3.2, `jobs/scheduler_job_runner.py`, line 788), and the run waits without failing. Fix: `docker compose run --rm airflow-init`.
 

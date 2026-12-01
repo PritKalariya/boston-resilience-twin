@@ -1,10 +1,10 @@
 # ADR-041: The evening run on airflow-vm: schedule, live switch, manifest, scoring, forecast file and checks
 
-- Status: accepted; amends ADR-034 (the startup script's `.env` render also writes `BRT_EVENING_RUN=1`, the evening run's live switch)
+- Status: accepted; amends ADR-034 (the startup script's `.env` render also writes `BRT_EVENING_RUN=1`, the evening run's live switch) and ADR-031 (`forecast_rows` joins `heavy_memory`)
 - Date: 2026-12-01
 - Owner: Pu1ni2
 - Phase: deploy
-- Builds on ADR-040 (the code sync, #162 part 1), ADR-039 (#160's as-of date and forecast rows), ADR-038 (`brt-model`), ADR-031 (`forecast_rows` joins the `heavy_memory` pool), ADR-016 (no triggerer), and the contracts of #159 (`docs/contracts/`).
+- Builds on ADR-040 (the code sync, #162 part 1), ADR-039 (#160's as-of date and forecast rows), ADR-038 (`brt-model`), ADR-016 (no triggerer), and the contracts of #159 (`docs/contracts/`).
 
 ## Context
 
@@ -126,6 +126,9 @@ What #162 has to settle:
 - **Terraform.** `startup.sh` changes, so the instance's `startup-script` metadata changes in place, and the running VM does not rerun it. After the apply, the runbook's closing commands under "Rotation" rerun it and recreate the stack when `.env` was rewritten. The containers get the switch once that and the first 17:00 sync after the merge, which brings the compose change, have both run (runbook, "The evening run"). Until then the evening tasks skip, and `forecast_check`, once unpaused, alerts at 20:00.
 - **No cloud elsewhere.** No laptop, CI or grader run of `daily_pipeline` needs the cloud: without the switch every evening task skips, and `daily_pipeline` never runs on its own. `forecast_check` starts paused and stays paused off the VM.
 - **`dvc gc -c` must never run against `gs://boston-resilience-twin-data/dvc`.** It would delete every evening file, since no commit references them.
+- **Where the switch breaks.**
+  - It is only as fresh as the last successful render. A render that fails at turn-on (a required secret that cannot be read, or an optional one whose read fails other than with "no version") leaves `.env` as it was, without the switch. The evening tasks then skip until a render succeeds, and `forecast_check`, once unpaused, alerts at 20:00.
+  - It has no off value. Pausing `daily_pipeline` and `forecast_check` is the only off short of a PR that removes it from `startup.sh` and an apply (runbook, "The evening run", "Turning it off").
 
 ## Revisit when
 
