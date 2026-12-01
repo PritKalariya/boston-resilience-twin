@@ -76,7 +76,7 @@ values back. Every team member reads the three API keys
 `airflow-*` slots are read by `airflow-vm-sa` only, which also holds
 `roles/secretmanager.viewer` on the four optional slots (the three API keys and
 the webhook) so the boot render can tell "no version" from a failed read. Writers hold no grant on the
-five `airflow-*` slots, so the project owner adds those ("Secrets on the VM").
+five `airflow-*` slots, so the project owner adds those ([Secrets on the VM (#64, ADR-034)](airflow-vm.md#secrets-on-the-vm-64-adr-034)).
 
 ```bash
 read -rs VALUE && printf '%s' "$VALUE" | gcloud secrets versions add <secret> --data-file=-; unset VALUE

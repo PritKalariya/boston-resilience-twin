@@ -1,6 +1,6 @@
 # Model Development
 
-The models for Boston Resilience Twin, and the tools they train and log with. This page starts with the submission: what the model does and how well, how to run it without our cloud, the evidence, and where each item of the assignment is met. Each component then has its own section; the operating steps are in [docs/runbook.md](../docs/runbook/README.md).
+The models for Boston Resilience Twin, and the tools they train and log with. This page starts with the submission: what the model does and how well, how to run it without our cloud, the evidence, and where each item of the assignment is met. Each component then has its own section; the operating steps are in [docs/runbook/](../docs/runbook/README.md).
 
 - [The model and its results](#the-model-and-its-results)
 - [Run it without our cloud](#run-it-without-our-cloud)
