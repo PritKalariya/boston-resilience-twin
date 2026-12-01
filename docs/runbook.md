@@ -426,13 +426,14 @@ ruff check .
 docker compose run --rm --build test
 ```
 
-**Jobs and the aggregator (ADR-037, #159).** `ci.yml` has three jobs, all started
+**Jobs and the aggregator (ADR-037, #159).** `ci.yml` has four jobs, all started
 together:
 
 | Job id | Name | What it runs |
 |---|---|---|
 | `lint-and-test` | `Lint and test (Python 3.12)` | The steps above (the required check today) |
 | `component-template` | `Component template` | `.github/workflows/component-ci.yml` on `.github/component-template`, which proves the component pattern on every pull request |
+| `serving` | `Serving` | `.github/workflows/component-ci.yml` on `Serving` (build context: the repository root), with `cov_source: serving /app/scripts` |
 | `ci` | `ci` | Always runs, after the others; fails unless every job in its `needs` succeeded |
 
 Each component has its own image (a Dockerfile with a `runtime` and a `test` stage), its
@@ -450,7 +451,8 @@ rename), then add a caller job to `ci.yml` and the job id to `needs` of `ci`:
     uses: ./.github/workflows/component-ci.yml
     with:
       component: Serving
-      cov_source: serving
+      context: .
+      cov_source: serving /app/scripts
 
   ci:
     needs: [lint-and-test, component-template, serving]
