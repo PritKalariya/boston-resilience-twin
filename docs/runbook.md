@@ -1877,7 +1877,7 @@ The VM's startup script (`Deployment/terraform/startup.sh`, set as the `startup-
 
 1. Add the five `airflow-*` values to Secret Manager first ("Secrets on the VM", "Generating and adding values"). Without them the script stops at the `.env` step and the stack has no `.env`. Compose would then start on the dev defaults (`airflow`/`airflow`), which is why step 3 refuses to start without one.
 
-2. After `terraform apply`, check the startup log and the code-sync timer. Every log line starts with `brt-startup:`, the `.env` line says `rendered /opt/boston-resilience-twin/.env: 10 keys`, and the last line is `brt-startup: done`. A failed timer install only logs `warning: brt-code-sync.timer is not installed`, so also check that `list-timers` shows a NEXT time, not `n/a` or `0 timers listed`. The VM's clock is UTC, so 17:00 Boston shows as `22:00:00 UTC` (`21:00:00 UTC` while daylight saving time is on):
+2. After `terraform apply`, check the startup log and the code-sync timer. Every log line starts with `brt-startup:`, the `.env` line says `rendered /opt/boston-resilience-twin/.env: 11 keys`, and the last line is `brt-startup: done`. A failed timer install only logs `warning: brt-code-sync.timer is not installed`, so also check that `list-timers` shows a NEXT time, not `n/a` or `0 timers listed`. The VM's clock is UTC, so 17:00 Boston shows as `22:00:00 UTC` (`21:00:00 UTC` while daylight saving time is on):
 
    ```bash
    sudo journalctl -u google-startup-scripts.service --no-pager | grep brt-startup
@@ -1977,7 +1977,7 @@ The `python` line needs `cryptography` (the repo venv has it). Without it, use t
    sudo google_metadata_script_runner startup
    ```
 
-   The script's output ends with `rendered ... 10 keys`.
+   The script's output ends with `rendered ... 11 keys`.
 
 4. Recreate the containers only if `.env` was rewritten (its inode changed from `$before`); otherwise stop and read the startup output above (the closing commands under "Rotation" do steps 3 and 4 together):
 
@@ -2147,6 +2147,24 @@ The second line is needed only when one of these changed (the rebuild triggers c
 - `.dvcignore`. It is still a single-file mount, and `up -d` keeps a container whose settings did not change, so after a `.dvcignore` change add `--force-recreate`.
 
 The rebuild reads the `.env` the startup script rendered. The VM runs `main` only. Test branches on your laptop.
+
+### The evening run (#162, ADR-041)
+
+`.env` holds `BRT_EVENING_RUN='1'`, which the startup script renders. It is the evening run's live switch, and only airflow-vm has it. Check that the containers see it (this prints `1`):
+
+```bash
+cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler printenv BRT_EVENING_RUN
+```
+
+- **Schedules.** With the switch, `daily_pipeline` runs at 18:05 Boston and `forecast_check` at 20:00. Both start paused, so unpause each once ("Run a DAG from the CLI" below). On any other machine both are triggered by hand.
+- **What an evening run adds.** After `push_data` and `forecast_rows` come:
+  - `write_manifest`, which writes `manifests/<as_of>.json`;
+  - `score_forecast`, which calls `brt-model`'s `/predict` and writes `forecasts/<forecast_date>.parquet`;
+  - `evening_summary`, which posts one Slack message.
+
+  Each skips outside the evening run. On the VM a lost bucket fails `push_data` instead of skipping.
+- **Alerts.** A failed task alerts Slack. At 20:00, `forecast_check` fails, and so alerts, when tomorrow's forecast file is not in the bucket.
+- **A missed evening.** A VM that is off at 18:05 runs no evening run that day. A manual trigger before midnight Boston is still that evening's run; after midnight it publishes nothing.
 
 ### Run a DAG from the CLI
 
