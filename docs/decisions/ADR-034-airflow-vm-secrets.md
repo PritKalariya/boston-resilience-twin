@@ -1,6 +1,6 @@
 # ADR-034: airflow-vm's Airflow secrets live in Secret Manager and the startup script renders them into .env at every boot
 
-- Status: accepted; amends ADR-029 (the startup script now writes `.env` and reads Secret Manager) and ADR-016 (its consequence that the VM runs on the compose dev defaults, and the "Revisit" note that W4-3 moves them)
+- Status: accepted; amends ADR-029 (the startup script now writes `.env` and reads Secret Manager) and ADR-016 (its consequence that the VM runs on the compose dev defaults, and the "Revisit" note that W4-3 moves them); "It never starts or restarts compose" is amended by ADR-040 (the code-sync timer runs compose when the stack's inputs change, and its root service reads the Slack webhook from `.env`)
 - Date: 2026-11-13
 - Owner: PritKalariya
 - Phase: deploy
