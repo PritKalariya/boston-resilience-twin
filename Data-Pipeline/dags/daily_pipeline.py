@@ -28,20 +28,21 @@ access it logs `dvc push skipped: ...` and succeeds, except on airflow-vm, where
 it fails (#162). The push does not wait for forecast_rows: the rows file is not
 a DVC output.
 
-The evening run (#162, ADR-041) follows the push and forecast_rows:
-write_manifest uploads the evening's three files and writes
-manifests/<as_of>.json, score_forecast sends tomorrow's rows to the model
+The evening run (#162, ADR-041) follows validate_processed and forecast_rows,
+and waits for neither the push nor the reports, so a failed report or push does
+not stop the forecast: write_manifest uploads the evening's three files and
+writes manifests/<as_of>.json, score_forecast sends tomorrow's rows to the model
 service and writes forecasts/<forecast_date>.parquet, and evening_summary posts
-one Slack summary. The three publish only in the evening run on airflow-vm and
-skip everywhere else, so a run on a laptop or in CI needs no cloud. The
-forecast_check DAG looks for the forecast file at 20:00.
+one Slack summary. The three publish only in the full build's evening run on
+airflow-vm and skip everywhere else, so a run on a laptop or in CI needs no
+cloud. The forecast_check DAG looks for the forecast file at 20:00.
 
 Every task logs its run id, rows in and rows out (#36). The ingest tasks retry
 twice, about 5 to 10 minutes and then 10 to 15 minutes apart (exponential
 backoff with a random spread); the others fail at once. A missing or empty
 input fails at once even in an ingest task, since a retry cannot fix it. A
-task that fails for good sends the W3-3 alert (alerts.py), which goes to its
-log until #34 adds Slack or email.
+task that fails for good sends the W3-3 alert (alerts.py): to its log, and to
+Slack when SLACK_ALERT_WEBHOOK is set (#34).
 """
 
 import dataclasses
@@ -82,15 +83,28 @@ def run_range() -> steps.DateRange:
 
 
 def live_evening() -> steps.DateRange:
-    """The run's range when this is the evening run on airflow-vm. Anything else skips the task: a laptop
-    or CI, where BRT_EVENING_RUN is not 1, and a daytime or back-dated run, which is not that evening's
-    run. So nothing is published but the evening's forecast (#162)."""
+    """The run's range when this is the full build's evening run on airflow-vm. Anything else skips the
+    task: a laptop or CI, where BRT_EVENING_RUN is not 1; a daytime or back-dated run, which is not that
+    evening's run; and a slice, for which forecast_rows writes no rows. So nothing is published but the
+    evening's forecast (#162)."""
     days = run_range()
     if not evening_run.live():
         raise AirflowSkipException(f"{evening_run.LIVE_ENV} is not 1 on this machine, so nothing is published (#162)")
     if not days.evening:
         raise AirflowSkipException(f"not the evening run of {days.as_of}, so nothing is published (#162)")
+    if not days.is_full:
+        raise AirflowSkipException(f"the slice {days.label} is not the full build, so nothing is published (#162)")
     return days
+
+
+def send_evening_summary(result: dict, started: datetime) -> None:
+    """The evening's one Slack summary. The forecast is already published, so a summary Slack refuses is
+    logged as a warning instead of failing the run, which could lead someone to rerun the evening for
+    nothing (#162)."""
+    try:
+        alerts.send_summary(evening_run.summary_text(result, started, datetime.now(timezone.utc)))
+    except alerts.AlertNotSent as e:
+        log.warning("the forecast is published (%s), but Slack did not take the summary: %s", result["forecast_uri"], e)
 
 
 def run_id() -> str:
@@ -190,8 +204,7 @@ def daily_pipeline():
     @task(doc_md="Posts the evening's one summary to Slack (evening_run.summary_text, #162).")
     def evening_summary(result: dict) -> None:
         live_evening()
-        started = get_current_context()["dag_run"].start_date
-        alerts.send_summary(evening_run.summary_text(result, started, datetime.now(timezone.utc)))
+        send_evening_summary(result, get_current_context()["dag_run"].start_date)
         steps.log_task(run_id(), "evening_summary", None, None)
 
     @task
@@ -250,15 +263,16 @@ def daily_pipeline():
     [combined, static] >> real("spatial_join") >> counts
     features = real("feature_table")
     counts >> [real("surge_labels"), features] >> validated
-    pushed = push_data()
-    validated >> [real("schema_and_statistics"), real("bias_slicing")] >> pushed
+    validated >> [real("schema_and_statistics"), real("bias_slicing")] >> push_data()
     # The rows file is not a DVC output (write_manifest uploads it), so the push does not wait for it.
     rows = real("forecast_rows")
     features >> rows
-    # The evening run (#162): the manifest names the pushed data and tomorrow's rows, scoring reads the
-    # manifest, and the summary reports the forecast. Each skips off airflow-vm and outside the evening run.
+    # The evening run (#162): the manifest names the validated labels and features and tomorrow's rows (it
+    # uploads all three itself), scoring reads the manifest, and the summary reports the forecast. It waits
+    # for neither the push nor the reports, so a failed report or push does not stop the forecast. Each task
+    # skips off airflow-vm, outside the evening run and on a slice.
     manifest = write_manifest()
-    [pushed, rows] >> manifest
+    [validated, rows] >> manifest
     scored = score_forecast()
     manifest >> scored
     evening_summary(scored)

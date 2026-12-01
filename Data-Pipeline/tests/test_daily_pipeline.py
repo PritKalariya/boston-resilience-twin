@@ -147,18 +147,21 @@ def test_every_real_step_and_placeholder_is_one_task(dag):
                         | {"check_range", "push_data", *EVENING_TASKS})
 
 
-def test_every_task_runs_after_the_range_check_and_the_evening_summary_ends_the_run(dag):
-    # Anything else at the start would run before the params are checked. The evening run (#162) is the
-    # end: the summary reports the forecast, which comes after the push and tomorrow's rows. The push still
-    # does not wait for forecast_rows, whose file is not a DVC output (#160).
+def test_every_task_runs_after_the_range_check_and_the_run_ends_with_the_push_and_the_summary(dag):
+    # Anything else at the start would run before the params are checked. Two ends: the push, after the
+    # history steps, and the evening run's summary (#162). The push does not wait for forecast_rows, whose
+    # file is not a DVC output (#160).
     assert [task.task_id for task in dag.roots] == ["check_range"]
-    assert [task.task_id for task in dag.leaves] == ["evening_summary"]
+    assert sorted(task.task_id for task in dag.leaves) == ["evening_summary", "push_data"]
     assert "forecast_rows" not in upstream_of(dag, "push_data")
 
 
 def test_the_evening_run_writes_the_manifest_then_scores_then_sums_up(dag):
-    # The manifest names the pushed data and the rows file; scoring reads the manifest (#162).
-    assert {"push_data", "forecast_rows"} <= upstream_of(dag, "write_manifest")
+    # The manifest names the validated labels and features and the rows file; scoring reads the manifest.
+    # It waits for neither the push nor the reports, so a failed report or push cannot stop the forecast (#162).
+    before_manifest = upstream_of(dag, "write_manifest")
+    assert {"validate_processed", "forecast_rows"} <= before_manifest
+    assert not {"push_data", "schema_and_statistics", "bias_slicing"} & before_manifest
     for before, after in zip(EVENING_TASKS, EVENING_TASKS[1:]):
         assert before in upstream_of(dag, after), f"{after} must run after {before}"
 
@@ -298,42 +301,87 @@ def test_the_evening_tasks_publish_only_in_the_evening_run_on_the_vm(bag, monkey
         triggered(run_after, conf)
         with pytest.raises(AirflowSkipException, match="not the evening run"):
             module.live_evening()
+    # A slice in the evening: forecast_rows writes no rows for it, so it publishes nothing either.
+    triggered(evening, {"start": "2025-01-01", "end": "2025-12-31"})
+    with pytest.raises(AirflowSkipException, match="is not the full build"):
+        module.live_evening()
+
+
+def test_a_summary_slack_refuses_is_a_warning_not_a_failed_run(bag, monkeypatch, caplog):
+    import importlib.util
+    from datetime import datetime, timezone
+
+    spec = importlib.util.spec_from_file_location("daily_pipeline_for_summary_test", DAGS / "daily_pipeline.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    def refused(message, post=None):
+        raise alerts.AlertNotSent("Slack refused the alert: HTTP 500")
+
+    monkeypatch.setattr(alerts, "send_summary", refused)
+    monkeypatch.setattr(module, "log", logging.getLogger("evening_summary_test"))  # airflow.task may not propagate
+    result = {"forecast_date": "2026-11-25", "flagged": ["Dorchester"], "units": 24, "model_version": "1",
+              "model_run_id": "148f88ce519341f4b8570db162e4877b", "data_version": "sha256:" + "0" * 64,
+              "forecast_uri": "gs://boston-resilience-twin-data/forecasts/2026-11-25.parquet"}
+    with caplog.at_level(logging.WARNING):
+        module.send_evening_summary(result, datetime(2026, 11, 24, 23, 5, tzinfo=timezone.utc))  # no raise
+    assert "the forecast is published (gs://boston-resilience-twin-data/forecasts/2026-11-25.parquet)" in caplog.text
+    assert "HTTP 500" in caplog.text
 
 
 # ---- the 20:00 check (#162) ----
 
-def test_the_check_is_one_task_that_alerts_when_it_fails(bag):
+def test_the_check_is_one_task_at_2000_boston_that_alerts_when_it_fails(bag):
+    # Scheduled everywhere and started paused, so only airflow-vm, which unpauses it, runs it. It must not go
+    # quiet when the evening run's switch is missing (ADR-041).
     check = bag.dags["forecast_check"]
     assert [task.task_id for task in check.tasks] == ["check_forecast_file"]
     callbacks = check.tasks[0].on_failure_callback
     assert alerts.on_task_failure in (callbacks if isinstance(callbacks, (list, tuple)) else [callbacks])
     assert check.tasks[0].retries == 0  # a missing file at 20:00 is the alert itself
-    assert type(check.timetable).__name__ == "NullTimetable"  # off the VM: by hand only
+    assert (check.timetable.expression, check.timetable.timezone) == ("0 20 * * *", "America/New_York")
 
 
-def test_on_the_vm_the_check_runs_every_day_at_2000_boston(monkeypatch):
-    monkeypatch.setenv("BRT_EVENING_RUN", "1")
-    fresh = dag_bag_class()(dag_folder=str(DAGS / "forecast_check.py"), safe_mode=False)
-    assert not fresh.import_errors, fresh.import_errors
-    timetable = fresh.dags["forecast_check"].timetable
-    assert (timetable.expression, timetable.timezone) == ("0 20 * * *", "America/New_York")
-
-
-def test_the_check_looks_for_tomorrows_file_and_skips_off_the_vm(bag, monkeypatch):
+def forecast_check_module(name: str):
     import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, DAGS / "forecast_check.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_check_looks_for_tomorrows_file_and_fails_without_the_switch(bag, monkeypatch):
     from datetime import date, datetime, timezone
     from types import SimpleNamespace
 
-    from airflow.sdk.exceptions import AirflowSkipException
+    from airflow.sdk.exceptions import AirflowFailException
 
-    spec = importlib.util.spec_from_file_location("forecast_check_for_test", DAGS / "forecast_check.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = forecast_check_module("forecast_check_for_test")
     # 20:00 in Boston on 2026-11-24 is 01:00 UTC on the 25th: the file to find is the 25th's.
     run = SimpleNamespace(run_after=datetime(2026, 11, 25, 1, 0, tzinfo=timezone.utc))
     monkeypatch.setattr(module, "get_current_context", lambda: {"dag_run": run})
     monkeypatch.delenv("BRT_EVENING_RUN", raising=False)
-    with pytest.raises(AirflowSkipException, match="BRT_EVENING_RUN is not 1"):
+    with pytest.raises(AirflowFailException, match="BRT_EVENING_RUN is not 1 in this container"):
         module.date_to_check()
     monkeypatch.setenv("BRT_EVENING_RUN", "1")
     assert module.date_to_check() == date(2026, 11, 25)
+
+
+def test_a_missing_file_says_when_tonights_run_is_still_going(bag, monkeypatch):
+    from types import SimpleNamespace
+
+    module = forecast_check_module("forecast_check_for_running_test")
+    asked = []
+
+    def counting(active):
+        def get_dr_count(dag_id, states):
+            asked.append((dag_id, sorted(states)))
+            return active
+        return {"ti": SimpleNamespace(get_dr_count=get_dr_count)}
+
+    monkeypatch.setattr(module, "get_current_context", lambda: counting(1))
+    assert "daily_pipeline still has 1 run queued or running, so the forecast may yet come" in module.still_running()
+    monkeypatch.setattr(module, "get_current_context", lambda: counting(0))
+    assert module.still_running() == ""
+    assert asked == [("daily_pipeline", ["queued", "running"])] * 2
