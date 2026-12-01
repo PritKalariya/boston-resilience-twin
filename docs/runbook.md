@@ -426,10 +426,57 @@ ruff check .
 docker compose run --rm --build test
 ```
 
+**Jobs and the aggregator (ADR-037, #159).** `ci.yml` has three jobs, all started
+together:
+
+| Job id | Name | What it runs |
+|---|---|---|
+| `lint-and-test` | `Lint and test (Python 3.12)` | The steps above (the required check today) |
+| `component-template` | `Component template` | `.github/workflows/component-ci.yml` on `.github/component-template`, which proves the component pattern on every pull request |
+| `ci` | `ci` | Always runs, after the others; fails unless every job in its `needs` succeeded |
+
+Each component has its own image (a Dockerfile with a `runtime` and a `test` stage), its
+own job and its own coverage bar: `component-ci.yml` builds the component's `test`
+target with the component folder as the build context and runs
+`python -m pytest tests --cov=<cov_source> --cov-fail-under=70` in it with no
+network. The 70 is written in that file and is not an input.
+
+**Add a component.** Copy `.github/component-template` (its README lists what to
+rename), then add a caller job to `ci.yml` and the job id to `needs` of `ci`:
+
+```yaml
+  serving:
+    name: Serving
+    uses: ./.github/workflows/component-ci.yml
+    with:
+      component: Serving
+      cov_source: serving
+
+  ci:
+    needs: [lint-and-test, component-template, serving]
+```
+
+`Model-Development/tests/test_ci_workflows.py` fails when a job is missing from
+`needs`, a caller omits `component` or `cov_source`, or `component-ci.yml` loses its
+bar, `--network none`, or gains a cloud token permission.
+
+**Run a component's tests locally.** The two commands CI runs, from the repo
+root (Docker only), shown for the template:
+
+```bash
+docker build --target test -f .github/component-template/Dockerfile -t component-template:test .github/component-template
+docker run --rm --network none component-template:test python -m pytest tests --cov=component_template --cov-fail-under=70 --cov-report=term-missing
+```
+
+For another component, replace the folder, the tag and the `--cov` package. The second
+command exits non-zero below 70 percent.
+
 **Making the check required (repo admin, once).** After the workflow has run
 once on a pull request, open Settings, Branches, the rule for `main`, tick
 "Require status checks to pass before merging", search for
-`Lint and test (Python 3.12)`, add it, and save. If the job name in
+`Lint and test (Python 3.12)`, add it, and save. Once the `ci` aggregator is on
+`main`, require `ci` instead and remove `Lint and test (Python 3.12)`, so a new
+component's job is covered without another settings change. If the job name in
 `ci.yml` ever changes, update the required check too, or every pull request
 waits for a check that never reports.
 
@@ -1225,8 +1272,10 @@ dvc dag         # the stages and their order
 
 Without remote access, `dvc repro` rebuilds every stage from the public
 sources (about 2 GB of downloads). It needs Python 3.12 with
-`Data-Pipeline/requirements.txt` and `NOAA_CDO_TOKEN` in the environment
-(`docs/data-access.md`). Stages run one after the other, with no retries: a
+`Data-Pipeline/requirements.txt`, `NOAA_CDO_TOKEN` in the environment
+(`docs/data-access.md`) and `BRT_AS_OF`, the as-of date every stage reads
+(ADR-039): `export BRT_AS_OF=$(TZ=America/New_York date +%F)`. A stage that
+runs without it stops; a `dvc repro` that runs nothing does not need it. Stages run one after the other, with no retries: a
 clean clone took 630 s on a laptop (2026-10-27), 389 s of it the seven downloads, and a
 second `dvc repro` 12 s. The data and the DVC cache take about 2.1 GB each.
 
@@ -1251,13 +1300,16 @@ files it names pushed to the remote. The versions so far:
 
 **Making one.** From `Data-Pipeline/`, after new public data (the 2026 legacy
 311 file and the new-system export refresh daily). `dvc repro` alone does not
-download it: the download stages depend only on their code and config, so with
-nothing new on disk DVC prints `Stage 'ingest_legacy_311' didn't change,
-skipping`. Fetch first, then rebuild:
+download it: the download stages depend only on their code and config, and the
+as-of date is not a dependency (ADR-039), so with nothing new on disk DVC
+prints `Stage 'ingest_legacy_311' didn't change, skipping`. Fetch first, with
+the version's as-of date, then rebuild:
 
 ```bash
-python scripts/pipeline_steps.py ingest_legacy_311   # replaces a file only when its content changed
-python scripts/pipeline_steps.py ingest_new_311
+export BRT_AS_OF=$(TZ=America/New_York date +%F)   # one date for every step and stage (ADR-039)
+for s in ingest_legacy_311 ingest_new_311 ingest_noaa_logan ingest_tides ingest_open_meteo ingest_alert_history; do
+  python scripts/pipeline_steps.py $s                # replaces a file only when its content changed
+done
 dvc status                                 # the download stages show "changed outs"
 dvc repro                                  # reruns them and everything after; dvc.lock changes
 python scripts/dvc_push.py                 # push first, so the commit never points at missing data
@@ -1821,14 +1873,15 @@ The VM runs 24/7 only for the live run and for tests, and is stopped otherwise (
 
 ### First-time setup (new or rebuilt VM only)
 
-The VM's startup script (`Deployment/terraform/startup.sh`, set as the `startup-script` metadata key) installs Docker Engine and the compose plugin, creates the `airflow` user, clones `main` into `/opt/boston-resilience-twin` and, last, renders `.env` from Secret Manager ("Secrets on the VM"). It runs on every boot and does nothing for a part that is already done. It does not start the stack.
+The VM's startup script (`Deployment/terraform/startup.sh`, set as the `startup-script` metadata key) installs Docker Engine and the compose plugin, creates the `airflow` user, clones `main` into `/opt/boston-resilience-twin`, installs the code-sync timer ("Update after a merge to main") and, last, renders `.env` from Secret Manager ("Secrets on the VM"). It runs on every boot and does nothing for a part that is already done. It does not start the stack.
 
 1. Add the five `airflow-*` values to Secret Manager first ("Secrets on the VM", "Generating and adding values"). Without them the script stops at the `.env` step and the stack has no `.env`. Compose would then start on the dev defaults (`airflow`/`airflow`), which is why step 3 refuses to start without one.
 
-2. After `terraform apply`, check the startup log. Every line starts with `brt-startup:`, the `.env` line says `rendered /opt/boston-resilience-twin/.env: 10 keys`, and the last line is `brt-startup: done`:
+2. After `terraform apply`, check the startup log and the code-sync timer. Every log line starts with `brt-startup:`, the `.env` line says `rendered /opt/boston-resilience-twin/.env: 10 keys`, and the last line is `brt-startup: done`. A failed timer install only logs `warning: brt-code-sync.timer is not installed`, so also check that `list-timers` shows a NEXT time, not `n/a` or `0 timers listed`. The VM's clock is UTC, so 17:00 Boston shows as `22:00:00 UTC` (`21:00:00 UTC` while daylight saving time is on):
 
    ```bash
    sudo journalctl -u google-startup-scripts.service --no-pager | grep brt-startup
+   systemctl list-timers brt-code-sync.timer
    ```
 
    The script waits up to 10 minutes for apt's lock, because automatic updates hold it on first boot. A line starting `brt-startup: error:` names the problem (for a secret, its name, never its value); fix it, then rerun the script (step 4).
@@ -1851,7 +1904,7 @@ The VM's startup script (`Deployment/terraform/startup.sh`, set as the `startup-
 
 To update after a merge to `main`, see "Update after a merge to main" below.
 
-The script never pulls, never changes ownership of an existing checkout, and exits with an error rather than touch a `/opt/boston-resilience-twin` that is not a git repository. A VM made before #60 has a root-owned checkout: replace it with `terraform apply -replace=google_compute_instance.airflow` instead of repairing it by hand. The `vm_admins` sudo grants are recreated in the same apply. DVC inside a container works only from the repo root (`/opt/airflow/repo`): from inside `Data-Pipeline/` it reports "not inside of a DVC repository", because that directory is a mount point.
+The script itself never pulls (the code-sync timer it installs does, "Update after a merge to main"), never changes ownership of an existing checkout, and exits with an error rather than touch a `/opt/boston-resilience-twin` that is not a git repository. A VM made before #60 has a root-owned checkout: replace it with `terraform apply -replace=google_compute_instance.airflow` instead of repairing it by hand. The `vm_admins` sudo grants are recreated in the same apply. DVC inside a container works only from the repo root (`/opt/airflow/repo`): from inside `Data-Pipeline/` it reports "not inside of a DVC repository", because that directory is a mount point.
 
 ### Secrets on the VM (#64, ADR-034)
 
@@ -2038,6 +2091,12 @@ All four services (postgres, airflow-apiserver, airflow-scheduler, airflow-dag-p
 
 **Stop the VM, never the containers.** Running `docker compose stop` or `down` before a VM stop marks the containers as stopped by hand, and they stay down after the next start. If that happens, run `sudo docker compose up -d --build --wait`.
 
+**A start after 17:00 runs that evening on old code.** The code-sync timer ("Update after a merge to main") runs at 17:00 Boston and does not catch up at boot. A VM started after 17:00 runs that evening's 18:05 run on the code it last pulled. To sync first, start the service by hand; it waits if a run is already in progress:
+
+```bash
+sudo systemctl start brt-code-sync.service
+```
+
 ### Open the UI (laptop)
 
 The API server listens on the VM's `127.0.0.1:8080` only, and no firewall rule opens 8080. Open a tunnel and leave its terminal running:
@@ -2050,12 +2109,44 @@ Then browse to `http://localhost:18080` and log in as `airflow` with the passwor
 
 ### Update after a merge to main
 
+The VM updates itself at 17:00 Boston, so every step ends before the 18:05 evening run (ADR-040):
+- **The timer.** `brt-code-sync.timer`, which the startup script installs, runs `Data-Pipeline/scripts/code_sync.py` with `python3 -B`.
+- **What it does.** It pulls `main` and rebuilds the stack only when one of the inputs listed below changed. Every failure alerts, in the journal and, once the webhook secret has a version, in Slack.
+- **It never changes code under a run.** While a `daily_pipeline` run is queued or in progress, it waits for the next 17:00.
+- **A build never stops a run.** It builds the image before it recreates the containers.
+- **A rebuild that waited or failed is retried.** It records the commit the stack was last built from (`/var/lib/brt-code-sync/built`), so that rebuild is tried again, and alerted again, at every 17:00 until it goes through.
+- **With no record, it rebuilds everything.** On the first sync, or with a lost or damaged record, it rebuilds and recreates every container, Postgres included, since nothing says what the image was built from. If the record cannot be written (a full disk), the alert says so, and every 17:00 does this again until it can.
+- **A rebuild by hand is picked up as a cached one** at the next 17:00.
+
+Check the timer (its NEXT time is in UTC) and the last run, or run it now instead of waiting:
+
+```bash
+systemctl list-timers brt-code-sync.timer
+sudo journalctl -u brt-code-sync.service -n 20 --no-pager
+sudo systemctl start brt-code-sync.service
+```
+
+By hand, the same two steps. **Unlike the timer, they do not wait for a run, and they swap the code under one.** First check that both of these print `No data found`:
+
+```bash
+cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags list-runs daily_pipeline --state running
+cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags list-runs daily_pipeline --state queued
+```
+
 ```bash
 sudo -u airflow git -C /opt/boston-resilience-twin pull --ff-only
 cd /opt/boston-resilience-twin && sudo docker compose up -d --build --wait
 ```
 
-`Data-Pipeline/` is mounted as a directory (ADR-029), so the containers see the pulled files at once. The second line is needed only when `docker-compose.yaml`, the image inputs (`airflow.Dockerfile`, `Data-Pipeline/requirements.txt`) or `.dvcignore` changed, because `.dvcignore` is still a single-file mount. It reads the `.env` the startup script rendered. The VM runs `main` only. Test branches on your laptop.
+`Data-Pipeline/` is mounted as a directory (ADR-029), so the containers see the pulled files at once.
+
+The second line is needed only when one of these changed (the rebuild triggers code_sync.py uses):
+- `docker-compose.yaml`;
+- `airflow.Dockerfile` or `airflow.Dockerfile.dockerignore`;
+- a file the Dockerfile copies (today `Data-Pipeline/requirements.txt`), or any `requirements*` file;
+- `.dvcignore`. It is still a single-file mount, and `up -d` keeps a container whose settings did not change, so after a `.dvcignore` change add `--force-recreate`.
+
+The rebuild reads the `.env` the startup script rendered. The VM runs `main` only. Test branches on your laptop.
 
 ### Run a DAG from the CLI
 

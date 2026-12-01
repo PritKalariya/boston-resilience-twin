@@ -142,4 +142,5 @@ def test_main_exit_codes(repo, monkeypatch, capsys):
     captured = capsys.readouterr()
     assert "::error file=Stage/dvc.lock::" in captured.out
     assert "cd Stage && dvc repro --single-item build" in captured.err
+    assert "BRT_AS_OF" in captured.err
     assert L.main([str(repo / "missing.lock")]) == 2
