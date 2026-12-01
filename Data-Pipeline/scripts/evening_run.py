@@ -1,14 +1,15 @@
 """The evening run's switch and settings (#162).
 
 live(): whether this machine runs the live evening run. Only airflow-vm's .env sets BRT_EVENING_RUN=1
-(Deployment/terraform/startup.sh renders it; ADR-034, note of 2026-11-25), and docker-compose.yaml
-passes it into the Airflow containers. Where it is not set (a laptop, CI, the test service), the
-evening tasks skip, so a grader's run of daily_pipeline needs no cloud.
+(Deployment/terraform/startup.sh renders it; ADR-041), and docker-compose.yaml passes it into the
+Airflow containers, as 0 where .env does not set it. On airflow-vm daily_pipeline and forecast_check
+also run on their schedules. Anywhere else (a laptop, CI, the test service) the DAGs are triggered by
+hand and the evening tasks skip, so a grader's run of daily_pipeline needs no cloud.
 
 settings(): Data-Pipeline/config/evening_run.csv (setting, value, options, note), checked:
 - predict_url: the brt-model Cloud Run service (#161, ADR-038) whose POST /predict the run calls,
-  and the audience of the ID token it sends. Blank until the service is deployed; the scoring task
-  fails naming the setting while it is blank.
+  and the audience of the ID token it sends. The scoring task fails, naming the setting, if it is
+  ever blank.
 - predict_timeout_seconds: how long one request may take, a cold start included.
 - predict_retry_waits_seconds: the waits before each retry of a 5xx, a 429, a timeout or a lost
   connection, separated by ";".
@@ -41,7 +42,7 @@ class SettingsError(ValueError):
 
 @dataclass(frozen=True)
 class Settings:
-    predict_url: str  # no trailing slash; "" until #161 deploys the service
+    predict_url: str  # no trailing slash; "" fails the scoring task, which names the setting
     timeout_seconds: int
     retry_waits: tuple[int, ...]
 

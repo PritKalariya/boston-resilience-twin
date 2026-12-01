@@ -56,6 +56,10 @@ x-airflow-common:
     SLACK_ALERT_WEBHOOK: ${SLACK_ALERT_WEBHOOK:-}
     # Legacy 311 years parsed at once (#37). Put LEGACY_PARALLEL=2 in .env if memory is tight.
     LEGACY_PARALLEL: ${LEGACY_PARALLEL:-4}
+    # The evening run's live switch (#162, ADR-041). Only airflow-vm's .env sets it to 1 (its startup
+    # script renders it): there daily_pipeline runs at 18:05 Boston and publishes the forecast.
+    # Anywhere else it is 0: the DAGs are triggered by hand, and the evening tasks skip.
+    BRT_EVENING_RUN: ${BRT_EVENING_RUN:-0}
     # The MLflow server for runs logged from a task (#104), from .env: http://mlflow:5000.
     # Empty: runs go to a local store instead (Model-Development/scripts/tracking.py).
     MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-}
@@ -75,6 +79,9 @@ x-airflow-common:
     - ./Data-Pipeline:/opt/airflow/repo/Data-Pipeline:ro
     - ./Data-Pipeline/data:/opt/airflow/repo/Data-Pipeline/data
     - ./docs/data:/opt/airflow/repo/docs/data:ro
+    # The deployment contracts (#159): the evening run checks its /predict request and response
+    # against their schemas (#162).
+    - ./docs/contracts:/opt/airflow/repo/docs/contracts:ro
     # DVC for the push_data task (#19): DVC refuses to run outside a git repo, so
     # .git is mounted read-only; .dvc is writable for DVC's cache and tmp files.
     # push_data pushes the outputs the committed Data-Pipeline/dvc.lock names (#18).

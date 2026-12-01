@@ -16,7 +16,7 @@ def write(tmp_path, body):
 
 def test_the_committed_settings():
     config = settings()
-    assert config.predict_url == ""  # blank until #161 deploys brt-model
+    assert config.predict_url == "https://brt-model-fd5hb7c3ia-ue.a.run.app"  # brt-model (#161, ADR-038)
     assert config.timeout_seconds == 120
     assert config.retry_waits == (30, 60, 120, 240)
 
