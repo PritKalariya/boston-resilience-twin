@@ -1,6 +1,6 @@
 # ADR-029: airflow-vm boot provisioning and uptime
 
-- Status: accepted; supersedes ADR-010's "runs 24/7 from Nov 1" line; amends ADR-023's mount layout and the root-owned `.env` and checkout in ADR-016 item 3; the "does not write `.env` or read Secret Manager" decision is amended by ADR-034; the "Uptime" line that the DAG never passes `--check-nws` is amended by ADR-039 (an evening run passes it)
+- Status: accepted; supersedes ADR-010's "runs 24/7 from Nov 1" line; amends ADR-023's mount layout and the root-owned `.env` and checkout in ADR-016 item 3; the "does not write `.env` or read Secret Manager" decision is amended by ADR-034; the "Uptime" line that the DAG never passes `--check-nws` is amended by ADR-039 (an evening run passes it); "It does not ... run `docker compose up`" is amended by ADR-040 (the code-sync timer the script installs pulls `main` and runs compose)
 - Date: 2026-11-05
 - Owner: PritKalariya
 - Phase: deploy

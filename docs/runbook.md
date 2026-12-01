@@ -1943,14 +1943,15 @@ The VM runs 24/7 only for the live run and for tests, and is stopped otherwise (
 
 ### First-time setup (new or rebuilt VM only)
 
-The VM's startup script (`Deployment/terraform/startup.sh`, set as the `startup-script` metadata key) installs Docker Engine and the compose plugin, creates the `airflow` user, clones `main` into `/opt/boston-resilience-twin` and, last, renders `.env` from Secret Manager ("Secrets on the VM"). It runs on every boot and does nothing for a part that is already done. It does not start the stack.
+The VM's startup script (`Deployment/terraform/startup.sh`, set as the `startup-script` metadata key) installs Docker Engine and the compose plugin, creates the `airflow` user, clones `main` into `/opt/boston-resilience-twin`, installs the code-sync timer ("Update after a merge to main") and, last, renders `.env` from Secret Manager ("Secrets on the VM"). It runs on every boot and does nothing for a part that is already done. It does not start the stack.
 
 1. Add the five `airflow-*` values to Secret Manager first ("Secrets on the VM", "Generating and adding values"). Without them the script stops at the `.env` step and the stack has no `.env`. Compose would then start on the dev defaults (`airflow`/`airflow`), which is why step 3 refuses to start without one.
 
-2. After `terraform apply`, check the startup log. Every line starts with `brt-startup:`, the `.env` line says `rendered /opt/boston-resilience-twin/.env: 10 keys`, and the last line is `brt-startup: done`:
+2. After `terraform apply`, check the startup log and the code-sync timer. Every log line starts with `brt-startup:`, the `.env` line says `rendered /opt/boston-resilience-twin/.env: 10 keys`, and the last line is `brt-startup: done`. A failed timer install only logs `warning: brt-code-sync.timer is not installed`, so also check that `list-timers` shows a NEXT time, not `n/a` or `0 timers listed`. The VM's clock is UTC, so 17:00 Boston shows as `22:00:00 UTC` (`21:00:00 UTC` while daylight saving time is on):
 
    ```bash
    sudo journalctl -u google-startup-scripts.service --no-pager | grep brt-startup
+   systemctl list-timers brt-code-sync.timer
    ```
 
    The script waits up to 10 minutes for apt's lock, because automatic updates hold it on first boot. A line starting `brt-startup: error:` names the problem (for a secret, its name, never its value); fix it, then rerun the script (step 4).
@@ -1973,7 +1974,7 @@ The VM's startup script (`Deployment/terraform/startup.sh`, set as the `startup-
 
 To update after a merge to `main`, see "Update after a merge to main" below.
 
-The script never pulls, never changes ownership of an existing checkout, and exits with an error rather than touch a `/opt/boston-resilience-twin` that is not a git repository. A VM made before #60 has a root-owned checkout: replace it with `terraform apply -replace=google_compute_instance.airflow` instead of repairing it by hand. The `vm_admins` sudo grants are recreated in the same apply. DVC inside a container works only from the repo root (`/opt/airflow/repo`): from inside `Data-Pipeline/` it reports "not inside of a DVC repository", because that directory is a mount point.
+The script itself never pulls (the code-sync timer it installs does, "Update after a merge to main"), never changes ownership of an existing checkout, and exits with an error rather than touch a `/opt/boston-resilience-twin` that is not a git repository. A VM made before #60 has a root-owned checkout: replace it with `terraform apply -replace=google_compute_instance.airflow` instead of repairing it by hand. The `vm_admins` sudo grants are recreated in the same apply. DVC inside a container works only from the repo root (`/opt/airflow/repo`): from inside `Data-Pipeline/` it reports "not inside of a DVC repository", because that directory is a mount point.
 
 ### Secrets on the VM (#64, ADR-034)
 
@@ -2160,6 +2161,12 @@ All four services (postgres, airflow-apiserver, airflow-scheduler, airflow-dag-p
 
 **Stop the VM, never the containers.** Running `docker compose stop` or `down` before a VM stop marks the containers as stopped by hand, and they stay down after the next start. If that happens, run `sudo docker compose up -d --build --wait`.
 
+**A start after 17:00 runs that evening on old code.** The code-sync timer ("Update after a merge to main") runs at 17:00 Boston and does not catch up at boot. A VM started after 17:00 runs that evening's 18:05 run on the code it last pulled. To sync first, start the service by hand; it waits if a run is already in progress:
+
+```bash
+sudo systemctl start brt-code-sync.service
+```
+
 ### Open the UI (laptop)
 
 The API server listens on the VM's `127.0.0.1:8080` only, and no firewall rule opens 8080. Open a tunnel and leave its terminal running:
@@ -2172,12 +2179,44 @@ Then browse to `http://localhost:18080` and log in as `airflow` with the passwor
 
 ### Update after a merge to main
 
+The VM updates itself at 17:00 Boston, so every step ends before the 18:05 evening run (ADR-040):
+- **The timer.** `brt-code-sync.timer`, which the startup script installs, runs `Data-Pipeline/scripts/code_sync.py` with `python3 -B`.
+- **What it does.** It pulls `main` and rebuilds the stack only when one of the inputs listed below changed. Every failure alerts, in the journal and, once the webhook secret has a version, in Slack.
+- **It never changes code under a run.** While a `daily_pipeline` run is queued or in progress, it waits for the next 17:00.
+- **A build never stops a run.** It builds the image before it recreates the containers.
+- **A rebuild that waited or failed is retried.** It records the commit the stack was last built from (`/var/lib/brt-code-sync/built`), so that rebuild is tried again, and alerted again, at every 17:00 until it goes through.
+- **With no record, it rebuilds everything.** On the first sync, or with a lost or damaged record, it rebuilds and recreates every container, Postgres included, since nothing says what the image was built from. If the record cannot be written (a full disk), the alert says so, and every 17:00 does this again until it can.
+- **A rebuild by hand is picked up as a cached one** at the next 17:00.
+
+Check the timer (its NEXT time is in UTC) and the last run, or run it now instead of waiting:
+
+```bash
+systemctl list-timers brt-code-sync.timer
+sudo journalctl -u brt-code-sync.service -n 20 --no-pager
+sudo systemctl start brt-code-sync.service
+```
+
+By hand, the same two steps. **Unlike the timer, they do not wait for a run, and they swap the code under one.** First check that both of these print `No data found`:
+
+```bash
+cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags list-runs daily_pipeline --state running
+cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags list-runs daily_pipeline --state queued
+```
+
 ```bash
 sudo -u airflow git -C /opt/boston-resilience-twin pull --ff-only
 cd /opt/boston-resilience-twin && sudo docker compose up -d --build --wait
 ```
 
-`Data-Pipeline/` is mounted as a directory (ADR-029), so the containers see the pulled files at once. The second line is needed only when `docker-compose.yaml`, the image inputs (`airflow.Dockerfile`, `Data-Pipeline/requirements.txt`) or `.dvcignore` changed, because `.dvcignore` is still a single-file mount. It reads the `.env` the startup script rendered. The VM runs `main` only. Test branches on your laptop.
+`Data-Pipeline/` is mounted as a directory (ADR-029), so the containers see the pulled files at once.
+
+The second line is needed only when one of these changed (the rebuild triggers code_sync.py uses):
+- `docker-compose.yaml`;
+- `airflow.Dockerfile` or `airflow.Dockerfile.dockerignore`;
+- a file the Dockerfile copies (today `Data-Pipeline/requirements.txt`), or any `requirements*` file;
+- `.dvcignore`. It is still a single-file mount, and `up -d` keeps a container whose settings did not change, so after a `.dvcignore` change add `--force-recreate`.
+
+The rebuild reads the `.env` the startup script rendered. The VM runs `main` only. Test branches on your laptop.
 
 ### Run a DAG from the CLI
 
