@@ -9,7 +9,7 @@ terraform {
   }
 
   # The state bucket already exists and is not managed by this config.
-  # It is removed by hand at teardown; see docs/runbook.md.
+  # It is removed by hand at teardown; see docs/runbook/project-1-terraform.md.
   backend "gcs" {
     bucket = "boston-resilience-twin-tfstate"
     prefix = "project1"
