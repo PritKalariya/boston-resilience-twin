@@ -154,7 +154,7 @@ To change any of this, change the `.tf` file in a reviewed PR and follow the exi
 From [ADR-038](../decisions/ADR-038-serving-on-cloud-run.md) (decision 5, "Consequences" and "Where it breaks"); the numbers are its, not measured here.
 
 - **Idle:** Cloud Run is free at idle. Both services scale to zero (minimum instances 0) and bill CPU only while a request is served. What remains is the stored images in `brt-images`, cents a month.
-- **Per deploy:** one image of about 1 GB uncompressed in `brt-images`, which has no cleanup policy, so the images add up (the repository's rate is in "Cost before you apply" under "Project 2 infrastructure"). A deploy host or runner does the build; the evening run's `/predict` call costs cents.
+- **Per deploy:** one image of about 1 GB uncompressed in `brt-images`. The cleanup policy keeps the 10 newest `brt-serving` images and deletes older untagged ones after 7 days ([Cleanup policy on `brt-images`](project-2-terraform.md#cleanup-policy-on-brt-images-176)); the repository's rate is in [Cost before you apply](project-2-terraform.md#cost-before-you-apply). A deploy host or runner does the build; the evening run's `/predict` call costs cents.
 - **Worst case:** a sustained flood of requests to the public `brt-web`. Its maximum is one instance, so one instance running all month is about 66 dollars at list price before the free tier, plus 40 cents per million requests it serves and egress. Nothing stops that spend except the budget alerts ([Budget alerts](project-2-terraform.md#budget-alerts)). ADR-038 "Where it breaks" names the first move.
 
 ## Not covered here

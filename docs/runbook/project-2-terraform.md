@@ -26,16 +26,76 @@ The Terraform config sets its own (`versions.tf`).
 |---|---|---|
 | APIs, the Workload Identity pool and provider, both service accounts, the custom role, IAM grants, the budget | $0 | $0 |
 | Vertex AI Model Registry (model versions and aliases) | $0: no endpoint is created (endpoints bill by the hour) | $0 |
-| `brt-images` (Artifact Registry: $0.10 per GB a month after 0.5 GB free, [pricing](https://cloud.google.com/artifact-registry/pricing)) | about $0.41 a month at 4,622 MB (18 images, as of main run 43792327977, 2026-11-16) | same; every main run adds an image, about 0.25 GB compressed (10 images were 2,075 MB on 2026-11-14), so about $0.025 a month more per run |
+| `brt-images` (Artifact Registry: $0.10 per GB a month after 0.5 GB free, [pricing](https://cloud.google.com/artifact-registry/pricing)) | about $0.65 a month at 7,035 MB on 2026-12-02, before the cleanup policy's first pass | same; every main run adds a training image of about 0.25 GB compressed, so about $0.025 a month more per run |
 | `boston-resilience-twin-p2-models` (Cloud Storage Standard, us-east1: $0.020 per GB a month, [pricing](https://cloud.google.com/storage/pricing)) | cents: a version's files are under 1 MB (about 200 KB for XGBoost) | same |
-| **Total** | **about $0.42 a month as of main run 43792327977, growing with main runs** | **same** |
+| Cloud Run, `brt-model` and `brt-web` (#161, [pricing](https://cloud.google.com/run/pricing)) | cents a month at the evening run's load, one `/predict` call a day plus the map page's visits ([ADR-038](../decisions/ADR-038-serving-on-cloud-run.md)). The worst case, a request flood on the public `brt-web`, is in [Serving, Cost](serving.md#cost) | $0: both scale to zero and bill CPU only while a request is served |
+| Gemini on Vertex AI (the response agent, #173) | Not decided as of 2026-12-02: the tier and the daily call cap are open in #173, which sets this row | $0: billed per call, nothing runs between calls |
+| **Total** | **about $0.65 a month on 2026-12-02 plus cents for Cloud Run, plus Gemini once #173 decides it** | **about $0.65 a month** |
 
-There is no cleanup policy on `brt-images` yet, so this total has no ceiling: it grows by about
-$0.025 a month with each main run and never shrinks (ADR-032 consequences): 100 more main runs
-add about $2.50 a month. Check the size with
-`gcloud artifacts repositories describe brt-images --location=us-east1 --project=boston-resilience-twin-p2`
-(`Repository Size`). Budget is $50 of credits per member and is not pooled; project 2 runs on the
-owner's credits.
+### Cleanup policy on `brt-images` (#176)
+
+`artifact_registry.tf` sets three rules. Artifact Registry deletes what the DELETE rule matches
+unless a KEEP rule also matches it; it runs about once a day, so a change takes up to a day to show.
+
+| Rule | Action | Matches |
+|---|---|---|
+| `delete-untagged-after-7-days` | DELETE | any untagged image older than 7 days |
+| `keep-tagged-training-images` | KEEP | every tagged `brt-train` image: each registry version records the digest of one, tagged with its commit |
+| `keep-recent-serving-images` | KEEP | the 10 newest `brt-serving` images, tagged or not: Cloud Run revisions run one by digest, and the live one can be untagged |
+
+An image becomes untagged when its tag is pushed again: a rerun of a main model run on the same
+commit (`brt-train`), or a second deploy of the same model version and commit (`brt-serving`). On
+2026-12-02 the repository held two untagged `brt-train` images that no registry version names, and
+one untagged `brt-serving` image that both live revisions run, which the KEEP rule protects.
+
+What it does not do:
+
+- **Tagged training images are never deleted**, so the total still grows by about $0.025 a month
+  with each main run. 100 more main runs add about $2.50 a month.
+- **A rerun of a main model run** moves the commit's tag to the new image, so an earlier version's
+  recorded digest becomes untagged and is deleted 7 days later. The version still works: Vertex
+  copied the image at upload, and re-scoring the champion reads the model files in the bucket, not
+  the image. Check what a version records with
+  `gcloud ai models list-version <model id> --region=us-east1 --project=boston-resilience-twin-p2 --format='value(versionId,containerSpec.imageUri)'`.
+- **A serving image older than the 10 newest** is not protected: rolling Cloud Run back to a
+  revision that old fails once its untagged image is gone. Redeploy instead.
+
+Check the policy and the size:
+
+```bash
+gcloud artifacts repositories describe brt-images --location=us-east1 --project=boston-resilience-twin-p2 \
+  --format='value(sizeBytes,cleanupPolicies)'
+gcloud artifacts docker images list us-east1-docker.pkg.dev/boston-resilience-twin-p2/brt-images \
+  --include-tags --project=boston-resilience-twin-p2
+```
+
+Budget is $50 of credits per member and is not pooled; project 2 runs on the owner's credits.
+
+### Delete an orphaned model folder (bucket admin only)
+
+A push that failed after uploading leaves a folder in the model bucket that no registry version
+names ([Training](training.md), "A push that failed after uploading"). `ci-writer` cannot delete;
+a project admin runs this. The bucket is versioned, so `--all-versions` is needed, or the old
+copies stay and keep costing. It cannot be undone.
+
+```bash
+P=boston-resilience-twin-p2
+M=$(gcloud ai models list --region=us-east1 --project=$P --filter='displayName=surge-forecast' --format='value(name.basename())')
+comm -23 \
+  <(gcloud storage ls gs://$P-models/surge-forecast/ci-lightgbm/ --project=$P | sed "s#gs://$P-models/##" | sort) \
+  <(gcloud ai models list-version $M --region=us-east1 --project=$P --format='value(versionDescription)' \
+      | grep -o 'surge-forecast/[^ ,;"]*' | sort -u)    # folders no version names
+```
+
+Delete only a folder the last line prints, and only when no model run is in progress (a push
+uploads its files before it registers the version):
+
+```bash
+gcloud storage rm -r --all-versions gs://$P-models/<folder>    # the folder as printed
+```
+
+On 2026-12-02 it printed one folder, `surge-forecast/ci-lightgbm/62549346f19742d9bde018608d421394/`
+(7 objects, 173 KiB, uploaded 2026-11-15 by the push that failed before #153).
 
 ### Apply (human only)
 
