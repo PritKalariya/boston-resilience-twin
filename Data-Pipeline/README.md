@@ -135,6 +135,7 @@ python Data-Pipeline/scripts/ingest_311.py
 From the repo root, with the venv active:
 
 ```bash
+export BRT_AS_OF=$(TZ=America/New_York date +%F)   # the as-of date every stage reads (ADR-039)
 python Data-Pipeline/scripts/static_layers.py --download
 python Data-Pipeline/scripts/validate_data.py --stage raw
 python Data-Pipeline/scripts/legacy_311.py
@@ -305,7 +306,7 @@ Data-Pipeline/
 
 The DAG holds no logic of its own. Each task calls `pipeline_steps.run_step`, which checks the inputs and keys, deletes the old outputs (except the downloads, which the ingest scripts replace only when the source changed), runs the script's `main()` with the arguments in `step_plan`, checks the outputs and logs the line above. So a script runs the same way from the shell and from Airflow, and the tests call the same functions.
 
-Outside this folder: [docker-compose.yaml](../docker-compose.yaml) and [airflow.Dockerfile](../airflow.Dockerfile) for the stack, [docs/data/](../docs/data/) for the category map, switch dates and [data card](../docs/data/data-card.md), [docs/decisions/](../docs/decisions/) for the ADRs and [docs/runbook.md](../docs/runbook.md) for operating steps and fixes.
+Outside this folder: [docker-compose.yaml](../docker-compose.yaml) and [airflow.Dockerfile](../airflow.Dockerfile) for the stack, [docs/data/](../docs/data/) for the category map, switch dates and [data card](../docs/data/data-card.md), [docs/decisions/](../docs/decisions/) for the ADRs and [docs/runbook/](../docs/runbook/README.md) for operating steps and fixes.
 
 ## DVC and reproducibility
 
@@ -315,11 +316,12 @@ Outside this folder: [docker-compose.yaml](../docker-compose.yaml) and [airflow.
 cd Data-Pipeline
 dvc remote list
 dvc dag
+export BRT_AS_OF=$(TZ=America/New_York date +%F)   # the as-of date every stage reads (ADR-039)
 dvc repro daily_counts
 dvc repro daily_counts
 ```
 
-`dvc remote list` prints `gcs  gs://boston-resilience-twin-data/dvc  (default)` (#19). On the fresh clone's data, the first `dvc repro daily_counts` ran the 20 stages it needs in 63 seconds, and the second printed `Data and pipelines are up to date.` **Without bucket access** (a grader), skip `dvc pull` and rebuild everything with `dvc repro`, which needs `NOAA_CDO_TOKEN` (about 2 GB of downloads; 630 seconds in Kirtan's clean-clone run). Your download is newer than the one `dvc.lock` pins (the 2026 and new-system 311 files change daily), so your row counts and hashes will differ a little from ours; that is new data, not a reproducibility failure. If `ingest_static_layers` stops with `... could not be read as a vector layer`, delete that file in `Data-Pipeline/data/raw/static/` and run `dvc repro` again; it resumes from that stage. `dvc repro` updates `dvc.lock` in your working copy; keep the committed one with `git checkout dvc.lock`.
+`dvc remote list` prints `gcs  gs://boston-resilience-twin-data/dvc  (default)` (#19). On the fresh clone's data, the first `dvc repro daily_counts` ran the 20 stages it needs in 63 seconds, and the second printed `Data and pipelines are up to date.` **Without bucket access** (a grader), skip `dvc pull` and rebuild everything with `dvc repro`, which needs `NOAA_CDO_TOKEN` and `BRT_AS_OF` (about 2 GB of downloads; 630 seconds in Kirtan's clean-clone run). Your download is newer than the one `dvc.lock` pins (the 2026 and new-system 311 files change daily), so your row counts and hashes will differ a little from ours; that is new data, not a reproducibility failure. If `ingest_static_layers` stops with `... could not be read as a vector layer`, delete that file in `Data-Pipeline/data/raw/static/` and run `dvc repro` again; it resumes from that stage. `dvc repro` updates `dvc.lock` in your working copy; keep the committed one with `git checkout dvc.lock`.
 
 `push_data`, the last task of the DAG, runs `scripts/dvc_push.py`. Without access to the team bucket, a grader's own machine included, it logs `dvc push skipped: no Google credentials ...` and succeeds, so the run does not fail on it. To run it alone, pause the DAG first, as for `dags test`:
 
@@ -406,7 +408,7 @@ The 7 left are surge days in 2024, the smallest sample. Both groups are above 1 
 
 | Criterion | Where | State |
 |---|---|---|
-| Proper documentation | this README, the [root README](../README.md), [runbook](../docs/runbook.md), [data card](../docs/data/data-card.md), [ADRs](../docs/decisions/) | done |
+| Proper documentation | this README, the [root README](../README.md), [runbook](../docs/runbook/README.md), [data card](../docs/data/data-card.md), [ADRs](../docs/decisions/) | done |
 | Modular syntax and code | [Code structure](#code-structure): one module per step, `step_plan` for arguments | done |
 | Pipeline orchestration (Airflow DAGs) | [Run it in Airflow](#run-it-in-airflow), `dags/daily_pipeline.py` | done: every step from the downloads (#6, #7, #8) to labels, features (#16) and bias slicing (#32) runs in the DAG; no placeholders left |
 | Tracking and logging | the per-task log line in [Run it in Airflow](#run-it-in-airflow) (#36) | done |

@@ -38,6 +38,7 @@ SHARED = (
     "docker-compose.yaml",
     "docs/contracts/",
     "docs/data/",
+    "Deployment/terraform/startup.sh",
     "Data-Pipeline/requirements.txt",
     "Data-Pipeline/tests/run_tests.sh",
 )
@@ -46,6 +47,7 @@ SHARED = (
 READS_FROM_OTHER = {
     "Data-Pipeline": (
         "Model-Development/config/slice_groups.csv",
+        "Model-Development/requirements.txt",  # test_code_sync.py: a change there rebuilds the stack (#162)
     ),
     "Model-Development": (
         "Data-Pipeline/config/feature_catalog.csv",

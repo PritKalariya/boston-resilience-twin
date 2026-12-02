@@ -42,10 +42,13 @@ BOTH = ["Data-Pipeline", "Model-Development"]
         # The deployment contracts: the test service mounts them and CI runs their tests in the image.
         (["docs/contracts/predict.md"], BOTH),
         (["docs/contracts/schemas/data-manifest.schema.json"], BOTH),
+        # The VM startup script: the test service mounts it for test_code_sync.py (#162).
+        (["Deployment/terraform/startup.sh"], BOTH),
         (["docs/runbook.md", ".coveragerc"], BOTH),
         # Nothing the tests can see: no tests.
         (["docs/runbook.md"], []),
         (["Deployment/terraform-project2/iam.tf", "README.md"], []),
+        (["Deployment/terraform/main.tf"], []),
         (["Serving/app.py"], []),
         ([], []),
     ],
@@ -88,6 +91,26 @@ def test_main_failed_diff_runs_everything(monkeypatch, capsys):
 def test_main_needs_base_and_head():
     with pytest.raises(SystemExit):
         scope_mod.main(["--base", "a"])
+
+
+def test_every_test_service_mount_is_in_scope():
+    # A file the test service mounts is a test input: a change to it must run the tests, so
+    # its source has to be a component folder or in SHARED. A new mount fails here until it is.
+    yaml = pytest.importorskip("yaml")
+    compose = yaml.safe_load((REPO / "docker-compose.yaml").read_text(encoding="utf-8"))
+    volumes = compose["services"]["test"]["volumes"]
+    sources = [volume.split(":")[0].removeprefix("./").rstrip("/") for volume in volumes]
+    assert "Deployment/terraform/startup.sh" in sources  # the parse found the mounts
+    missing = [
+        source for source in sources
+        if source not in scope_mod.COMPONENTS
+        and not scope_mod._matches(source, scope_mod.SHARED)
+        and not scope_mod._matches(source + "/", scope_mod.SHARED)
+    ]
+    assert not missing, (
+        f"the compose test service mounts {missing}, which test_scope.py does not cover; "
+        "add them to SHARED in .github/scripts/test_scope.py so a change there runs the tests"
+    )
 
 
 def _cross_references(component: str, other: str) -> set[str]:

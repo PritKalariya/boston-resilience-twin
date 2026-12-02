@@ -103,7 +103,7 @@ The containers restart whenever Docker starts (for example after a reboot) until
 
 **API keys.** Tasks that call NOAA, Census or NWS read `NOAA_CDO_TOKEN`, `CENSUS_API_KEY` and `NWS_USER_AGENT` from `.env`. Without your own keys the stack still runs, and only the tasks that need a missing key fail, naming it. How to get them: `docs/data-access.md`.
 
-The VM gets its secrets from Secret Manager (ADR-015), set up in #20. The runbook (`docs/runbook.md`) has the operating steps and fixes for common problems.
+The VM gets its secrets from Secret Manager (ADR-015), set up in #20. The runbook (`docs/runbook/`, index in `docs/runbook/README.md`) has the operating steps and fixes for common problems.
 
 **Tests**
 
@@ -133,11 +133,12 @@ dvc pull
 dvc repro      # "Data and pipelines are up to date." when the pull matches dvc.lock
 ```
 
-**Without access**, for example a grader, skip `dvc pull`. `dvc repro` then rebuilds every stage from the public sources, about 2 GB of downloads. It needs Python 3.12 with `Data-Pipeline/requirements.txt` (Tests, below) and a free NOAA CDO token in `NOAA_CDO_TOKEN` (`docs/data-access.md`):
+**Without access**, for example a grader, skip `dvc pull`. `dvc repro` then rebuilds every stage from the public sources, about 2 GB of downloads. It needs Python 3.12 with `Data-Pipeline/requirements.txt` (Tests, below), a free NOAA CDO token in `NOAA_CDO_TOKEN` (`docs/data-access.md`), and the as-of date every stage reads in `BRT_AS_OF` (ADR-039; a stage that runs stops without it):
 
 ```bash
 cd Data-Pipeline
 export NOAA_CDO_TOKEN='...'
+export BRT_AS_OF=$(TZ=America/New_York date +%F)
 dvc repro
 ```
 
@@ -200,7 +201,7 @@ The outputs did not change: `legacy_311.parquet` (3,039,046 rows), `new_311.parq
 
 ## Data quality
 
-Every pipeline run checks the raw and processed data (#17) and writes a schema and summary statistics of the processed tables (#35): `Data-Pipeline/data/processed/stats/`, with Great Expectations data docs at `Data-Pipeline/data/processed/stats/data_docs/index.html` and the shifts from the previous run in `drift.json`. How to read them and change the thresholds: [Schema and statistics](docs/runbook.md#schema-and-statistics-every-run) in the runbook.
+Every pipeline run checks the raw and processed data (#17) and writes a schema and summary statistics of the processed tables (#35): `Data-Pipeline/data/processed/stats/`, with Great Expectations data docs at `Data-Pipeline/data/processed/stats/data_docs/index.html` and the shifts from the previous run in `drift.json`. How to read them and change the thresholds: [Schema and statistics](docs/runbook/data-pipeline.md#schema-and-statistics-every-run) in the runbook.
 
 ## Data and licenses
 
