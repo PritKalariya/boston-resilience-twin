@@ -47,9 +47,9 @@ The map library (#172), the Gemini tier and daily call cap (#173), and the alert
 - No em dashes in docs, comments, or commit messages.
 
 ## Data and model rules
-- Splits are time-based, never shuffled: train 2015 to 2023, validate 2024, test 2025 to mid-2026.
+- Splits are time-based, never shuffled: train 2015 to 2023, validate 2024, test 2025 to mid-2026, the reference backtest. A retrain given a data manifest rolls them: test is the last 30 days with final labels, validation the 365 days before, train everything earlier (ADR-042).
 - A feature is used only if its history covers the training years.
-- Observed weather in training makes backtests upper bounds. Validation and test use Open-Meteo archived forecasts (CC BY 4.0, keep attribution).
+- Observed weather in training makes backtests upper bounds. Validation and test use Open-Meteo archived forecasts (CC BY 4.0, keep attribution). A retrain also trains on those forecasts, from 2024 on (ADR-042).
 - The 311 migration is a change point: new-system times carry a `+00` suffix but are Boston local (ADR-020), categories are not one-to-one. The old-to-new category mapping is a versioned file changed only by reviewed PR.
 - The target unit and surge rule are frozen by ADR before Model Development. Do not redefine them in code.
 

@@ -308,7 +308,7 @@ The surge forecast itself (#107, on the training interface of #106). It trains a
 **What it does**
 
 - **The question.** For each of the 24 neighborhoods (ADR-004) and each day: will the next day bring a surge of storm-related 311 requests? The labels are the frozen rule `sd_k2_m5` on the snow and ice and the tree groups (ADR-005, ADR-027), in the Data Pipeline's `labels.parquet`. The inputs are the columns of `features.parquet` that `Data-Pipeline/config/feature_catalog.csv` marks for the model, each known by 18:00 the evening before.
-- **Time splits, never shuffled** (ADR-003): train 2015 to 2023, validation 2024, test 2025-01-01 to 2026-06-30. Rows from 2020 and 2021 weigh 0.5 in training.
+- **Time splits, never shuffled** (ADR-003): train 2015 to 2023, validation 2024, test 2025-01-01 to 2026-06-30. Rows from 2020 and 2021 weigh 0.5 in training. A retrain given a data manifest rolls these dates instead (`--manifest` below, ADR-042).
 - **Four models** (`scripts/models.py`):
   - the seasonal baseline: the share of surge days within two weeks of the same date in the 3 years before (ADR-005);
   - logistic regression;
@@ -335,6 +335,7 @@ cd Model-Development && dvc status select                         # is the locke
 
 - **`train.py`.** `--model` takes `seasonal`, `logreg`, `xgboost` or `lightgbm`. Each run takes 8 to 20 s on a laptop. It exits 0, or 2 with `error:` and the reason.
 - **`selection.py`.** It exits 0 with a winner, 1 when no candidate reaches the baseline plus 0.05, and 2 on an error. Keep `--reports-dir` outside `Model-Development/reports/`: without it, `selection.py` rewrites the DVC stage's own output there (see "Keep both steps' files out of `Model-Development/reports/`" under M10 below).
+- **`--manifest FILE`** (#168, ADR-042). `train.py`, `selection.py`, `bias.py` and `registry.py` also take a data manifest ([`docs/contracts/data-manifest.md`](../docs/contracts/data-manifest.md)). With `split_policy` `rolling` in `training.csv`, the windows then roll with the manifest's `last_final_label_date`: test is the last 30 days with final labels, validation the 365 days before, and train every day from `train_start` before that. Without a manifest a run keeps the fixed dates above, which is how the DVC stage runs. `train.py` and `selection.py` print a `windows (...)` line saying which they used. Give `bias.py` the manifest its run was trained with; it stops on other windows.
 - **`dvc status select`** needs a checkout with LF line endings. `dvc.lock` hashes the scripts with LF endings, so a Windows checkout with `core.autocrlf` shows the stage as changed.
 - **Locking a new selection.** After a new data version or promoted tuning, follow the runbook's "Run the training stage in the training image", so the lock holds CI's numbers.
 
