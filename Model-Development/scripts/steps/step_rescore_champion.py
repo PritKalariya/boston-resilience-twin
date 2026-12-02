@@ -26,13 +26,14 @@ DESCRIPTION = "Step: re-score the champion on the challenger's data version"
 
 
 def step(argv: list[str] | None) -> None:
-    artifacts, config = C.parse_artifacts(DESCRIPTION, argv, with_config=True)
+    artifacts, config, manifest = C.parse_training_args(DESCRIPTION, argv)
     metrics = C.read_object(artifacts / "metrics.json")
     version = C.read_data_version(artifacts)
     if metrics.get("data_version") != version:
         raise C.StepError(f"metrics.json is for data version {metrics.get('data_version')!r}, "
                           f"not the pulled {version!r}")
-    training = ["--training-config", str(config)] if config else []
+    # the same manifest as training, so the champion is scored on the challenger's validation rows (#168)
+    training = (["--training-config", str(config)] if config else []) + (["--manifest", str(manifest)] if manifest else [])
     C.registry_main([*training, "rescore", "--metrics", str(artifacts / "metrics.json"),
                      "--out", str(artifacts / "champion_rescore.json")], "rescore")
 

@@ -625,6 +625,44 @@ def test_score_champion_uses_the_shared_threshold_rule(monkeypatch, training):
         R.score_champion(renamed, {}, training)
 
 
+def test_score_champion_reads_the_challengers_rolling_validation_rows(tmp_path):
+    """On a retrain the champion is scored on the challenger's rolling validation days (#168, ADR-026)."""
+    from sklearn.linear_model import LogisticRegression
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import training_helpers as H
+
+    config, manifest = H.write_repo(tmp_path), H.write_manifest(tmp_path)  # last final label day 2026-09-28
+    rolling, fixed = training_data.load_settings(config, manifest=manifest), training_data.load_settings(config)
+    table, _ = training_data.load_table(fixed)
+    train = table[table["split"] == "train"]
+    saved = LogisticRegression().fit(train[["day_of_week"]], train["label"])  # a champion from an earlier run
+    for settings in (rolling, fixed):
+        rows, _ = training_data.load_table(settings)
+        validation = rows[(rows["split"] == "validation") & rows["scored"]]
+        scores = R.score_champion(saved, {}, settings)
+        assert scores["rows"] == len(validation) and scores["tp"] + scores["fn"] == int(validation["label"].sum())
+    assert R.score_champion(saved, {}, rolling)["rows"] == 2 * 365  # 2025-08-30 to 2026-08-29, two neighborhoods
+    assert R.score_champion(saved, {}, fixed)["rows"] == 2 * 366  # 2024
+
+
+def test_cli_rescore_loads_the_training_settings_with_the_manifest(monkeypatch, training, tmp_path):
+    seen = []
+
+    def load(path=None, manifest=None):
+        seen.append(manifest)
+        return training
+
+    def no_access(settings):
+        raise V.NoAccess("refused (403)")
+
+    monkeypatch.setattr(training_data, "load_settings", load)
+    monkeypatch.setattr(V, "VertexClient", no_access)
+    metrics = write_json(tmp_path / "metrics.json", {"data_version": DATA, "candidate": {"tp": 1, "fp": 0, "fn": 0}})
+    assert R.main(["--manifest", "artifacts/manifest.json", "rescore", "--metrics", str(metrics)]) == 0
+    assert seen == ["artifacts/manifest.json"]
+
+
 def test_set_champion_block_compares_like_with_like():
     metrics = {"data_version": DATA, "candidate": {"tp": 9, "fp": 1, "fn": 3}}
     block = {"tp": 8, "fp": 2, "fn": 4, "data_version": DATA, "model_version": "1"}
@@ -653,7 +691,7 @@ def test_mlflow_tag_failure_is_a_reason_not_an_error(training, monkeypatch):
 def cli(monkeypatch, settings, training):
     """main() with training.csv pointing at tmp_path and VertexClient replaced by one FakeRegistry."""
     client = FakeRegistry(settings)
-    monkeypatch.setattr(training_data, "load_settings", lambda path=None: training)
+    monkeypatch.setattr(training_data, "load_settings", lambda path=None, manifest=None: training)
     monkeypatch.setattr(V, "VertexClient", lambda s: client)
     return client
 
@@ -680,7 +718,7 @@ def test_cli_push_and_promote_skip_without_access(monkeypatch, training, tmp_pat
     def no_access(settings):
         raise V.NoAccess("no Google credentials")
 
-    monkeypatch.setattr(training_data, "load_settings", lambda path=None: training)
+    monkeypatch.setattr(training_data, "load_settings", lambda path=None, manifest=None: training)
     monkeypatch.setattr(V, "VertexClient", no_access)
     gate_file = write_json(tmp_path / "gate.json", gate())
     record = tmp_path / "push.json"
@@ -709,7 +747,7 @@ def test_cli_rescore_without_access_leaves_champion_null(monkeypatch, training, 
     def no_access(settings):
         raise V.NoAccess("refused (403)")
 
-    monkeypatch.setattr(training_data, "load_settings", lambda path=None: training)
+    monkeypatch.setattr(training_data, "load_settings", lambda path=None, manifest=None: training)
     monkeypatch.setattr(V, "VertexClient", no_access)
     metrics = write_json(tmp_path / "metrics.json", {"data_version": DATA, "candidate": {"tp": 1, "fp": 0, "fn": 0}})
     assert R.main(["rescore", "--metrics", str(metrics)]) == 0

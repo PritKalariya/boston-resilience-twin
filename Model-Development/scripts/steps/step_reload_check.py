@@ -9,7 +9,8 @@ It has no side effects, so it runs on every ref: a broken artifact fails before 
 The predictions file has a probability column, so the check is on probabilities, not only labels.
 
 Reads: `evaluation.json` (`winner`, `winner_run`), `runs_dir/<winner_run>/model.joblib`,
-`runs_dir/<winner_run>/predictions.parquet` (validation rows) and `run.json` (`inputs`), the mounted data.
+`runs_dir/<winner_run>/predictions.parquet` (validation rows) and `run.json` (`inputs`, and its windows, which
+must be this step's: the same `--manifest`, #168), the mounted data.
 Writes: `reload_check.json` (rows, tolerance, largest difference).
 """
 
@@ -23,16 +24,17 @@ TOLERANCE = 1e-9
 
 
 def step(argv: list[str] | None) -> None:
-    artifacts, config = C.parse_artifacts(__doc__.splitlines()[0], argv, with_config=True)
+    artifacts, config, manifest = C.parse_training_args(__doc__.splitlines()[0], argv)
     import joblib
     import numpy as np
     import pandas as pd
     import predictions
     import training_data
 
-    settings = C.load_settings(config)
+    settings = C.load_settings(config, manifest)
     evaluation = C.read_object(artifacts / "evaluation.json")
     folder = settings.runs_dir / str(evaluation.get("winner_run"))
+    C.check_windows(settings, folder)  # the same validation days as training, so the same --manifest (#168)
     inputs = C.read_object(folder / "run.json").get("inputs")
     if not isinstance(inputs, list) or not inputs:
         raise C.StepError(f"{folder / 'run.json'} lists no model inputs")
