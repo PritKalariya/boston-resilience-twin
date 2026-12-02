@@ -1,6 +1,6 @@
 # Monitoring (#163, ADR-037)
 
-The code of the monitor workflow, `.github/workflows/monitor.yml`. Each evening at 20:30 Boston (01:30 UTC) the workflow grades the forecasts, checks drift, decides whether to retrain and, when the decision says so, dispatches a retrain of `model.yml`. This component holds the part that makes the call; the workflow does the downloads, the GitHub calls and the Slack post around it. The operating steps are in [docs/runbook.md](../docs/runbook.md#monitor-workflow-163).
+The code of the monitor workflow, `.github/workflows/monitor.yml`. Each evening at 20:30 Boston (01:30 UTC) the workflow grades the forecasts, checks drift, decides whether to retrain and, when the decision says so, dispatches a retrain of `model.yml`. This component holds the part that makes the call; the workflow does the downloads, the GitHub calls and the Slack post around it. The operating steps are in [docs/runbook/monitoring.md](../docs/runbook/monitoring.md#monitor-workflow-163).
 
 ## What it does today
 
@@ -59,4 +59,4 @@ docker build --target test -f Monitoring/Dockerfile -t brt-monitor:test .
 docker run --rm --network none brt-monitor:test python -m pytest tests --cov=monitoring --cov-fail-under=70 --cov-report=term-missing
 ```
 
-The runbook's "The plan on a laptop" runs the plan on D5's fixtures.
+The runbook's [The plan on a laptop](../docs/runbook/monitoring.md#the-plan-on-a-laptop) runs the plan on D5's fixtures.

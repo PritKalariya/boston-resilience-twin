@@ -1,6 +1,6 @@
 # Model Development
 
-The models for Boston Resilience Twin, and the tools they train and log with. This page starts with the submission: what the model does and how well, how to run it without our cloud, the evidence, and where each item of the assignment is met. Each component then has its own section; the operating steps are in [docs/runbook.md](../docs/runbook.md).
+The models for Boston Resilience Twin, and the tools they train and log with. This page starts with the submission: what the model does and how well, how to run it without our cloud, the evidence, and where each item of the assignment is met. Each component then has its own section; the operating steps are in [docs/runbook/](../docs/runbook/README.md).
 
 - [The model and its results](#the-model-and-its-results)
 - [Run it without our cloud](#run-it-without-our-cloud)
@@ -209,10 +209,10 @@ docker compose up -d --wait mlflow                  # start the server; UI at ht
 docker compose run --rm --build mlflow-smoke        # log one test run from a container; starts mlflow if needed
 export MLFLOW_TRACKING_URI=http://127.0.0.1:5000    # host runs (train.py, selection.py) now log to the server
 python Model-Development/scripts/mlflow_smoke.py    # the same test run, from the host
-docker compose --profile mlflow down                # stop it, on any Compose version
+docker compose stop mlflow && docker compose rm -f mlflow   # stop and remove mlflow only; the Airflow stack keeps running
 ```
 
-The smoke check prints `mlflow smoke OK` and the run's link in the UI. Containers on the compose network reach the server at `http://mlflow:5000`. Unset `MLFLOW_TRACKING_URI` to log to the local store again. A plain `docker compose down` removes mlflow on Compose v5.5.1 and later but leaves it running on v5.0.1; `--profile mlflow` stops it on both.
+The smoke check prints `mlflow smoke OK` and the run's link in the UI. Containers on the compose network reach the server at `http://mlflow:5000`. Unset `MLFLOW_TRACKING_URI` to log to the local store again. A plain `docker compose down` removes mlflow on Compose v5.5.1 and later but leaves it running on v5.0.1; `docker compose --profile mlflow down` stops it on both but also stops the Airflow stack.
 
 **What it produces.** Runs, grouped in experiments: `smoke-test` (the smoke check), `model-training` (every `train.py` run, and each `selection.py` run with its models nested in it) and `model-tuning` (each `tune.py` study and each `compare_tuned.py` comparison, #109). A run holds its parameters, metrics, tags (model, data version, git commit) and files; the runbook's "MLflow tracking (#107)" lists what a training run logs.
 
@@ -426,7 +426,7 @@ Test, 2025-01-01 to 2026-06-30 (13,104 scored rows, 669 surges). LightGBM agains
 - **The training stage:** `Model-Development/dvc.yaml` and `dvc.lock`.
 - **Tests,** all in `tests/`, with `tests/training_helpers.py`: `test_train.py`, `test_selection.py`, `test_models.py`, `test_training_data.py`, `test_inner_folds.py`, `test_slices.py`, `test_threshold.py`, `test_seasonal_baseline.py`, `test_predictions.py`, `test_model_params.py`, `test_mlflow_runs.py`, and `test_dvc_stage.py`, which checks the stage's dependency list.
 
-The operating steps are in the runbook's [Training interface (#106, ADR-027)](../docs/runbook.md#training-interface-106-adr-027) and the three sections after it: Model selection, Training stage (DVC) and MLflow tracking.
+The operating steps are in the runbook's [Training interface (#106, ADR-027)](../docs/runbook/training.md#training-interface-106-adr-027) and the three sections after it: Model selection, Training stage (DVC) and MLflow tracking.
 
 ## Hyperparameter tuning with Optuna (M6)
 
@@ -543,7 +543,7 @@ MLflow runs, in the experiment `model-tuning`:
 
 - **Seeds.** The sampler, the trial seeds, the confirmation seeds and the fANOVA importance all take their seeds from `tuning.csv`. A rerun on the same data version and platform gives the same trials and the same `best_params.yaml`. Only the timings (`seconds`), the creation time and the git commit change.
 - **Data version.** Every file and every MLflow run records the data version (the sha256 of `Data-Pipeline/dvc.lock`, with LF line endings) and the git commit. The studies belong to the data they ran on: on a new data version, run both scripts again.
-- **Platforms.** The committed studies come from macOS (arm64). XGBoost's fits differ slightly between platforms, so its study repeats exactly only on the same platform (runbook, [Hyperparameter tuning (#109)](../docs/runbook.md#hyperparameter-tuning-109), "Platforms").
+- **Platforms.** The committed studies come from macOS (arm64). XGBoost's fits differ slightly between platforms, so its study repeats exactly only on the same platform (runbook, [Hyperparameter tuning (#109)](../docs/runbook/training.md#hyperparameter-tuning-109), "Platforms").
 
 **Current results.** The committed files are for data version `a719afeb`: studies of 2026-11-12, with 80 trials per model on 70,008 train rows.
 
@@ -590,7 +590,7 @@ The other models are not tuned, so both runs give them the same numbers. LightGB
 - `config/tuning.csv`, `config/model_params.yaml` (the starting values) and `config/tuned_params.yaml` (the tuned values training reads).
 - `tests/test_tune.py` (the settings, the search spaces, the confirmation rule, a 2-trial run, that no validation or test row reaches a trial, and that the same seed gives the same studies) and `tests/test_compare_tuned.py` (the comparison), both in the full test suite.
 
-The operating steps, with the exact commands of the promotion, are in the runbook's [Hyperparameter tuning (#109)](../docs/runbook.md#hyperparameter-tuning-109).
+The operating steps, with the exact commands of the promotion, are in the runbook's [Hyperparameter tuning (#109)](../docs/runbook/training.md#hyperparameter-tuning-109).
 
 ## Model bias check (M7)
 
@@ -787,7 +787,7 @@ docker build -f Model-Development/Dockerfile -t brt-train:local .
 
 Only the two parquet files are pulled (a bare `dvc pull` is about 2.26 GB). `in_image.sh` mounts them, the feature catalog, `dvc.lock` and `Model-Development/config` read-only, and `$ARTIFACTS_DIR` as `artifacts`. A step that exits non-zero prints `FAILED: <the script> (exit <code>)` and stops the block, so the gates never run after a failed step; a gate that fails (exit 1) stops it the same way, as it does on main. Good output ends with `gates exit 0`, `reload check ok: lightgbm, 8304 validation rows, largest probability difference 0 (tolerance 1e-09)` and `"promote"`, margin `0.221623` and gap `0.043454` on data version `a719afeb`; the margin and gap are the numbers CI printed on main (run 43781040573). The decision is `promote` here because nothing is re-scored locally, so the candidate is judged against the baseline alone; on main the re-score found the champion, version 1, and the decision was `keep_champion`.
 
-The block leaves out the three main-only steps, `step_rescore_champion`, `step_registry_push` and `step_set_champion`. They run only in CI on main (run 43781040573), with `ci-writer`'s credentials. In the image on a laptop they have none: `in_image.sh` mounts a credentials file only when `MOUNT_GCP_CREDENTIALS=1`, and without it a Google credentials lookup in the image finds nothing, so those steps would skip or stop. Do not set the flag to try them; the runbook's [Model registry (#111, ADR-006)](../docs/runbook.md#model-registry-111-adr-006) says when it is right and why it must not be set for any other step. The tests:
+The block leaves out the three main-only steps, `step_rescore_champion`, `step_registry_push` and `step_set_champion`. They run only in CI on main (run 43781040573), with `ci-writer`'s credentials. In the image on a laptop they have none: `in_image.sh` mounts a credentials file only when `MOUNT_GCP_CREDENTIALS=1`, and without it a Google credentials lookup in the image finds nothing, so those steps would skip or stop. Do not set the flag to try them; the runbook's [Model registry (#111, ADR-006)](../docs/runbook/training.md#model-registry-111-adr-006) says when it is right and why it must not be set for any other step. The tests:
 
 ```bash
 pip install -r Data-Pipeline/requirements.txt
@@ -840,9 +840,9 @@ The four main-only files are not written by the local block. Run 43781040573 wro
 
 Fixing a failed gate never means editing `gates.csv`: ADR-026 froze it.
 
-**Registry steps (main only).** Three steps call `Model-Development/scripts/registry.py` (#111, ADR-006) with `ci-writer`'s credentials file, the only steps that get one (ADR-035). `step_rescore_champion.py` scores the version holding the `production` alias on this data version before the gates and writes it into `metrics.json` as `champion` (null with none). After the gates and the reload check, `step_registry_push.py` registers the winner as a new version of `surge-forecast` with the alias `candidate`, and `step_set_champion.py` moves `production` to it only on the decision `promote`. On main they run with `--require-access`: a refused project 2 call, a missing `GITHUB_SHA` or a missing registry digest of the image fails the run with exit 2, where off main the push skips with a log line. Run 43781040573 shows the whole path: the re-score found version 1, the gates decided `keep_champion` (the candidate's F1 0.343529 equals the champion's, so it did not beat it), version 4 was registered as `candidate`, and the champion stayed version 1. The procedures, aliases, rollback and failures of the registry are in the runbook's [Model registry (#111, ADR-006)](../docs/runbook.md#model-registry-111-adr-006) and are not repeated here.
+**Registry steps (main only).** Three steps call `Model-Development/scripts/registry.py` (#111, ADR-006) with `ci-writer`'s credentials file, the only steps that get one (ADR-035). `step_rescore_champion.py` scores the version holding the `production` alias on this data version before the gates and writes it into `metrics.json` as `champion` (null with none). After the gates and the reload check, `step_registry_push.py` registers the winner as a new version of `surge-forecast` with the alias `candidate`, and `step_set_champion.py` moves `production` to it only on the decision `promote`. On main they run with `--require-access`: a refused project 2 call, a missing `GITHUB_SHA` or a missing registry digest of the image fails the run with exit 2, where off main the push skips with a log line. Run 43781040573 shows the whole path: the re-score found version 1, the gates decided `keep_champion` (the candidate's F1 0.343529 equals the champion's, so it did not beat it), version 4 was registered as `candidate`, and the champion stayed version 1. The procedures, aliases, rollback and failures of the registry are in the runbook's [Model registry (#111, ADR-006)](../docs/runbook/training.md#model-registry-111-adr-006) and are not repeated here.
 
-**Links.** [ADR-026](../docs/decisions/ADR-026-promotion-gates.md) (gates), [ADR-028](../docs/decisions/ADR-028-model-pipeline-workflow.md) (workflow shape), [ADR-032](../docs/decisions/ADR-032-model-pipeline-real-steps.md) (real steps, image, identities), [ADR-033](../docs/decisions/ADR-033-model-bias-check.md) (bias check), [ADR-006](../docs/decisions/ADR-006-model-registry.md) (registry), [ADR-035](../docs/decisions/ADR-035-registry-step-credentials.md) (credentials of the registry steps); the operating steps are in the runbook's [Model CI/CD pipeline (#123)](../docs/runbook.md#model-cicd-pipeline-123).
+**Links.** [ADR-026](../docs/decisions/ADR-026-promotion-gates.md) (gates), [ADR-028](../docs/decisions/ADR-028-model-pipeline-workflow.md) (workflow shape), [ADR-032](../docs/decisions/ADR-032-model-pipeline-real-steps.md) (real steps, image, identities), [ADR-033](../docs/decisions/ADR-033-model-bias-check.md) (bias check), [ADR-006](../docs/decisions/ADR-006-model-registry.md) (registry), [ADR-035](../docs/decisions/ADR-035-registry-step-credentials.md) (credentials of the registry steps); the operating steps are in the runbook's [Model CI/CD pipeline (#123)](../docs/runbook/model-ci.md#model-cicd-pipeline-123).
 
 ## Sensitivity analysis: SHAP and hyperparameter importance (M10)
 
@@ -945,4 +945,4 @@ It also logs one MLflow run, `sensitivity-<model>`, in the experiment `model-sen
   - the stops on another data version and on a model that no longer gives back its probabilities.
 - `shap==0.54.1`, pinned in `Data-Pipeline/requirements.txt` and `Model-Development/requirements.txt`.
 
-The operating steps are in the runbook's [Sensitivity analysis (#113)](../docs/runbook.md#sensitivity-analysis-113).
+The operating steps are in the runbook's [Sensitivity analysis (#113)](../docs/runbook/training.md#sensitivity-analysis-113).
