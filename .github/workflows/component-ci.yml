@@ -15,7 +15,7 @@
 #               whose image copies files from outside its folder (Serving copies the contract
 #               schemas and Model-Development's lock) passes `.`, the repository root.
 #
-# To run the same two commands on a laptop, see docs/runbook.md, "CI".
+# To run the same two commands on a laptop, see docs/runbook/tests-and-ci.md, "CI".
 
 name: Component CI
 
