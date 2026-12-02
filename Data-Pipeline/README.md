@@ -323,7 +323,7 @@ Data-Pipeline/
 
 The DAG holds no logic of its own. Each task calls `pipeline_steps.run_step`, which checks the inputs and keys, deletes the old outputs (except the downloads, which the ingest scripts replace only when the source changed), runs the script's `main()` with the arguments in `step_plan`, checks the outputs and logs the line above. So a script runs the same way from the shell and from Airflow, and the tests call the same functions.
 
-Outside this folder: [docker-compose.yaml](../docker-compose.yaml) and [airflow.Dockerfile](../airflow.Dockerfile) for the stack, [docs/data/](../docs/data/) for the category map, switch dates and [data card](../docs/data/data-card.md), [docs/decisions/](../docs/decisions/) for the ADRs and [docs/runbook.md](../docs/runbook.md) for operating steps and fixes.
+Outside this folder: [docker-compose.yaml](../docker-compose.yaml) and [airflow.Dockerfile](../airflow.Dockerfile) for the stack, [docs/data/](../docs/data/) for the category map, switch dates and [data card](../docs/data/data-card.md), [docs/decisions/](../docs/decisions/) for the ADRs and [docs/runbook/](../docs/runbook/README.md) for operating steps and fixes.
 
 ## DVC and reproducibility
 
@@ -425,7 +425,7 @@ The 7 left are surge days in 2024, the smallest sample. Both groups are above 1 
 
 | Criterion | Where | State |
 |---|---|---|
-| Proper documentation | this README, the [root README](../README.md), [runbook](../docs/runbook.md), [data card](../docs/data/data-card.md), [ADRs](../docs/decisions/) | done |
+| Proper documentation | this README, the [root README](../README.md), [runbook](../docs/runbook/README.md), [data card](../docs/data/data-card.md), [ADRs](../docs/decisions/) | done |
 | Modular syntax and code | [Code structure](#code-structure): one module per step, `step_plan` for arguments | done |
 | Pipeline orchestration (Airflow DAGs) | [Run it in Airflow](#run-it-in-airflow), `dags/daily_pipeline.py` | done: every step from the downloads (#6, #7, #8) to labels, features (#16) and bias slicing (#32) runs in the DAG; no placeholders left |
 | Tracking and logging | the per-task log line in [Run it in Airflow](#run-it-in-airflow) (#36) | done |
