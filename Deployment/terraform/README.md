@@ -81,4 +81,4 @@ project is over:
 
     gcloud storage rm -r --all-versions gs://boston-resilience-twin-tfstate
 
-Full operational procedure: see ../../docs/runbook.md
+Full operational procedure: see ../../docs/runbook/project-1-terraform.md

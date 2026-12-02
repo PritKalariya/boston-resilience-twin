@@ -21,8 +21,8 @@ stages:
       size: 33193
     - path: config
       hash: md5
-      md5: 2c849afb52baf0340592e65216ff0781.dir
-      size: 15565
+      md5: b36d543e0bd264b7e0b0579a6ad654ca.dir
+      size: 15574
       nfiles: 8
     - path: scripts/inner_folds.py
       hash: md5

@@ -147,7 +147,7 @@ Terraform creates the two services with a public placeholder image and owns ever
 - **If the deploy script starts changing another field,** add it to `ignore_changes` in the same PR, or the next apply reverts it. `traffic` is still Terraform's.
 - **The script checks its own settings.** It refuses a service whose live `SERVING_ROUTES` differs from `Serving/deploy.csv`, with a message that sends you to the plan.
 
-To change any of this, change the `.tf` file in a reviewed PR and follow the existing steps: [Project 2 infrastructure, Apply (human only)](../runbook.md#apply-human-only), and [Project 1 infrastructure, Apply](../runbook.md#apply) for the bucket grant. Apply project 2 first, because the project 1 grant names an account that project 2 creates. Print the plan before every apply, and read the cost below.
+To change any of this, change the `.tf` file in a reviewed PR and follow the existing steps: [Project 2 infrastructure, Apply (human only)](project-2-terraform.md#apply-human-only), and [Project 1 infrastructure, Apply](project-1-terraform.md#apply) for the bucket grant. Apply project 2 first, because the project 1 grant names an account that project 2 creates. Print the plan before every apply, and read the cost below.
 
 ## Cost
 
@@ -155,7 +155,7 @@ From [ADR-038](../decisions/ADR-038-serving-on-cloud-run.md) (decision 5, "Conse
 
 - **Idle:** Cloud Run is free at idle. Both services scale to zero (minimum instances 0) and bill CPU only while a request is served. What remains is the stored images in `brt-images`, cents a month.
 - **Per deploy:** one image of about 1 GB uncompressed in `brt-images`, which has no cleanup policy, so the images add up (the repository's rate is in "Cost before you apply" under "Project 2 infrastructure"). A deploy host or runner does the build; the evening run's `/predict` call costs cents.
-- **Worst case:** a sustained flood of requests to the public `brt-web`. Its maximum is one instance, so one instance running all month is about 66 dollars at list price before the free tier, plus 40 cents per million requests it serves and egress. Nothing stops that spend except the budget alerts ([Budget alerts](../runbook.md#budget-alerts)). ADR-038 "Where it breaks" names the first move.
+- **Worst case:** a sustained flood of requests to the public `brt-web`. Its maximum is one instance, so one instance running all month is about 66 dollars at list price before the free tier, plus 40 cents per million requests it serves and egress. Nothing stops that spend except the budget alerts ([Budget alerts](project-2-terraform.md#budget-alerts)). ADR-038 "Where it breaks" names the first move.
 
 ## Not covered here
 
