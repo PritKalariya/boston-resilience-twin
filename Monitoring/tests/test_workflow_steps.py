@@ -10,6 +10,9 @@ Cloud or GitHub. The fakes:
   prints FAKE_GH_RUNS, or fails when FAKE_GH_LIST_FAIL is set.
 - docker logs its arguments; sleep does nothing; date (the build step's only) prints its TZ and arguments.
 
+The Notify Slack step runs the real monitoring.notify with an empty webhook, which prints the message it
+would have sent.
+
 The steps need bash and jq. The test image has both (Monitoring/Dockerfile); in a checkout without jq the
 tests that need it skip, and in the image they never do.
 """
@@ -26,6 +29,8 @@ from pathlib import Path
 import pytest
 import yaml
 from conftest import HERE, WORKFLOWS
+
+import monitoring
 
 MONITOR = WORKFLOWS / "monitor.yml"
 BUCKET = "gs://boston-resilience-twin-data"
@@ -255,3 +260,45 @@ def test_a_failed_dispatch_records_none(monitor, runner):
     assert result.returncode == 1
     assert "dispatched" not in runner.outputs()
     assert runner.calls("gh run list") == []
+
+
+# --- Notify Slack: the dispatch step's output reaches the message ---------------------------------------
+
+
+def notify_script(monitor: dict) -> str:
+    (job,) = monitor["jobs"].values()
+    last = job["steps"][-1]
+    assert last["name"] == "Notify Slack"
+    return last["run"]
+
+
+def run_notify(runner: Runner, script: str, dispatched: str) -> subprocess.CompletedProcess:
+    """The step as GitHub runs it after a failed dispatch lookup: a dispatch plan, no model run link."""
+    source = runner.work / "Monitoring" / "src"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.symlink_to(Path(monitoring.__file__).resolve().parents[1], target_is_directory=True)
+    runner.plan(DISPATCH)
+    return runner.run(script, JOB_STATUS="failure", MODEL_RUN_URL="", DISPATCHED=dispatched, DRY_RUN="false",
+                      RUN_URL="https://github.com/o/r/actions/runs/9", SLACK_ALERT_WEBHOOK="",
+                      OUTCOME_DISPATCH="failure")
+
+
+def test_a_failed_lookup_after_a_dispatch_tells_slack_a_retrain_runs(monitor, runner):
+    result = run_notify(runner, notify_script(monitor), dispatched="true")
+    assert result.returncode == 0, result.stderr
+    assert "Monitor workflow failed at: Dispatch model.yml" in result.stdout
+    assert f"Retraining was triggered before the failure: {DISPATCH['reason']}" in result.stdout
+    assert "No retrain was dispatched" not in result.stdout
+
+
+def test_no_dispatch_output_tells_slack_none_was_dispatched(monitor, runner):
+    result = run_notify(runner, notify_script(monitor), dispatched="")
+    assert result.returncode == 0, result.stderr
+    assert "No retrain was dispatched" in result.stdout
+
+
+def test_the_notify_test_catches_a_dropped_dispatched_flag(monitor, runner):
+    """Without the line that passes --dispatched, the failure message would again say no retrain ran."""
+    script = "\n".join(line for line in notify_script(monitor).splitlines() if "--dispatched" not in line)
+    result = run_notify(runner, script, dispatched="true")
+    assert "No retrain was dispatched" in result.stdout

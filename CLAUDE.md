@@ -95,5 +95,6 @@ Commands live in the READMEs and the runbook, not here. Use only commands docume
 | Monitor workflow, retrain dispatch | `Monitoring/README.md`; `docs/runbook.md` "Monitor workflow (#163)" |
 | MLflow server and local store | `Model-Development/README.md` "MLflow tracking server (M1)"; `docs/runbook.md` "MLflow tracking server (#104)", "MLflow tracking (#107)" |
 | Terraform, VM power, Airflow on the VM | `docs/runbook.md` "Project 1 infrastructure (Terraform)", "Project 2 infrastructure (Terraform)", "Stop the VM when idle", "Airflow on the VM"; `Deployment/terraform/README.md` "Testing the .env render", "Testing the code-sync units" |
+| Serving: run locally, tests, deploy, check a deploy, logs | `Serving/README.md` "Run it locally without our cloud", "Run it locally with project 2 read access", "Tests"; `docs/runbook/serving.md` "Deploy", "Check a deploy", "Read the logs" |
 
 Human only, never run by Claude Code: `terraform apply` and `destroy`, `gcloud auth application-default login`, the project 2 bootstrap (ADR-030 "Bootstrap"), adding or rotating a secret value, and filling `.env` keys. The VM's `.env` is rendered at every boot from Secret Manager (ADR-034); nobody edits it. Steps: runbook "Adding a secret value", "API keys in .env", "Secrets on the VM (#64, ADR-034)", "Apply (human only)".

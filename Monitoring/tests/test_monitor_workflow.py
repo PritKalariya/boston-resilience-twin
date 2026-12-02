@@ -151,6 +151,20 @@ def check_runs_list(workflow: dict) -> list[str]:
     return problems
 
 
+def check_notify_wiring(workflow: dict) -> list[str]:
+    """Slack hears that a retrain was dispatched even when the run's link was not found: the Notify step
+    reads the dispatch step's `dispatched` output and passes --dispatched when it is true."""
+    notify_step = steps(workflow)[-1]
+    problems = []
+    if (notify_step.get("env") or {}).get("DISPATCHED") != "${{ steps.dispatch.outputs.dispatched }}":
+        problems.append("the Notify step does not read the dispatch step's dispatched output as DISPATCHED")
+    if 'if [ "$DISPATCHED" = "true" ]; then args+=(--dispatched); fi' not in notify_step.get("run", ""):
+        problems.append("the Notify step does not pass --dispatched when DISPATCHED is true")
+    if '"${args[@]}"' not in notify_step.get("run", ""):
+        problems.append("the Notify step does not pass its args to monitoring.notify")
+    return problems
+
+
 # --- The workflow as it is -------------------------------------------------------------------------------------
 
 
@@ -209,6 +223,10 @@ def test_the_dispatch_sends_reason_and_manifest_and_skips_a_dry_run(monitor):
     assert dispatch_step["if"] == "env.DRY_RUN != 'true'"
     assert 'gh workflow run model.yml --repo "$GITHUB_REPOSITORY" --ref main -f reason="$reason" -f manifest="$manifest"' \
         in dispatch_step["run"]
+
+
+def test_slack_hears_that_a_retrain_was_dispatched(monitor):
+    assert check_notify_wiring(monitor) == []
 
 
 def test_slack_hears_about_every_step_that_can_fail(monitor):
@@ -292,3 +310,8 @@ def test_the_checks_catch_their_mistakes(monitor, model, text):
         run=step(w, "runs")["run"].replace(" --branch main", ""))))
     assert check_runs_list(mutated(monitor, lambda w: step(w, "runs").update(
         run=step(w, "runs")["run"].replace("conclusion,", ""))))
+    assert check_notify_wiring(mutated(monitor, lambda w: steps(w)[-1]["env"].pop("DISPATCHED")))
+    assert check_notify_wiring(mutated(monitor, lambda w: steps(w)[-1]["env"].update(
+        DISPATCHED="${{ steps.dispatch.outputs.model_run_url }}")))
+    assert check_notify_wiring(mutated(monitor, lambda w: steps(w)[-1].update(run="\n".join(
+        line for line in steps(w)[-1]["run"].splitlines() if "--dispatched" not in line))))

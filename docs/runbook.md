@@ -433,6 +433,7 @@ together:
 |---|---|---|
 | `lint-and-test` | `Lint and test (Python 3.12)` | The steps above (the required check today) |
 | `component-template` | `Component template` | `.github/workflows/component-ci.yml` on `.github/component-template`, which proves the component pattern on every pull request |
+| `serving` | `Serving` | `.github/workflows/component-ci.yml` on `Serving` (build context: the repository root), with `cov_source: serving /app/scripts` |
 | `monitoring` | `Monitoring` | `component-ci.yml` on `Monitoring/` (#163): the monitor workflow's dispatch rule, stubs and Slack message |
 | `ci` | `ci` | Always runs, after the others; fails unless every job in its `needs` succeeded |
 
@@ -451,7 +452,8 @@ rename), then add a caller job to `ci.yml` and the job id to `needs` of `ci`:
     uses: ./.github/workflows/component-ci.yml
     with:
       component: Serving
-      cov_source: serving
+      context: .
+      cov_source: serving /app/scripts
 
   ci:
     needs: [lint-and-test, component-template, serving]
