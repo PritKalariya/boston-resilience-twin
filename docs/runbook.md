@@ -2119,7 +2119,12 @@ The VM updates itself at 17:00 Boston, so every step ends before the 18:05 eveni
 - **A rebuild that waited or failed is retried.** It records the commit the stack was last built from (`/var/lib/brt-code-sync/built`), so that rebuild is tried again, and alerted again, at every 17:00 until it goes through.
 - **With no record, it rebuilds everything.** On the first sync, or with a lost or damaged record, it rebuilds and recreates every container, Postgres included, since nothing says what the image was built from. If the record cannot be written (a full disk), the alert says so, and every 17:00 does this again until it can.
 - **A rebuild by hand is picked up as a cached one** at the next 17:00.
-- **A recreate that fails after a good build.** The alert names the command that failed: `docker compose up -d --wait`, with `--force-recreate` when it was a recreate. The image is built, but the stack may be half recreated: check `sudo docker compose ps`. Once the two `list-runs` checks under "By hand" below print `No data found`, rerun that command from the clone, as the alert shows it and without `--build`. The record still names the old build, so the next 17:00 plans the same rebuild, finds the image cached and writes the record.
+- **A recreate that fails after a good build.** The alert names the command as the sync ran it, as root from the clone: `docker compose up -d --wait`, with `--force-recreate` when it was a recreate. The image is built, but the stack may be half recreated.
+  1. See what runs: `cd /opt/boston-resilience-twin && sudo docker compose ps`.
+  2. Run the two `list-runs` checks under "By hand" below; both must print `No data found`. They run inside the scheduler, so they fail when it is down. If `cd /opt/boston-resilience-twin && sudo docker compose ps --status running --quiet airflow-scheduler` prints nothing, the scheduler is down and no task is running (LocalExecutor runs tasks in the scheduler, ADR-016), so skip them.
+  3. Rerun the command in full, without `--build`: `cd /opt/boston-resilience-twin && sudo docker compose up -d --wait`, adding `--force-recreate` when the alert has it.
+
+  The record still names the old build, so the next 17:00 plans the same rebuild, finds the image cached and writes the record.
 
 Check the timer (its NEXT time is in UTC) and the last run, or run it now instead of waiting:
 
@@ -2190,7 +2195,7 @@ cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler air
 cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags pause forecast_check
 ```
 
-While the switch is `1`, a manual trigger of `daily_pipeline` from 18:00 to midnight Boston still publishes that evening's forecast. Removing the switch takes a PR that drops it from `startup.sh`, an apply, and then the closing commands under "Rotation". Stopping the VM ("Stop the VM when idle") also stops the evening run.
+Do not trigger `daily_pipeline` while it is paused. Airflow 3.3.2 starts a queued run only for an unpaused DAG (`models/dagrun.py`, line 725), so the run stays `queued`, and a queued run makes the 17:00 code sync wait and alert every night (ADR-040). A trigger runs only while `daily_pipeline` is unpaused; then, with the switch at `1`, a trigger from 18:00 to midnight Boston publishes that evening's forecast. Removing the switch takes a PR that drops it from `startup.sh`, an apply, and then the closing commands under "Rotation". Stopping the VM ("Stop the VM when idle") also stops the evening run.
 
 - **Schedules.** With the switch, `daily_pipeline` runs at 18:05 Boston. Without it, it is triggered by hand. `forecast_check` runs at 20:00 wherever it is unpaused, and it fails when the switch is missing, so a VM whose containers lack the switch alerts instead of going quiet. Keep it paused on a laptop.
 - **What an evening run adds.** After `validate_processed` and `forecast_rows` come:

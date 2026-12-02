@@ -615,5 +615,6 @@ def test_compose_passes_the_switch_and_the_contracts_to_the_scheduler_and_the_da
 
     services = yaml.safe_load((ROOT / "docker-compose.yaml").read_text(encoding="utf-8"))["services"]
     for name in ("airflow-scheduler", "airflow-dag-processor"):
-        assert services[name]["environment"]["BRT_EVENING_RUN"] == "${BRT_EVENING_RUN:-0}", name
-        assert "./docs/contracts:/opt/airflow/repo/docs/contracts:ro" in services[name]["volumes"], name
+        service = services.get(name, {})  # .get throughout, so a lost key fails naming the service
+        assert service.get("environment", {}).get("BRT_EVENING_RUN") == "${BRT_EVENING_RUN:-0}", name
+        assert "./docs/contracts:/opt/airflow/repo/docs/contracts:ro" in service.get("volumes", []), name
