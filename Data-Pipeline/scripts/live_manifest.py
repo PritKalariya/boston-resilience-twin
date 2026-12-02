@@ -66,7 +66,7 @@ def manifest_path(as_of: date) -> str:
 
 
 def file_md5(path: Path) -> str:
-    """DVC 3's md5 of a file: the md5 of its bytes (as Model-Development/scripts/lock_check.py)."""
+    """DVC 3's md5 of a file: the md5 of its bytes, as lock_check.py's file_md5 computes it."""
     digest = hashlib.md5()
     with path.open("rb") as handle:
         for block in iter(lambda: handle.read(1 << 20), b""):
