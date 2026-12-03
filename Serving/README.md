@@ -9,6 +9,7 @@ The model service of Boston Resilience Twin: the surge forecast as a web service
 - [Tests](#tests)
 - [What it produces and where results live](#what-it-produces-and-where-results-live)
 - [Deploying](#deploying)
+- [Rollouts](#rollouts)
 
 ## What it does
 
@@ -107,4 +108,27 @@ The second command exits non-zero below 70 percent line coverage of the service 
 
 ## Deploying
 
-A person with the project 2 admin roles, or the `Deploy serving` workflow run from `main`, runs `Serving/scripts/deploy.py`, which builds the image from the production model and points both services at it by digest. The steps, the checks and what each refusal means are in the runbook's [Serving on Cloud Run](../docs/runbook/serving.md).
+A person with the project 2 admin roles, or the `Deploy` workflow run from `main`, runs `Serving/scripts/deploy.py`, which builds the image from the production model and points both services at it by digest. The workflow deploys with no traffic and tests first ([Rollouts](#rollouts)). The steps, the checks and what each refusal means are in the runbook's [Serving on Cloud Run](../docs/runbook/serving.md).
+
+## Rollouts
+
+The `Deploy` workflow ([`deploy.yml`](../.github/workflows/deploy.yml)) puts a model on Cloud Run without sending it traffic until it has passed a test. It has three triggers: a push to `main` that changes `Serving/` or `Frontend/` (run `47200042944`, started by the merge that added it, failed its smoke test with a 401 because the Terraform apply came after the merge; no push-started run has passed yet), a dispatch by hand (run `47201639272`), and a dispatch from `model.yml` after a new champion (`model.yml` run `47200042936` dispatched nothing, because the gates kept the champion; a dispatch after a real new champion has not run live yet). All were run on main on 2026-12-03.
+
+- **Deploy:** both services get a new revision with no traffic and the tag `candidate`, which gives each a URL of its own.
+- **Smoke test:** four checks on the candidate URLs, stopping at the first failure: `/health` of `brt-model`, the fixture request to `/predict` against the probabilities the version's own training image gives, the p95 of twenty more `/predict` calls (at most 1000 ms by default), and `/health` of `brt-web`.
+- **Pass:** both services move to 100 percent on their candidates.
+- **Fail:** the traffic does not move and `rollout.py abort` puts the registry's `production` alias back on the version that serves.
+- **The rule:** after every rollout, pass or fail, `production` equals the `model-version` label of the `brt-model` revision that holds 100 percent of its traffic.
+
+**Run it by hand.** From the Actions tab, pick `Deploy`, run it on `main`, and leave `version` empty for the production alias or give a registry version id (run `47201639272`). It cannot run on a pull request or from another branch: `ci-writer` is usable from `main` only.
+
+**What it produces and where it lives:**
+
+- **The job summary** of the run: outcome, model version, both revisions, the commit, the first `/predict` after the deploy, the warm p95 against its limit, each check's result and, on a failure, the traffic and Registry lines.
+- **The workflow artifact `rollout`:** `smoke.json`, `expected.json` and `log_entry.json`.
+- **Cloud Logging, project 2:** one `brt-deploy` entry per run, with the outcome, version, revisions and commit. The runbook's [The rollout log entry](../docs/runbook/serving.md#the-rollout-log-entry) has the command that reads it.
+- **Slack:** "Serving rollout: new model deployed" on a pass, "Serving rollout: failed" with the failed check on a fail.
+
+Run `47201639272` wrote the job summary, the Cloud Logging entry (2026-12-03T21:02:24Z) and the Slack message.
+
+The commands to undo a rollout, to check what serves, to rehearse a failing rollout and what a failed run leaves are in the runbook: [Roll back](../docs/runbook/serving.md#roll-back), [A failing rollout by hand](../docs/runbook/serving.md#a-failing-rollout-by-hand) and [What a failed run leaves](../docs/runbook/serving.md#what-a-failed-run-leaves). Why it is built this way: [ADR-042](../docs/decisions/ADR-042-rollout-safety.md).
