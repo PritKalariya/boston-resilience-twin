@@ -1,0 +1,244 @@
+# Monitor (#163, ADR-037 decisions 4 and 5): each evening after the evening run, grade the forecasts,
+# check drift, decide, and dispatch a retrain of model.yml when the decision says so. The grade, drift and
+# decide steps are stubs that #169 (grade, drift) and #170 (decide) replace; they read D5's contract files
+# (docs/contracts/) and write nothing yet. The code runs in the Monitoring image (Monitoring/Dockerfile)
+# with no network, on a local copy of the bucket files it needs; the downloads, the GitHub calls and the
+# Slack message are on the runner.
+#
+# The dispatch rule is Monitoring/src/monitoring/dispatch.py: a person's reason forces one retrain;
+# otherwise only today's decision, when it says retrain, has not been dispatched yet, no model.yml run on
+# main is in progress and no earlier retrain's cooldown runs past today (the last two waived for a forced
+# decision). A cancelled dispatch never ran, so it does not count. The dispatched run is named `Model: retrain, <reason>` (model.yml's run-name), which is how a
+# rerun of the same day sees that its decision was already dispatched.
+#
+# ci-writer, which only refs/heads/main can use (ADR-030), reads the data bucket (objectViewer) and will
+# write under monitoring/ (objectUser, conditioned to that prefix; Deployment/terraform/iam.tf) once #169
+# and #170 write their files. So this workflow runs on main only and cannot run on a pull request; the
+# tests in Monitoring/tests hold its shape. workflow_dispatch works only once this file is on main.
+
+name: Monitor
+
+on:
+  # 01:30 UTC is 20:30 in Boston through the winter (EST): after the 18:05 evening run and the 20:00
+  # missing-forecast check, on the same Boston date. GitHub can start a scheduled run late.
+  schedule:
+    - cron: "30 1 * * *"
+  workflow_dispatch:
+    inputs:
+      retrain_reason:
+        description: A reason forces one retrain now, whatever the decision says; empty runs the daily check
+        type: string
+        required: false
+        default: ""
+      dry_run:
+        description: Make the plan and write the job summary, but dispatch nothing and send no Slack message
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+# One monitor at a time on main; a second waits for the first, so two runs never both dispatch. The ref is
+# in the group, so a manual run from another branch (its job skipped by the main-only `if`) cannot replace
+# a pending main run: GitHub keeps one pending run per group.
+concurrency:
+  group: monitor-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    name: Grade, drift, decide, dispatch
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # id-token for ci-writer (Workload Identity Federation, ADR-030); actions to list model.yml's runs and
+    # dispatch it with this run's token. No other write.
+    permissions:
+      contents: read
+      id-token: write
+      actions: write
+    env:
+      IMAGE: brt-monitor:ci
+      BUCKET: gs://boston-resilience-twin-data
+      # The inputs reach the shell as environment variables, never spliced into a script.
+      RETRAIN_REASON: ${{ inputs.retrain_reason }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Before the auth step, which writes gha-creds-*.json into the workspace: the workspace is the build
+      # context, and the build needs no credentials. `today` is Boston's date (the decision's date and the
+      # monitoring file's name); a UTC date would read every evening decision as stale.
+      - name: Build the Monitoring image
+        id: build
+        run: |
+          docker build -f Monitoring/Dockerfile --target runtime -t "$IMAGE" .
+          mkdir -p bucket/manifests bucket/monitoring/decisions out
+          echo "today=$(TZ=America/New_York date +%F)" >> "$GITHUB_ENV"
+
+      # The same identity and provider as model.yml's main-only auth (public identifiers, not secrets).
+      # The action exports the credentials file the gcloud CLI picks up.
+      - name: Authenticate to Google Cloud (ci-writer)
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: projects/570429679915/locations/global/workloadIdentityPools/github/providers/github-oidc
+          service_account: ci-writer@boston-resilience-twin-p2.iam.gserviceaccount.com
+
+      # A file that is not in the bucket yet is fine (the first evenings have no monitoring output or
+      # decision); any other gcloud error fails the step.
+      - name: Download the manifest and today's monitoring output
+        id: download
+        run: |
+          fetch() {
+            if ! gcloud storage cp "$1" "$2" 2> "$RUNNER_TEMP/gcloud.err"; then
+              if grep -q "matched no objects" "$RUNNER_TEMP/gcloud.err"; then echo "not in the bucket yet: $1"; return 0; fi
+              cat "$RUNNER_TEMP/gcloud.err"; return 1
+            fi
+          }
+          fetch "$BUCKET/manifests/latest.json" bucket/manifests/
+          fetch "$BUCKET/monitoring/$today.json" bucket/monitoring/
+
+      # The three steps #169 and #170 replace. Each reads the local copy read-only and writes nothing. They
+      # run as the runner's user, as the plan does: gcloud wrote the copy as that user, and the image's own
+      # user (uid 10001) cannot read a copy that is not readable by others.
+      - name: Grade (stub, #169)
+        id: grade
+        run: docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD/bucket:/data:ro" "$IMAGE" python -m monitoring.stubs grade --bucket /data --today "$today"
+
+      - name: Drift (stub, #169)
+        id: drift
+        run: docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD/bucket:/data:ro" "$IMAGE" python -m monitoring.stubs drift --bucket /data --today "$today"
+
+      - name: Decide (stub, #170)
+        id: decide
+        run: docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD/bucket:/data:ro" "$IMAGE" python -m monitoring.stubs decide --bucket /data --today "$today"
+
+      # After decide, which will write it: latest.json is what the dispatch acts on, and the dated files
+      # are where an earlier retrain's cooldown is read.
+      - name: Download the decisions
+        id: decisions
+        run: |
+          if ! gcloud storage cp "$BUCKET/monitoring/decisions/*.json" bucket/monitoring/decisions/ 2> "$RUNNER_TEMP/gcloud.err"; then
+            if grep -q "matched no objects" "$RUNNER_TEMP/gcloud.err"; then echo "no decision in the bucket yet"; exit 0; fi
+            cat "$RUNNER_TEMP/gcloud.err"; exit 1
+          fi
+          ls bucket/monitoring/decisions
+
+      # Main only: dispatches run on main, and so does model.yml's main concurrency group. A pull request's
+      # model.yml run neither blocks a retrain nor fills the 200-run window the dedupe and the cooldown read.
+      - name: List model.yml's recent runs
+        id: runs
+        run: gh run list --repo "$GITHUB_REPOSITORY" --workflow model.yml --branch main --limit 200 --json status,conclusion,displayTitle,event,url,createdAt > out/runs.json
+
+      - name: Plan the dispatch
+        id: plan
+        run: |
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -v "$PWD/bucket:/data:ro" -v "$PWD/out:/out" "$IMAGE" \
+            python -m monitoring.dispatch --bucket /data --today "$today" --runs /out/runs.json \
+              --reason "$RETRAIN_REASON" --out /out/plan.json
+          cat out/plan.json
+
+      # One dispatch at most, on main. `dispatched=true` is written the moment model.yml is dispatched, so
+      # if anything after it fails, Slack still says a retrain was triggered and nobody forces a second one.
+      # The run is found again by its name and the time it was asked for, so Slack can link it; a run not
+      # found within a minute is reported without a link, not as a failure.
+      - name: Dispatch model.yml
+        id: dispatch
+        if: env.DRY_RUN != 'true'
+        run: |
+          if [ "$(jq -r .dispatch out/plan.json)" != "true" ]; then
+            echo "no dispatch: $(jq -r .why out/plan.json)"
+            exit 0
+          fi
+          reason="$(jq -r .reason out/plan.json)"
+          title="$(jq -r .title out/plan.json)"
+          manifest="$(jq -r '.manifest // ""' out/plan.json)"
+          asked="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          gh workflow run model.yml --repo "$GITHUB_REPOSITORY" --ref main -f reason="$reason" -f manifest="$manifest"
+          echo "dispatched=true" >> "$GITHUB_OUTPUT"
+          echo "dispatched model.yml: $title"
+          url=""
+          for _ in $(seq 12); do
+            sleep 5
+            if ! runs="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow model.yml --branch main --event workflow_dispatch \
+              --limit 20 --json displayTitle,url,createdAt)"; then
+              echo "::error::model.yml was dispatched ($title), but listing its runs failed; do not dispatch it again"
+              exit 1
+            fi
+            url="$(jq -r --arg t "$title" --arg a "$asked" '[.[] | select(.displayTitle == $t and .createdAt >= $a)][0].url // empty' <<< "$runs")"
+            if [ -n "$url" ]; then break; fi
+          done
+          echo "model_run_url=$url" >> "$GITHUB_OUTPUT"
+          echo "model run: ${url:-not found within a minute}"
+
+      - name: Job summary
+        if: always()
+        run: |
+          [ -f out/plan.json ] || { echo "### Monitor: no plan (a step before it failed)" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+          {
+            if [ "$(jq -r .dispatch out/plan.json)" = "true" ]; then
+              if [ "$DRY_RUN" = "true" ]; then echo "### Monitor (dry run): would dispatch a retrain"; else echo "### Monitor: retraining triggered"; fi
+              echo "- Reason: $(jq -r .reason out/plan.json)"
+              echo "- Forced: $(jq -r .forced out/plan.json)"
+              echo "- Manifest: $(jq -r '.manifest // "none yet"' out/plan.json)"
+              echo "- Model run: ${MODEL_RUN_URL:-none}"
+            else
+              echo "### Monitor: no dispatch"
+            fi
+            echo "- Why: $(jq -r .why out/plan.json)"
+          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          MODEL_RUN_URL: ${{ steps.dispatch.outputs.model_run_url }}
+
+      - name: Upload the plan
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: monitor-plan
+          path: out/
+          if-no-files-found: ignore
+
+      # Last step, on the runner, standard library only. A dispatch posts "Retraining triggered"; a quiet
+      # day posts nothing; a failure posts the failed step. Empty webhook or a Slack outage: a warning.
+      - name: Notify Slack
+        if: always()
+        env:
+          SLACK_ALERT_WEBHOOK: ${{ secrets.SLACK_ALERT_WEBHOOK }}
+          JOB_STATUS: ${{ job.status }}
+          MODEL_RUN_URL: ${{ steps.dispatch.outputs.model_run_url }}
+          DISPATCHED: ${{ steps.dispatch.outputs.dispatched }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          OUTCOME_BUILD: ${{ steps.build.outcome }}
+          OUTCOME_AUTH: ${{ steps.auth.outcome }}
+          OUTCOME_DOWNLOAD: ${{ steps.download.outcome }}
+          OUTCOME_GRADE: ${{ steps.grade.outcome }}
+          OUTCOME_DRIFT: ${{ steps.drift.outcome }}
+          OUTCOME_DECIDE: ${{ steps.decide.outcome }}
+          OUTCOME_DECISIONS: ${{ steps.decisions.outcome }}
+          OUTCOME_RUNS: ${{ steps.runs.outcome }}
+          OUTCOME_PLAN: ${{ steps.plan.outcome }}
+          OUTCOME_DISPATCH: ${{ steps.dispatch.outcome }}
+        run: |
+          failed=""
+          check() { if [ -z "$failed" ] && [ "$2" = "failure" ]; then failed="$1"; fi; }
+          check "Build the Monitoring image" "$OUTCOME_BUILD"
+          check "Authenticate to Google Cloud (ci-writer)" "$OUTCOME_AUTH"
+          check "Download the manifest and today's monitoring output" "$OUTCOME_DOWNLOAD"
+          check "Grade" "$OUTCOME_GRADE"
+          check "Drift" "$OUTCOME_DRIFT"
+          check "Decide" "$OUTCOME_DECIDE"
+          check "Download the decisions" "$OUTCOME_DECISIONS"
+          check "List model.yml's recent runs" "$OUTCOME_RUNS"
+          check "Plan the dispatch" "$OUTCOME_PLAN"
+          check "Dispatch model.yml" "$OUTCOME_DISPATCH"
+          args=()
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          if [ "$DISPATCHED" = "true" ]; then args+=(--dispatched); fi
+          PYTHONPATH=Monitoring/src python3 -m monitoring.notify --plan out/plan.json --job-status "$JOB_STATUS" \
+            --model-run-url "$MODEL_RUN_URL" --monitor-run-url "$RUN_URL" --failed-step "$failed" "${args[@]}"

@@ -1,0 +1,10 @@
+# Packages that ship in the Monitoring image (#163, ADR-037), each pinned exactly. The dispatch plan and the
+# stubs validate D5's contract files with their JSON Schemas (draft 2020-12): jsonschema and the packages it
+# needs. The versions are Serving/requirements.txt's; attrs and typing-extensions, which Serving takes from
+# Model-Development/requirements.lock, are the lock's versions. #169 adds Evidently here.
+jsonschema==4.26.0
+referencing==0.37.0
+rpds-py==2026.9.1
+jsonschema-specifications==2025.9.1
+attrs==26.1.0
+typing-extensions==4.16.0
