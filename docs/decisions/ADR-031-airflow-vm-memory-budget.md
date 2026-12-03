@@ -1,6 +1,6 @@
 # ADR-031: Memory budget on airflow-vm: a one-slot pool for heavy tasks, per-service memory limits, parallelism 4
 
-- Status: accepted
+- Status: accepted; amended by ADR-041 (`forecast_rows` joins `heavy_memory`, #162)
 - Date: 2026-11-10
 - Owner: PritKalariya
 - Phase: deploy
