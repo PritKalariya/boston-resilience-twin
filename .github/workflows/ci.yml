@@ -166,6 +166,17 @@ jobs:
       context: .
       cov_source: serving /app/scripts
 
+  # The monitor workflow's code (#163, ADR-037): the dispatch rule, the grade, drift and decide stubs and
+  # the Slack message. Its image copies the contract schemas, fixtures and the two workflow files it checks
+  # from outside Monitoring/, so its build context is the repository root.
+  monitoring:
+    name: Monitoring
+    uses: ./.github/workflows/component-ci.yml
+    with:
+      component: Monitoring
+      context: .
+      cov_source: monitoring
+
   # The one status check to require. It always runs, so it reports even when a job fails or
   # is cancelled, and it fails unless every job it needs succeeded. A new component adds its
   # caller job above and its job id to `needs` here: Model-Development/tests/test_ci_workflows.py
@@ -173,7 +184,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [lint-and-test, terraform, component-template, serving]
+    needs: [lint-and-test, terraform, component-template, serving, monitoring]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
