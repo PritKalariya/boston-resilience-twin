@@ -1,4 +1,4 @@
-"""The Cloud Run Admin API calls that deploy.py and rollout.py share (#166, ADR-038, ADR-041).
+"""The Cloud Run Admin API calls that deploy.py and rollout.py share (#166, ADR-038, ADR-042).
 
 One small client, so a test can put a stateful fake behind it, and one place where a revision, its labels, the
 tag and the traffic targets are named. It holds no policy: deploy.py decides what to deploy, rollout.py decides

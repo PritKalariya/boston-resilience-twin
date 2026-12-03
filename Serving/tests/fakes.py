@@ -1,10 +1,10 @@
-"""A stateful fake of what a rollout talks to (#166, ADR-041): the Vertex registry, the model bucket, the two Cloud
+"""A stateful fake of what a rollout talks to (#166, ADR-042): the Vertex registry, the model bucket, the two Cloud
 Run services with their revisions and traffic, the registry CLI, docker, git and gcloud.
 
 It is state, not a call recorder. A PATCH that carries a template makes a revision; a PATCH that carries `traffic`
 replaces the split (which must add up to 100, as the real API insists); the registry CLI moves the alias in the
 same world the REST reads come from. A test therefore asserts what the world looks like after a rollout, and
-`invariant_holds` states the rule of ADR-041 from the world alone, with none of the code under test.
+`invariant_holds` states the rule of ADR-042 from the world alone, with none of the code under test.
 """
 
 from __future__ import annotations
@@ -112,7 +112,7 @@ class Cloud:
         return self.services[service]["revisions"][self.serving(service)]["labels"].get(cloudrun.VERSION_LABEL)
 
     def invariant_holds(self) -> bool:
-        """ADR-041, decision 1: the production alias is the model-version label of the revision serving 100
+        """ADR-042, decision 1: the production alias is the model-version label of the revision serving 100
         percent of brt-model's traffic."""
         return self.alias == self.serving_version()
 

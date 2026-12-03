@@ -9,7 +9,7 @@ origin/main (git fetch, then HEAD must equal FETCH_HEAD; --dry-run only warns), 
 (4) put model.joblib and metadata.json in one folder, (5) --dry-run stops here, (6) docker build, (7) docker push
 and read the digest, (8) point both services at the image digest, (9) print each service's URL and revision.
 
-With --no-traffic (#166, ADR-041) step 8 keeps every service's traffic on the revision serving it and gives the
+With --no-traffic (#166, ADR-042) step 8 keeps every service's traffic on the revision serving it and gives the
 new revision none; --tag then names that revision (the workflow uses `candidate`), and step 9 prints its tagged
 URL. Serving/scripts/rollout.py smoke-tests that URL and moves the traffic.
 
@@ -515,7 +515,7 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
                         help="resolve, download and verify, print the version and each sha256, then stop")
     parser.add_argument("--keep", metavar="DIR", help="put model.joblib and metadata.json in DIR and keep them")
     parser.add_argument("--no-traffic", action="store_true",
-                        help="give each new revision no traffic: the revision serving now keeps all of it (ADR-041)")
+                        help="give each new revision no traffic: the revision serving now keeps all of it (ADR-042)")
     parser.add_argument("--tag", metavar="TAG",
                         help="with --no-traffic, tag the new revision TAG, which gives it a URL of its own")
     args = parser.parse_args(argv)

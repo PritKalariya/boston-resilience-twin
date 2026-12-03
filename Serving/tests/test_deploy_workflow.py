@@ -1,4 +1,4 @@
-"""Checks on .github/workflows/deploy.yml and the dispatch job of model.yml (#161, #166, ADR-038, ADR-041). The deploy
+"""Checks on .github/workflows/deploy.yml and the dispatch job of model.yml (#161, #166, ADR-038, ADR-042). The deploy
 workflow runs only after a merge, because ci-writer can be used on main only (ADR-030), so these tests are what holds
 its shape before then. The mutation tests prove each check fails on the mistake it is for."""
 

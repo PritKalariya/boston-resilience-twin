@@ -125,7 +125,7 @@ resource "google_service_account_iam_member" "ci_writer_act_as_serving" {
   member             = "serviceAccount:${google_service_account.ci_writer.email}"
 }
 
-# --- CI writer: rollout reporting (ADR-041) ------------------------------------
+# --- CI writer: rollout reporting (ADR-042) ------------------------------------
 
 # One Cloud Logging entry per rollout, written by `gcloud logging write brt-deploy` in the deploy workflow.
 # roles/logging.logWriter holds logging.logEntries.create and nothing that reads or deletes logs. It is a

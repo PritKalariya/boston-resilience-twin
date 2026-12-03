@@ -1,10 +1,10 @@
 # Deploy the model service to Cloud Run, test the new revisions, and move the traffic only if they pass
-# (#161, #166, ADR-038, ADR-041). It builds the image from a registry model version (the one given, else the
+# (#161, #166, ADR-038, ADR-042). It builds the image from a registry model version (the one given, else the
 # production alias), pushes it by digest, and puts a revision on brt-model and on brt-web with no traffic and
 # the tag `candidate`. The version's own training image scores the fixture with no network (expected.json),
 # the candidate URLs are smoke-tested against it, and only then do both services move to 100 percent. Any
 # failure leaves the traffic where it was and puts the registry's `production` alias back on the version that
-# is serving, so after every run the alias equals the serving version (ADR-041, decision 1).
+# is serving, so after every run the alias equals the serving version (ADR-042, decision 1).
 #
 # Triggers: workflow_dispatch (model.yml starts it after a new champion; a person runs it from the Actions tab
 # to deploy a version or redeploy the alias) and a push to main that changes Serving/ or Frontend/.
@@ -12,7 +12,7 @@
 # workflow cannot run on a pull request and cannot be proven before it merges: the first run is after the merge.
 # Every job is guarded to main. A dispatch from another ref fails fast in the `not-main` job, with a message.
 #
-# To undo a rollout by hand: python Serving/scripts/rollout.py rollback  (ADR-041, decision 5).
+# To undo a rollout by hand: python Serving/scripts/rollout.py rollback  (ADR-042, decision 5).
 
 name: Deploy
 

@@ -1,6 +1,6 @@
-"""Serving/scripts/rollout.py and deploy.py --no-traffic (#166, ADR-041), against a stateful fake world.
+"""Serving/scripts/rollout.py and deploy.py --no-traffic (#166, ADR-042), against a stateful fake world.
 
-Every test that ends a rollout asserts the invariant of ADR-041 decision 1 from the world alone: the registry's
+Every test that ends a rollout asserts the invariant of ADR-042 decision 1 from the world alone: the registry's
 `production` alias equals the model-version label of the brt-model revision holding 100 percent of its traffic.
 No test records calls and compares them with a script: the world is read after the run.
 """

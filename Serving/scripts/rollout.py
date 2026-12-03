@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smoke-test the candidate revisions, move the traffic, undo a rollout and report it (#166, ADR-041).
+"""Smoke-test the candidate revisions, move the traffic, undo a rollout and report it (#166, ADR-042).
 
   python Serving/scripts/rollout.py smoke --expected expected.json --out smoke.json
   python Serving/scripts/rollout.py promote --smoke smoke.json
@@ -9,7 +9,7 @@
 deploy.py --no-traffic --tag candidate puts a new revision on each service with no traffic. This script then
 runs the checks on the candidate URLs, and moves the traffic only when they all pass.
 
-The invariant (ADR-041 decision 1): after every rollout, pass or fail, the registry's `production` alias equals
+The invariant (ADR-042 decision 1): after every rollout, pass or fail, the registry's `production` alias equals
 the model-version label of the brt-model revision holding 100 percent of its traffic. The three commands that
 end a rollout (promote, abort, rollback) all finish by enforcing it, through one function.
 

@@ -1,4 +1,4 @@
-# ADR-041: Rollout safety: a deploy gets no traffic until it passes a smoke test, the registry alias follows what serves, and a rollback is one command
+# ADR-042: Rollout safety: a deploy gets no traffic until it passes a smoke test, the registry alias follows what serves, and a rollback is one command
 
 - Status: proposed
 - Date: 2026-12-01

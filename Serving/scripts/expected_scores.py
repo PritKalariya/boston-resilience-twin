@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Score a /predict request with the saved model, the way the reload check scores it (#166, ADR-041).
+"""Score a /predict request with the saved model, the way the reload check scores it (#166, ADR-042).
 
 Runs inside the model's own recorded training image, with no network, through `rollout.py expected`:
 

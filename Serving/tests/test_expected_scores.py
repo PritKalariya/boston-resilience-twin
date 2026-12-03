@@ -1,4 +1,4 @@
-"""Serving/scripts/expected_scores.py (#166, ADR-041): the fixture scored the reload check's way, with the real saved
+"""Serving/scripts/expected_scores.py (#166, ADR-042): the fixture scored the reload check's way, with the real saved
 model. Its answer is the oracle the smoke test compares the service with, so the two are compared here, on a real
 LightGBM model, to the 1e-9 the smoke test enforces."""
 

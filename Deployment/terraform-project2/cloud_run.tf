@@ -21,7 +21,7 @@ locals {
       name          = "brt-model"
       max_instances = 2
       # One fixed string per service, so CI can mint its ID token before the deploy and present it on the
-      # tagged candidate URL, whose address does not exist yet (ADR-041 decision 3). The default URL
+      # tagged candidate URL, whose address does not exist yet (ADR-042 decision 3). The default URL
       # audience stays valid beside it, which airflow-vm-sa's calls rely on.
       custom_audience = "brt-model-rollout"
       env = {
@@ -107,7 +107,7 @@ resource "google_cloud_run_v2_service" "serving" {
 
   # The first state only: latest revision, 100 percent. After that Serving/scripts/rollout.py owns the
   # traffic, so `traffic` is in ignore_changes below, as ADR-038 decision 6 required before any rollout
-  # (ADR-041).
+  # (ADR-042).
   traffic {
     type    = "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
     percent = 100
@@ -115,7 +115,7 @@ resource "google_cloud_run_v2_service" "serving" {
 
   # Exactly what Serving/scripts/deploy.py and rollout.py change: the image, the template labels
   # (model-version and git-commit), the revision name, the traffic split (ADR-038 decision 6 said D12 must
-  # add `traffic` here before it moves traffic; ADR-041 does) plus the client fields the Admin API sets.
+  # add `traffic` here before it moves traffic; ADR-042 does) plus the client fields the Admin API sets.
   lifecycle {
     ignore_changes = [
       template[0].containers[0].image,
@@ -132,7 +132,7 @@ resource "google_cloud_run_v2_service" "serving" {
 
 # brt-model is not public: the Airflow VM's service account (project 1) may call it, project admins hold
 # roles/run.admin (ADR-036), which can invoke, and ci-writer's project-level roles/run.developer holds
-# run.routes.invoke (ADR-041), which is how the smoke test calls the tagged candidate URL.
+# run.routes.invoke (ADR-042), which is how the smoke test calls the tagged candidate URL.
 resource "google_cloud_run_v2_service_iam_member" "model_invoker" {
   project  = var.project_id
   location = var.region
