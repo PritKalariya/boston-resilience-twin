@@ -36,7 +36,8 @@ Writes:
   run reads.
 - tuned_params.yaml (training.csv's tuned_params), the file models.build reads, only with --activate,
   which copies best_params.yaml's values into it. Without --activate it is left as it is, so a tuning
-  run never changes the model M4 trains: a promotion is a reviewed step (docs/runbook.md).
+  run never changes the model M4 trains: a promotion is a reviewed step (docs/runbook/training.md,
+  "Hyperparameter tuning (#109)").
 - <study_dir>/<model>.json: the study with every trial's settings and scores and the confirmation,
   enough to rebuild the study (load_study) for M10 (#113); <study_dir>/importance.csv: each setting's
   importance for the log loss and for the fold F1 (Optuna's fANOVA, seeded); <study_dir>/summary.json:

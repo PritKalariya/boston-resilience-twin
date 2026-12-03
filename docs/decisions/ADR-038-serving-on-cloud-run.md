@@ -1,6 +1,6 @@
 # ADR-038: Serving on Cloud Run: two services from one image, a model that enters only at build, Terraform creates and a script deploys
 
-- Status: proposed; decisions 6 and 7 amended by [ADR-041](ADR-041-rollout-safety.md) (`traffic` joins `ignore_changes`, the workflow is `deploy.yml`, a deploy tests its revisions before they get traffic)
+- Status: accepted 2026-11-26
 - Date: 2026-11-25
 - Owner: PritKalariya
 - Phase: deploy
@@ -62,10 +62,11 @@ Terraform creates both services with the public placeholder image `us-docker.pkg
 
 ### 7. Deploys are by digest, labelled with the version id and commit
 
-The script builds `<repository>/brt-serving:v<version>-<commit12>`, pushes it, reads the pushed digest, and PATCHes both services to `<repository>/brt-serving@sha256:<digest>` with the template labels `model-version=<id>` and `git-commit=<commit12>`. A tag is never what a service runs. It refuses a tree with uncommitted changes under `Serving/`, `docs/contracts/schemas/`, `Frontend/` or the lock (a dry run only warns), so every image traces to a commit. `.github/workflows/deploy.yml` (named `deploy-serving.yml` until ADR-041) runs it on `workflow_dispatch` from `main` as `ci-writer`.
+The script builds `<repository>/brt-serving:v<version>-<commit12>`, pushes it, reads the pushed digest, and PATCHes both services to `<repository>/brt-serving@sha256:<digest>` with the template labels `model-version=<id>` and `git-commit=<commit12>`. A tag is never what a service runs. It refuses a tree with uncommitted changes under `Serving/`, `docs/contracts/schemas/`, `Frontend/` or the lock (a dry run only warns), so every image traces to a commit. `.github/workflows/deploy-serving.yml` runs it on `workflow_dispatch` from `main` as `ci-writer`.
 
 - Chosen against: deploying by tag (a tag can move under a running service), and an automatic deploy on every merge (a deploy is a decision, until D12 builds the promotion path).
 - Breaks when: two deploys run at once (the workflow has a concurrency group), or a revision fails: its operation fails, the script prints the revision's condition message and exits 2, and the traffic stays on the previous revision.
+- Note (2026-11-29): `deploy.py` also fetches `origin main` and refuses unless `HEAD` equals the fetched tip (added in #199 review); `docs/runbook/serving.md` lists the refusals.
 
 ### 8. `model_version` is `0` for a local model that is not registered
 

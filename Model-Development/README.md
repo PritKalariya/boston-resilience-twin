@@ -1,6 +1,6 @@
 # Model Development
 
-The models for Boston Resilience Twin, and the tools they train and log with. This page starts with the submission: what the model does and how well, how to run it without our cloud, the evidence, and where each item of the assignment is met. Each component then has its own section; the operating steps are in [docs/runbook.md](../docs/runbook.md).
+The models for Boston Resilience Twin, and the tools they train and log with. This page starts with the submission: what the model does and how well, how to run it without our cloud, the evidence, and where each item of the assignment is met. Each component then has its own section; the operating steps are in [docs/runbook/](../docs/runbook/README.md).
 
 - [The model and its results](#the-model-and-its-results)
 - [Run it without our cloud](#run-it-without-our-cloud)
@@ -27,25 +27,34 @@ Training, evaluation and the bias checks need only Docker and the two data files
 
 **1. The data.** Build it with the Data Pipeline README's [Run it in Airflow](../Data-Pipeline/README.md#run-it-in-airflow), with your own free NOAA token and NWS user agent ([API keys](../Data-Pipeline/README.md#api-keys)). It writes `Data-Pipeline/data/processed/labels.parquet` and `features.parquet`. Use the full build, not the one-year slice: a label compares a day with the 3 years before it, and training needs the train years 2015 to 2023. The first build downloads about 1.7 GB of 311 files, and the alert history fetches 1,134 first bulletins, about 20 minutes. With access to the team's bucket, `dvc pull Data-Pipeline/data/processed/labels.parquet Data-Pipeline/data/processed/features.parquet` fetches the same two files instead (about 5 MB).
 
-**2. Train, evaluate and check bias** in the training image, from the repo root:
+**2. Train, evaluate and check bias** in the training image, from the root of a git clone (the block reads the commit with `git rev-parse`, so a ZIP download of the repo does not work):
 
 ```bash
 docker build -f Model-Development/Dockerfile -t brt-train:local .
-export IMAGE=brt-train:local ARTIFACTS_DIR=$(mktemp -d) GITHUB_SHA=$(git rev-parse HEAD)
-for s in pull_data train evaluate rescore_champion; do bash .github/scripts/in_image.sh python Model-Development/scripts/steps/step_$s.py --artifacts artifacts || break; done
-bash .github/scripts/in_image.sh python Model-Development/scripts/gates.py --metrics artifacts/metrics.json --out artifacts/gate_report.json
-for s in reload_check registry_push set_champion; do bash .github/scripts/in_image.sh python Model-Development/scripts/steps/step_$s.py --artifacts artifacts || break; done
-bash .github/scripts/in_image.sh python Model-Development/scripts/bias.py --run Model-Development/runs/ci-lightgbm
-bash .github/scripts/in_image.sh python Model-Development/scripts/selection.py
-bash .github/scripts/in_image.sh python Model-Development/scripts/sensitivity.py
+(
+  set -eu
+  GITHUB_SHA=$(git rev-parse HEAD)
+  export IMAGE=brt-train:local ARTIFACTS_DIR=$(mktemp -d) GITHUB_SHA
+  echo "artifacts in $ARTIFACTS_DIR"
+  run() { bash .github/scripts/in_image.sh python "$@"; }
+  for s in pull_data train evaluate rescore_champion; do run Model-Development/scripts/steps/step_$s.py --artifacts artifacts; done
+  run Model-Development/scripts/gates.py --metrics artifacts/metrics.json --out artifacts/gate_report.json
+  for s in reload_check registry_push set_champion; do run Model-Development/scripts/steps/step_$s.py --artifacts artifacts; done
+  winner=$(run -c "import json; print(json.load(open('artifacts/evaluation.json'))['winner_run'])")
+  run Model-Development/scripts/bias.py --run "Model-Development/runs/$winner"
+  run Model-Development/scripts/selection.py
+  run Model-Development/scripts/sensitivity.py
+)
 ```
 
-- **The chain** (the two loops and `gates.py`) is what `model.yml` runs on main, about 85 s: it checks the data and records its version, trains the baseline and the three candidates, picks the winner after the bias check, applies the gates and reloads the saved model. `gates.py` writes the decision to `$ARTIFACTS_DIR/gate_report.json` and exits 0 (promote or keep the champion), 1 (a gate failed) or 2; here it is `promote`, with `margin 0.221623 >= threshold 0.05` and `gap 0.043454 <= threshold 0.15`. The reload check prints `reload check ok: lightgbm, 8304 validation rows, largest probability difference 0`.
-- **The registry steps skip:** `champion re-score skipped`, `registry push skipped` and `set champion skipped`, each with `no project 2 access`, and each exits 0. `in_image.sh` mounts Google credentials only with `MOUNT_GCP_CREDENTIALS=1`, which only main's workflow sets (ADR-035).
-- **`bias.py`** writes the winner's validation and test bias report into its run folder (about 5 s); **`selection.py`** writes the comparison plots and test slices to `$ARTIFACTS_DIR/reports/` (about 55 s); **`sensitivity.py`** writes the SHAP and tuning charts to `$ARTIFACTS_DIR/reports/sensitivity/` (about 7 s).
-- **Everything lands in `$ARTIFACTS_DIR`:** `metrics.json`, `evaluation.json`, `gate_report.json`, `bias/`, `runs/ci-<model>/` with each model's predictions, metrics and `model.joblib`, `reports/`, and `mlruns/`, the MLflow store of these runs (`mlflow.db` and the artifacts; M4's "Tracking" shows how to browse a store with `mlflow ui`).
+After the image build, the block prints its artifacts folder, since `ARTIFACTS_DIR` ends with the subshell. It runs in a subshell, so a step that fails stops it with that step's exit code and your shell stays open; so does a failed gate (`gates.py` exit 1), as on main. Outside a git clone it stops at once with git's message (exit 128). The block reads the winner's run folder from `evaluation.json` (`winner_run`; here `ci-lightgbm`) and passes it to `bias.py`.
 
-**What to expect.** This block was run as written on 2026-11-16 in a fresh clone of this branch with no `.env` and no Google credentials, on the two files of data version `a719afeb`. Every number matched the locked selection exactly: the winner, every model's validation F1, precision, recall and PR-AUC, and `test_slices.csv` byte for byte. Only timings and run ids differ. A build of the data on a later date reads newer 311 records and forecasts, so its numbers can differ from these; how much was not measured.
+- **The chain** (the two loops and `gates.py`) is what `model.yml` runs on main, about 85 s: it checks the data and records its version, trains the baseline and the three candidates, picks the winner after the bias check, applies the gates and reloads the saved model. `gates.py` writes the decision to `gate_report.json` in the artifacts folder and exits 0 (promote or keep the champion), 1 (a gate failed) or 2; here it is `promote`, with `margin 0.221623 >= threshold 0.05` and `gap 0.043454 <= threshold 0.15`. The reload check prints `reload check ok: lightgbm, 8304 validation rows, largest probability difference 0`.
+- **The registry steps skip:** `champion re-score skipped`, `registry push skipped` and `set champion skipped`, each with `no project 2 access`, and each exits 0. `in_image.sh` mounts Google credentials only with `MOUNT_GCP_CREDENTIALS=1`, which only main's workflow sets (ADR-035).
+- **`bias.py`** writes the winner's validation and test bias report into its run folder (about 5 s); **`selection.py`** writes the comparison plots and test slices to `reports/` in the artifacts folder (about 55 s); **`sensitivity.py`** writes the SHAP and tuning charts to `reports/sensitivity/` (about 7 s).
+- **Everything lands in the artifacts folder the block printed:** `metrics.json`, `evaluation.json`, `gate_report.json`, `bias/`, `runs/ci-<model>/` with each model's predictions, metrics and `model.joblib`, `reports/`, and `mlruns/`, the MLflow store of these runs (`mlflow.db` and the artifacts; M4's "Tracking" shows how to browse a store with `mlflow ui`).
+
+**What to expect.** This block was run as written on 2026-11-26 in a fresh clone of this branch with no `.env` and no Google credentials, on the two files of data version `a719afeb`. Every number matched the locked selection exactly: the winner, every model's validation F1, precision, recall and PR-AUC, and `test_slices.csv` byte for byte. Only timings and run ids differ. A build of the data on a later date reads newer 311 records and forecasts, so its numbers can differ from these; how much was not measured.
 
 The image is the one CI uses and the one the locked selection was made in, and on an arm64 Mac it gave the locked numbers. Outside the image, on a laptop's Python, every model gives the same numbers except XGBoost: its Windows and macOS builds grow a slightly different model (validation F1 0.3318 on Windows and 0.3367 on macOS, against 0.3317 in the image; M4, "Platforms"). The winner does not change.
 
@@ -103,44 +112,44 @@ How fold F1 varied with LightGBM's two most important tuning settings across the
 
 ## Assignment criteria
 
-Each item of sections 2 to 8 of the Model Development guidelines, with where it is met. A path is in `Model-Development/` unless it starts with another top-level folder (`.github/`, `Data-Pipeline/`).
+Each item of sections 2 to 8 of the Model Development guidelines, with where it is met. A path is in `Model-Development/` unless it starts with another top-level folder ([`.github/`](../.github), [`Data-Pipeline/`](../Data-Pipeline)).
 
 **2. Model development and ML code**
 
 | Item | Where |
 |---|---|
-| 2.1 Loading data from the data pipeline | `scripts/training_data.py` (`load_table`): the DVC-versioned `labels.parquet` and `features.parquet`, joined on unit and date, with the inputs `feature_catalog.csv` marks for the model and the data version (sha256 of `Data-Pipeline/dvc.lock`) recorded in every run. `scripts/steps/step_pull_data.py` checks the files in CI. [M4](#training-core-candidate-models-tracking-selection-hold-out-results-m4) |
-| 2.2 Training and selecting the best model | `scripts/train.py`, `scripts/models.py` (four models behind one interface), `scripts/inner_folds.py` (each candidate's own settings on the train years), `scripts/selection.py` (highest validation F1 that reaches the gate). [M4](#training-core-candidate-models-tracking-selection-hold-out-results-m4) |
-| 2.3 Model validation on a hold-out set | `scripts/threshold.py` (F1, precision, recall, AUC, PR-AUC, log loss, Brier skill), `scripts/evaluate.py`; validation 2024 picks threshold and winner, the 2025 to 2026 test window is scored once, with storm, freeze and heat slices and bootstrap intervals (`scripts/slices.py`). [Results](#the-model-and-its-results) |
-| 2.4 Bias detection with slicing (Fairlearn) | `scripts/bias.py`: Fairlearn `MetricFrame` over ACS poverty (gated), people of color, limited English, flood zone, student areas and each neighborhood, on validation and test. [M7](#model-bias-check-m7), [Bias report](#evidence) |
-| 2.5 Code to check bias, reports, mitigation | `bias.py` writes `bias_report.md`, `bias_slices.csv`, `bias.json` and `bias_recall.png`; `scripts/gates.py` applies ADR-026's fairness gate. Mitigation: see 6.3 below |
-| 2.6 Pushing the model to a registry | `scripts/registry.py push` and `scripts/steps/step_registry_push.py`: Vertex AI Model Registry in project 2, the files in its model bucket; the training image goes to Artifact Registry (`brt-images`). [M8](#model-registry-push-champion-and-rollback-m8) |
+| 2.1 Loading data from the data pipeline | [`scripts/training_data.py`](scripts/training_data.py) (`load_table`): the DVC-versioned `labels.parquet` and `features.parquet`, joined on unit and date, with the inputs [`feature_catalog.csv`](../Data-Pipeline/config/feature_catalog.csv) marks for the model and the data version (sha256 of [`Data-Pipeline/dvc.lock`](../Data-Pipeline/dvc.lock)) recorded in every run. [`scripts/steps/step_pull_data.py`](scripts/steps/step_pull_data.py) checks the files in CI. [M4](#training-core-candidate-models-tracking-selection-hold-out-results-m4) |
+| 2.2 Training and selecting the best model | [`scripts/train.py`](scripts/train.py), [`scripts/models.py`](scripts/models.py) (four models behind one interface), [`scripts/inner_folds.py`](scripts/inner_folds.py) (each candidate's own settings on the train years), [`scripts/selection.py`](scripts/selection.py) (highest validation F1 that reaches the gate). [M4](#training-core-candidate-models-tracking-selection-hold-out-results-m4) |
+| 2.3 Model validation on a hold-out set | [`scripts/threshold.py`](scripts/threshold.py) (F1, precision, recall, AUC, PR-AUC, log loss, Brier skill), [`scripts/evaluate.py`](scripts/evaluate.py); validation 2024 picks threshold and winner, the 2025 to 2026 test window is scored once, with storm, freeze and heat slices and bootstrap intervals ([`scripts/slices.py`](scripts/slices.py)). [Results](#the-model-and-its-results) |
+| 2.4 Bias detection with slicing (Fairlearn) | [`scripts/bias.py`](scripts/bias.py): Fairlearn `MetricFrame` over ACS poverty (gated), people of color, limited English, flood zone, student areas and each neighborhood, on validation and test. [M7](#model-bias-check-m7), [Bias report](#evidence) |
+| 2.5 Code to check bias, reports, mitigation | [`scripts/bias.py`](scripts/bias.py) writes `bias_report.md`, `bias_slices.csv`, `bias.json` and `bias_recall.png`; [`scripts/gates.py`](scripts/gates.py) applies ADR-026's fairness gate. Mitigation: see 6.3 below |
+| 2.6 Pushing the model to a registry | [`scripts/registry.py push`](scripts/registry.py) and [`scripts/steps/step_registry_push.py`](scripts/steps/step_registry_push.py): Vertex AI Model Registry in project 2, the files in its model bucket; the training image goes to Artifact Registry (`brt-images`). [M8](#model-registry-push-champion-and-rollback-m8) |
 
 **3. Hyperparameter tuning**
 
 | Item | Where |
 |---|---|
-| Technique, search space and process | `scripts/tune.py`: Optuna's TPE (Bayesian optimization), 80 trials per candidate, scored on the inner folds of the train years only, then confirmed on fresh seeds; the search space is `SPACES` in `tune.py`, tabled in [M6](#hyperparameter-tuning-with-optuna-m6); settings in `config/tuning.csv`; every study in `tuning/<model>.json`. Result: no gain beyond the noise on 2024 (`tuning/comparison.json`), so the starting values stay active |
+| Technique, search space and process | [`scripts/tune.py`](scripts/tune.py): Optuna's TPE (Bayesian optimization), 80 trials per candidate, scored on the inner folds of the train years only, then confirmed on fresh seeds; the search space is `SPACES` in `tune.py`, tabled in [M6](#hyperparameter-tuning-with-optuna-m6); settings in [`config/tuning.csv`](config/tuning.csv); every study in `tuning/<model>.json`. Result: no gain beyond the noise on 2024 ([`tuning/comparison.json`](tuning/comparison.json)), so the starting values stay active |
 
 **4. Experiment tracking and results**
 
 | Item | Where |
 |---|---|
-| Tracking tool: parameters, metrics, model versions | MLflow (`scripts/tracking.py`, `scripts/mlflow_runs.py`): every run logs its parameters, metrics, tags (data version, commit, split days) and model; a registered run is tagged with its Vertex AI version (`registry_version`). [M1](#mlflow-tracking-server-m1), [screenshots](#evidence) |
-| Visualizations and how the model was selected | `comparison.png` and `confusion_matrix.png` from `selection.py`, and the selection rule above. [Evidence](#evidence) |
+| Tracking tool: parameters, metrics, model versions | MLflow ([`scripts/tracking.py`](scripts/tracking.py), [`scripts/mlflow_runs.py`](scripts/mlflow_runs.py)): every run logs its parameters, metrics, tags (data version, commit, split days) and model; a registered run is tagged with its Vertex AI version (`registry_version`, set by [`scripts/registry.py`](scripts/registry.py) `push`). [M1](#mlflow-tracking-server-m1), [screenshots](#evidence) |
+| Visualizations and how the model was selected | `comparison.png` and `confusion_matrix.png` from [`scripts/selection.py`](scripts/selection.py), and the selection rule above. [Evidence](#evidence) |
 
 **5. Model sensitivity analysis**
 
 | Item | Where |
 |---|---|
-| Feature importance (SHAP) | `scripts/sensitivity.py`: TreeExplainer on every scored test row, the importance table, beeswarm and three example days. [M10](#sensitivity-analysis-shap-and-hyperparameter-importance-m10) |
-| Hyperparameter sensitivity | `sensitivity.py`: seeded fANOVA importance of each setting in M6's studies, with slice plots of the top two. [M10](#sensitivity-analysis-shap-and-hyperparameter-importance-m10) |
+| Feature importance (SHAP) | [`scripts/sensitivity.py`](scripts/sensitivity.py): TreeExplainer on every scored test row, the importance table, beeswarm and three example days. [M10](#sensitivity-analysis-shap-and-hyperparameter-importance-m10) |
+| Hyperparameter sensitivity | [`scripts/sensitivity.py`](scripts/sensitivity.py): seeded fANOVA importance of each setting in M6's studies, with slice plots of the top two. [M10](#sensitivity-analysis-shap-and-hyperparameter-importance-m10) |
 
 **6. Model bias detection (slicing)**
 
 | Item | Where |
 |---|---|
-| 6.1 Perform slicing | `bias.py` with the groups in `config/poverty_groups.csv` and `config/slice_groups.csv` (written from #32's slicing by `Data-Pipeline/scripts/model_groups.py`). [M7](#model-bias-check-m7) |
+| 6.1 Perform slicing | [`scripts/bias.py`](scripts/bias.py) with the groups in [`config/poverty_groups.csv`](config/poverty_groups.csv) and [`config/slice_groups.csv`](config/slice_groups.csv) (written from #32's slicing by [`Data-Pipeline/scripts/model_groups.py`](../Data-Pipeline/scripts/model_groups.py)). [M7](#model-bias-check-m7) |
 | 6.2 Track metrics across slices | Recall, precision and F1 per group on validation and test, in `bias_slices.csv` and in the winner's MLflow run (`validation_worst_group_recall_gap`, tags `bias_gate`, `bias_reopen_*`). [Bias report](#evidence) |
 | 6.3 Bias mitigation | Applied at the inputs: the 311 lags are self-relative (each neighborhood's requests against its own baseline, ADR-025), because raw counts carry a reporting gap between poorer and richer neighborhoods (#32, #33). The comparison below kept them. No model-level mitigation (reweighting, per-group thresholds) was applied, since every candidate passes the gate (ADR-033, decision 8); if one fails, ADR-033 applies those with before and after numbers |
 | 6.4 Document mitigation and trade-offs | [ADR-025](../docs/decisions/ADR-025-bias-mitigation.md), [ADR-033](../docs/decisions/ADR-033-model-bias-check.md) and the table below |
@@ -160,24 +169,24 @@ The trade-off: raw lags tie on F1 (LightGBM +0.004 with raw, XGBoost +0.007 with
 
 | Item | Where |
 |---|---|
-| 7.1 Training on every model change | `.github/workflows/model.yml`: a pull request or push that touches `Model-Development/`, the workflow, `in_image.sh`, `Data-Pipeline/dvc.lock` or the feature catalog trains in the image on GitHub Actions. [M9](#model-cicd-pipeline-and-training-image) |
-| 7.2 Automated validation with a threshold | `gates.py`: validation F1 at least the baseline's plus 0.05 (`config/gates.csv`, ADR-026); a failure blocks the push on main |
-| 7.3 Automated bias detection | `step_evaluate.py` runs the bias check on every candidate and the fairness gate (recall gap at most 0.15) blocks on main; the report is uploaded with the run's artifacts |
-| 7.4 Registry push | `step_registry_push.py` on main, after the gates and the reload check; runs [43749795990](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/43749795990) and [43758289814](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/43758289814) |
-| 7.5 Notifications | `scripts/steps/step_notify.py`: Slack for training complete, gate failed and pipeline failed (runs listed under [Evidence](#evidence)) |
-| 7.6 Rollback | `registry.py`: the champion (`production`) changes only on `promote`, after the old champion is re-scored on the same rows; `registry.py rollback` moves it back, exercised live on 2026-11-16. [M8](#model-registry-push-champion-and-rollback-m8) |
+| 7.1 Training on every model change | [`.github/workflows/model.yml`](../.github/workflows/model.yml): a pull request or push that touches `Model-Development/`, the workflow, [`in_image.sh`](../.github/scripts/in_image.sh), [`Data-Pipeline/dvc.lock`](../Data-Pipeline/dvc.lock) or the feature catalog trains in the image on GitHub Actions. [M9](#model-cicd-pipeline-and-training-image) |
+| 7.2 Automated validation with a threshold | [`scripts/gates.py`](scripts/gates.py): validation F1 at least the baseline's plus 0.05 ([`config/gates.csv`](config/gates.csv), ADR-026); a failure blocks the push on main |
+| 7.3 Automated bias detection | [`scripts/steps/step_evaluate.py`](scripts/steps/step_evaluate.py) runs the bias check on every candidate and the fairness gate (recall gap at most 0.15) blocks on main; the report is uploaded with the run's artifacts |
+| 7.4 Registry push | [`scripts/steps/step_registry_push.py`](scripts/steps/step_registry_push.py) on main, after the gates and the reload check; runs [43749795990](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/43749795990) and [43758289814](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/43758289814) |
+| 7.5 Notifications | [`scripts/steps/step_notify.py`](scripts/steps/step_notify.py): Slack for training complete, gate failed and pipeline failed (runs listed under [Evidence](#evidence)) |
+| 7.6 Rollback | [`scripts/registry.py`](scripts/registry.py): the champion (`production`) changes only on `promote`, after the old champion is re-scored on the same rows; `registry.py rollback` moves it back, exercised live on 2026-11-16. [M8](#model-registry-push-champion-and-rollback-m8) |
 
 **8. Code implementation**
 
 | Item | Where |
 |---|---|
-| 8.1 Docker | `Dockerfile` (Python 3.12, base pinned by digest, packages from `requirements.lock`), `.github/scripts/in_image.sh` runs every step in it |
-| 8.2 Loading data | `scripts/training_data.py`, `scripts/steps/step_pull_data.py` (2.1) |
-| 8.3 Training and selecting | `scripts/train.py`, `scripts/selection.py` (2.2) |
-| 8.4 Validation | `scripts/threshold.py`, `scripts/evaluate.py` (2.3) |
-| 8.5 Bias checking with reports and visualizations | `scripts/bias.py` (2.4, 2.5) |
-| 8.6 Selection after bias checking | `scripts/steps/step_evaluate.py`: ranks the candidates by validation F1 and picks the first whose fairness gate passes (ADR-033) |
-| 8.7 Push to a registry | `scripts/registry.py`, `scripts/steps/step_registry_push.py` (2.6) |
+| 8.1 Docker | [`Dockerfile`](Dockerfile) (Python 3.12, base pinned by digest, packages from [`requirements.lock`](requirements.lock)), [`.github/scripts/in_image.sh`](../.github/scripts/in_image.sh) runs every step in it |
+| 8.2 Loading data | [`scripts/training_data.py`](scripts/training_data.py), [`scripts/steps/step_pull_data.py`](scripts/steps/step_pull_data.py) (2.1) |
+| 8.3 Training and selecting | [`scripts/train.py`](scripts/train.py), [`scripts/selection.py`](scripts/selection.py) (2.2) |
+| 8.4 Validation | [`scripts/threshold.py`](scripts/threshold.py), [`scripts/evaluate.py`](scripts/evaluate.py) (2.3) |
+| 8.5 Bias checking with reports and visualizations | [`scripts/bias.py`](scripts/bias.py) (2.4, 2.5) |
+| 8.6 Selection after bias checking | [`scripts/steps/step_evaluate.py`](scripts/steps/step_evaluate.py): ranks the candidates by validation F1 and picks the first whose fairness gate passes (ADR-033) |
+| 8.7 Push to a registry | [`scripts/registry.py`](scripts/registry.py), [`scripts/steps/step_registry_push.py`](scripts/steps/step_registry_push.py) (2.6) |
 
 ## Component sections
 
@@ -209,10 +218,10 @@ docker compose up -d --wait mlflow                  # start the server; UI at ht
 docker compose run --rm --build mlflow-smoke        # log one test run from a container; starts mlflow if needed
 export MLFLOW_TRACKING_URI=http://127.0.0.1:5000    # host runs (train.py, selection.py) now log to the server
 python Model-Development/scripts/mlflow_smoke.py    # the same test run, from the host
-docker compose --profile mlflow down                # stop it, on any Compose version
+docker compose stop mlflow && docker compose rm -f mlflow   # stop and remove mlflow only; the Airflow stack keeps running
 ```
 
-The smoke check prints `mlflow smoke OK` and the run's link in the UI. Containers on the compose network reach the server at `http://mlflow:5000`. Unset `MLFLOW_TRACKING_URI` to log to the local store again. A plain `docker compose down` removes mlflow on Compose v5.5.1 and later but leaves it running on v5.0.1; `--profile mlflow` stops it on both.
+The smoke check prints `mlflow smoke OK` and the run's link in the UI. Containers on the compose network reach the server at `http://mlflow:5000`. Unset `MLFLOW_TRACKING_URI` to log to the local store again. A plain `docker compose down` removes mlflow on Compose v5.5.1 and later but leaves it running on v5.0.1; `docker compose --profile mlflow down` stops it on both but also stops the Airflow stack.
 
 **What it produces.** Runs, grouped in experiments: `smoke-test` (the smoke check), `model-training` (every `train.py` run, and each `selection.py` run with its models nested in it) and `model-tuning` (each `tune.py` study and each `compare_tuned.py` comparison, #109). A run holds its parameters, metrics, tags (model, data version, git commit) and files; the runbook's "MLflow tracking (#107)" lists what a training run logs.
 
@@ -426,7 +435,7 @@ Test, 2025-01-01 to 2026-06-30 (13,104 scored rows, 669 surges). LightGBM agains
 - **The training stage:** `Model-Development/dvc.yaml` and `dvc.lock`.
 - **Tests,** all in `tests/`, with `tests/training_helpers.py`: `test_train.py`, `test_selection.py`, `test_models.py`, `test_training_data.py`, `test_inner_folds.py`, `test_slices.py`, `test_threshold.py`, `test_seasonal_baseline.py`, `test_predictions.py`, `test_model_params.py`, `test_mlflow_runs.py`, and `test_dvc_stage.py`, which checks the stage's dependency list.
 
-The operating steps are in the runbook's [Training interface (#106, ADR-027)](../docs/runbook.md#training-interface-106-adr-027) and the three sections after it: Model selection, Training stage (DVC) and MLflow tracking.
+The operating steps are in the runbook's [Training interface (#106, ADR-027)](../docs/runbook/training.md#training-interface-106-adr-027) and the three sections after it: Model selection, Training stage (DVC) and MLflow tracking.
 
 ## Hyperparameter tuning with Optuna (M6)
 
@@ -543,7 +552,7 @@ MLflow runs, in the experiment `model-tuning`:
 
 - **Seeds.** The sampler, the trial seeds, the confirmation seeds and the fANOVA importance all take their seeds from `tuning.csv`. A rerun on the same data version and platform gives the same trials and the same `best_params.yaml`. Only the timings (`seconds`), the creation time and the git commit change.
 - **Data version.** Every file and every MLflow run records the data version (the sha256 of `Data-Pipeline/dvc.lock`, with LF line endings) and the git commit. The studies belong to the data they ran on: on a new data version, run both scripts again.
-- **Platforms.** The committed studies come from macOS (arm64). XGBoost's fits differ slightly between platforms, so its study repeats exactly only on the same platform (runbook, [Hyperparameter tuning (#109)](../docs/runbook.md#hyperparameter-tuning-109), "Platforms").
+- **Platforms.** The committed studies come from macOS (arm64). XGBoost's fits differ slightly between platforms, so its study repeats exactly only on the same platform (runbook, [Hyperparameter tuning (#109)](../docs/runbook/training.md#hyperparameter-tuning-109), "Platforms").
 
 **Current results.** The committed files are for data version `a719afeb`: studies of 2026-11-12, with 80 trials per model on 70,008 train rows.
 
@@ -590,7 +599,7 @@ The other models are not tuned, so both runs give them the same numbers. LightGB
 - `config/tuning.csv`, `config/model_params.yaml` (the starting values) and `config/tuned_params.yaml` (the tuned values training reads).
 - `tests/test_tune.py` (the settings, the search spaces, the confirmation rule, a 2-trial run, that no validation or test row reaches a trial, and that the same seed gives the same studies) and `tests/test_compare_tuned.py` (the comparison), both in the full test suite.
 
-The operating steps, with the exact commands of the promotion, are in the runbook's [Hyperparameter tuning (#109)](../docs/runbook.md#hyperparameter-tuning-109).
+The operating steps, with the exact commands of the promotion, are in the runbook's [Hyperparameter tuning (#109)](../docs/runbook/training.md#hyperparameter-tuning-109).
 
 ## Model bias check (M7)
 
@@ -787,7 +796,7 @@ docker build -f Model-Development/Dockerfile -t brt-train:local .
 
 Only the two parquet files are pulled (a bare `dvc pull` is about 2.26 GB). `in_image.sh` mounts them, the feature catalog, `dvc.lock` and `Model-Development/config` read-only, and `$ARTIFACTS_DIR` as `artifacts`. A step that exits non-zero prints `FAILED: <the script> (exit <code>)` and stops the block, so the gates never run after a failed step; a gate that fails (exit 1) stops it the same way, as it does on main. Good output ends with `gates exit 0`, `reload check ok: lightgbm, 8304 validation rows, largest probability difference 0 (tolerance 1e-09)` and `"promote"`, margin `0.221623` and gap `0.043454` on data version `a719afeb`; the margin and gap are the numbers CI printed on main (run 43781040573). The decision is `promote` here because nothing is re-scored locally, so the candidate is judged against the baseline alone; on main the re-score found the champion, version 1, and the decision was `keep_champion`.
 
-The block leaves out the three main-only steps, `step_rescore_champion`, `step_registry_push` and `step_set_champion`. They run only in CI on main (run 43781040573), with `ci-writer`'s credentials. In the image on a laptop they have none: `in_image.sh` mounts a credentials file only when `MOUNT_GCP_CREDENTIALS=1`, and without it a Google credentials lookup in the image finds nothing, so those steps would skip or stop. Do not set the flag to try them; the runbook's [Model registry (#111, ADR-006)](../docs/runbook.md#model-registry-111-adr-006) says when it is right and why it must not be set for any other step. The tests:
+The block leaves out the three main-only steps, `step_rescore_champion`, `step_registry_push` and `step_set_champion`. They run only in CI on main (run 43781040573), with `ci-writer`'s credentials. In the image on a laptop they have none: `in_image.sh` mounts a credentials file only when `MOUNT_GCP_CREDENTIALS=1`, and without it a Google credentials lookup in the image finds nothing, so those steps would skip or stop. Do not set the flag to try them; the runbook's [Model registry (#111, ADR-006)](../docs/runbook/training.md#model-registry-111-adr-006) says when it is right and why it must not be set for any other step. The tests:
 
 ```bash
 pip install -r Data-Pipeline/requirements.txt
@@ -840,9 +849,9 @@ The four main-only files are not written by the local block. Run 43781040573 wro
 
 Fixing a failed gate never means editing `gates.csv`: ADR-026 froze it.
 
-**Registry steps (main only).** Three steps call `Model-Development/scripts/registry.py` (#111, ADR-006) with `ci-writer`'s credentials file, the only steps that get one (ADR-035). `step_rescore_champion.py` scores the version holding the `production` alias on this data version before the gates and writes it into `metrics.json` as `champion` (null with none). After the gates and the reload check, `step_registry_push.py` registers the winner as a new version of `surge-forecast` with the alias `candidate`, and `step_set_champion.py` moves `production` to it only on the decision `promote`. On main they run with `--require-access`: a refused project 2 call, a missing `GITHUB_SHA` or a missing registry digest of the image fails the run with exit 2, where off main the push skips with a log line. Run 43781040573 shows the whole path: the re-score found version 1, the gates decided `keep_champion` (the candidate's F1 0.343529 equals the champion's, so it did not beat it), version 4 was registered as `candidate`, and the champion stayed version 1. The procedures, aliases, rollback and failures of the registry are in the runbook's [Model registry (#111, ADR-006)](../docs/runbook.md#model-registry-111-adr-006) and are not repeated here.
+**Registry steps (main only).** Three steps call `Model-Development/scripts/registry.py` (#111, ADR-006) with `ci-writer`'s credentials file, the only steps that get one (ADR-035). `step_rescore_champion.py` scores the version holding the `production` alias on this data version before the gates and writes it into `metrics.json` as `champion` (null with none). After the gates and the reload check, `step_registry_push.py` registers the winner as a new version of `surge-forecast` with the alias `candidate`, and `step_set_champion.py` moves `production` to it only on the decision `promote`. On main they run with `--require-access`: a refused project 2 call, a missing `GITHUB_SHA` or a missing registry digest of the image fails the run with exit 2, where off main the push skips with a log line. Run 43781040573 shows the whole path: the re-score found version 1, the gates decided `keep_champion` (the candidate's F1 0.343529 equals the champion's, so it did not beat it), version 4 was registered as `candidate`, and the champion stayed version 1. The procedures, aliases, rollback and failures of the registry are in the runbook's [Model registry (#111, ADR-006)](../docs/runbook/training.md#model-registry-111-adr-006) and are not repeated here.
 
-**Links.** [ADR-026](../docs/decisions/ADR-026-promotion-gates.md) (gates), [ADR-028](../docs/decisions/ADR-028-model-pipeline-workflow.md) (workflow shape), [ADR-032](../docs/decisions/ADR-032-model-pipeline-real-steps.md) (real steps, image, identities), [ADR-033](../docs/decisions/ADR-033-model-bias-check.md) (bias check), [ADR-006](../docs/decisions/ADR-006-model-registry.md) (registry), [ADR-035](../docs/decisions/ADR-035-registry-step-credentials.md) (credentials of the registry steps); the operating steps are in the runbook's [Model CI/CD pipeline (#123)](../docs/runbook.md#model-cicd-pipeline-123).
+**Links.** [ADR-026](../docs/decisions/ADR-026-promotion-gates.md) (gates), [ADR-028](../docs/decisions/ADR-028-model-pipeline-workflow.md) (workflow shape), [ADR-032](../docs/decisions/ADR-032-model-pipeline-real-steps.md) (real steps, image, identities), [ADR-033](../docs/decisions/ADR-033-model-bias-check.md) (bias check), [ADR-006](../docs/decisions/ADR-006-model-registry.md) (registry), [ADR-035](../docs/decisions/ADR-035-registry-step-credentials.md) (credentials of the registry steps); the operating steps are in the runbook's [Model CI/CD pipeline (#123)](../docs/runbook/model-ci.md#model-cicd-pipeline-123).
 
 ## Sensitivity analysis: SHAP and hyperparameter importance (M10)
 
@@ -945,4 +954,4 @@ It also logs one MLflow run, `sensitivity-<model>`, in the experiment `model-sen
   - the stops on another data version and on a model that no longer gives back its probabilities.
 - `shap==0.54.1`, pinned in `Data-Pipeline/requirements.txt` and `Model-Development/requirements.txt`.
 
-The operating steps are in the runbook's [Sensitivity analysis (#113)](../docs/runbook.md#sensitivity-analysis-113).
+The operating steps are in the runbook's [Sensitivity analysis (#113)](../docs/runbook/training.md#sensitivity-analysis-113).
