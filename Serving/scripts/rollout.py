@@ -475,8 +475,26 @@ def traffic_state(rollout: Rollout, revision: str | None) -> tuple[str, str | No
     return f"traffic is unchanged: {rollout.names.model} still serves revision {serving}", serving
 
 
+def registry_state(rollout: Rollout | None) -> str:
+    """What a failed rollout leaves between the registry and Cloud Run: exactly one of three sentences, read now.
+    (a) `production` is on the version brt-model serves. (b) it is on another one: run abort. (c) one of the two
+    could not be read (no access, or a read failed): run abort once access works."""
+    abort = "python Serving/scripts/rollout.py abort"
+    if rollout is None:
+        return f"the alias could not be read: run {abort} once access works"
+    try:
+        production = rollout.registry.production()
+        _, served = rollout.serving_version()
+    except Exception:  # DeployError, a failed credential, an outage: all mean "could not be read"
+        return f"the alias could not be read: run {abort} once access works"
+    if production is not None and production == served:
+        return f"the registry is consistent: production is on version {production}, which is what {rollout.names.model} serves"
+    return (f"the registry and serving disagree: production is on {production or 'no version'} but "
+            f"{rollout.names.model} serves {served or 'no registry version'}: run {abort}")
+
+
 def build_report(rollout: Rollout | None, outcome: str, failed_check: str, commit: str, run_url: str,
-                 smoke_record: dict | None) -> dict:
+                 smoke_record: dict | None, abort_outcome: str = "") -> dict:
     smoke_record = smoke_record or {}
     revisions = dict(smoke_record.get("revisions") or {})
     version = smoke_record.get("version")
@@ -492,8 +510,11 @@ def build_report(rollout: Rollout | None, outcome: str, failed_check: str, commi
         if outcome != "pass":
             traffic, serving = traffic_state(rollout, revisions.get(rollout.names.model))
     failed = smoke_record.get("failed_check") or failed_check or None
+    if outcome != "pass" and abort_outcome == "failure":
+        failed = f"{failed}; the abort step failed too" if failed else "the abort step failed"
     return {"outcome": outcome, "version": version, "revisions": revisions, "commit": commit, "run_url": run_url,
             "failed_check": None if outcome == "pass" else failed, "traffic": traffic, "serving_revision": serving,
+            "registry": registry_state(rollout) if outcome != "pass" else None,
             "cold_start_ms": smoke_record.get("cold_start_ms"), "warm_p95_ms": smoke_record.get("warm_p95_ms"),
             "p95_limit_ms": smoke_record.get("p95_limit_ms"), "checks": smoke_record.get("checks") or {}}
 
@@ -508,6 +529,8 @@ def summary_markdown(report: dict) -> str:
         rows.append(("Failed check", report["failed_check"]))
     if report["traffic"]:
         rows.append(("Traffic", report["traffic"]))
+    if report["registry"]:
+        rows.append(("Registry", report["registry"]))
     lines = ["### Serving rollout", "", "| | |", "|---|---|"] + [f"| {k} | {v} |" for k, v in rows]
     if report["checks"]:
         lines += ["", "| Check | Result | Detail |", "|---|---|---|"]
@@ -521,7 +544,8 @@ def slack_text(report: dict) -> str:
         lines = ["Serving rollout: new model deployed", f"Version: {report['version']}", f"Revisions: {revisions}"]
     else:
         lines = ["Serving rollout: failed", f"Failed check: {report['failed_check'] or 'unknown (see the run)'}",
-                 report["traffic"] or "traffic state unknown", f"Version: {report['version'] or 'unknown'}"]
+                 report["traffic"] or "traffic state unknown", f"Registry: {report['registry']}",
+                 f"Version: {report['version'] or 'unknown'}"]
     lines += [f"Commit: {report['commit'] or 'unknown'}", f"Run: {report['run_url']}"]
     return escape("\n".join(lines))
 
@@ -582,6 +606,7 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     cmd = commands.add_parser("report", help="summary, logging JSON and Slack message of one rollout")
     cmd.add_argument("--outcome", required=True, choices=["pass", "fail"])
     cmd.add_argument("--failed-check", default="", help="the workflow step that failed, when smoke.json has none")
+    cmd.add_argument("--abort-outcome", default="", help="the abort step's outcome; `failure` is named in the report")
     cmd.add_argument("--commit", default=os.environ.get("GITHUB_SHA", ""))
     cmd.add_argument("--run-url", default="")
     cmd.add_argument("--smoke", default="smoke.json")
@@ -643,9 +668,10 @@ def run(args, runner: deploy.Runner | None = None, session_factory=deploy.defaul
                 smoke_record = json.loads(Path(args.smoke).read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 smoke_record = None
-            report = build_report(rollout, args.outcome, args.failed_check, args.commit, args.run_url, smoke_record)
+            report = build_report(rollout, args.outcome, args.failed_check, args.commit, args.run_url, smoke_record,
+                                  args.abort_outcome)
             Path(args.log_out).write_text(json.dumps({k: report[k] for k in (
-                "outcome", "version", "revisions", "commit", "failed_check", "traffic", "run_url")}, indent=2) + "\n",
+                "outcome", "version", "revisions", "commit", "failed_check", "traffic", "registry", "run_url")}, indent=2) + "\n",
                 encoding="utf-8")
             text = summary_markdown(report)
             target = env.get("GITHUB_STEP_SUMMARY")

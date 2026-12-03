@@ -1,6 +1,6 @@
 # ADR-038: Serving on Cloud Run: two services from one image, a model that enters only at build, Terraform creates and a script deploys
 
-- Status: accepted 2026-11-26
+- Status: accepted 2026-11-26; decisions 6 and 7 amended by [ADR-041](ADR-041-rollout-safety.md)
 - Date: 2026-11-25
 - Owner: PritKalariya
 - Phase: deploy
@@ -21,6 +21,7 @@ Two facts shape the choices. Cloud Run invoker IAM is per service, not per path,
 - Chosen against: one private service reached through `gcloud run services proxy`, and one public service with an in-app token check (alternatives below).
 - Why: IAM on the service is checked by Google before any of our code runs, so a bug in the app cannot expose `/predict`. The map page and the forecast rows are derived from public data (ADR-037 decision 2) and need no token.
 - Breaks when: a route that must be private is added to the `web` route set. The route sets are in `Serving/src/serving/config.py` and tested; a new route needs its service chosen in the PR that adds it.
+- Note (2026-12-02): ci-writer can also call brt-model, through run.routes.invoke in its project-level roles/run.developer (ADR-041).
 
 ### 2. The model enters only as the build context `model`
 
@@ -67,6 +68,7 @@ The script builds `<repository>/brt-serving:v<version>-<commit12>`, pushes it, r
 - Chosen against: deploying by tag (a tag can move under a running service), and an automatic deploy on every merge (a deploy is a decision, until D12 builds the promotion path).
 - Breaks when: two deploys run at once (the workflow has a concurrency group), or a revision fails: its operation fails, the script prints the revision's condition message and exits 2, and the traffic stays on the previous revision.
 - Note (2026-11-29): `deploy.py` also fetches `origin main` and refuses unless `HEAD` equals the fetched tip (added in #199 review); `docs/runbook/serving.md` lists the refusals.
+- Note (2026-12-02): the workflow is now .github/workflows/deploy.yml (ADR-041).
 
 ### 8. `model_version` is `0` for a local model that is not registered
 

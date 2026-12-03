@@ -134,17 +134,6 @@ jobs:
         if: failure() && steps.install.outcome == 'success'
         run: python Serving/scripts/rollout.py abort
 
-      - name: Upload the smoke record
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: rollout
-          path: |
-            smoke.json
-            expected.json
-            log_entry.json
-          if-no-files-found: ignore
-
       # The job summary, the logging entry's JSON and the Slack message, on pass and on fail. The webhook secret
       # is exposed to this step only; empty, it is a warning and exit 0.
       - name: Report the rollout
@@ -179,7 +168,7 @@ jobs:
           fi
           echo "outcome=$outcome" >> "$GITHUB_OUTPUT"
           python3 Serving/scripts/rollout.py report --outcome "$outcome" --failed-check "$failed" \
-            --commit "$GITHUB_SHA" --run-url "$RUN_URL"
+            --abort-outcome "$OUTCOME_ABORT" --commit "$GITHUB_SHA" --run-url "$RUN_URL"
 
       # One Cloud Logging entry per rollout (log brt-deploy, project 2). ci-writer holds roles/logging.logWriter
       # for it (iam.tf). A failure to write it is a warning: the rollout has already ended.
@@ -193,3 +182,15 @@ jobs:
           if [ "$OUTCOME" != "pass" ]; then severity=ERROR; fi
           gcloud logging write brt-deploy "$(cat log_entry.json)" --payload-type=json --severity="$severity" --project="$PROJECT" \
             || echo "::warning::the Cloud Logging entry could not be written"
+
+      # Last, so the artifact holds every file the run wrote, the logging entry's JSON included.
+      - name: Upload the smoke record
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rollout
+          path: |
+            smoke.json
+            expected.json
+            log_entry.json
+          if-no-files-found: ignore

@@ -4,7 +4,7 @@
 - Date: 2026-12-01
 - Owner: PritKalariya
 - Phase: deploy
-- Amends ADR-038 decision 6 (`traffic` joins `ignore_changes`, as that decision required before any rollout) and decision 7 (the workflow is `deploy.yml`, runs on a push to main and on dispatch, and an automatic deploy now exists). Only ADR-038's status line and the workflow's file name change there, to point here.
+- Amends ADR-038 decision 6 (`traffic` joins `ignore_changes`, as that decision required before any rollout) and decision 7 (the workflow is `deploy.yml`, runs on a push to main and on dispatch, and an automatic deploy now exists). ADR-038's status line points here, the rename is a dated note under its decision 7, and its original text is unchanged.
 - Corrects ADR-038 decision 1 and the `airflow_vm_sa_email` variable description: `airflow-vm-sa` is the only identity that holds `roles/run.invoker` on `brt-model`, but `ci-writer` can invoke it too, through `run.routes.invoke` in the project-level `roles/run.developer` it already holds (decision 3).
 - Amends ADR-030 (the roles of `ci-writer`): it gains `roles/logging.logWriter` in project 2 (decision 9).
 - Does not amend ADR-035: the registry CLI runs on the runner, not in the training image, and the one step that runs the training image mounts no credentials (decision 7).

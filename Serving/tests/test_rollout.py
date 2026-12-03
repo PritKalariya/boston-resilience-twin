@@ -679,8 +679,9 @@ def test_the_expected_command_runs_through_the_command_line(cloud, tmp_path, exp
 # ---- reporting
 
 
-def make_report(ro, outcome, failed="", smoke_record=None):
-    return rollout.build_report(ro, outcome, failed, fakes.COMMIT, "https://example.test/run/1", smoke_record)
+def make_report(ro, outcome, failed="", smoke_record=None, abort_outcome=""):
+    return rollout.build_report(ro, outcome, failed, fakes.COMMIT, "https://example.test/run/1", smoke_record,
+                                abort_outcome)
 
 
 def test_a_pass_report_names_the_version_the_revisions_and_the_timings(cloud, runner, ro, expected, request_body, tmp_path):
@@ -734,6 +735,65 @@ def test_a_report_without_cloud_run_still_exists(tmp_path, capsys, cloud):
     assert "Cloud Run could not be read" in out and "traffic state unknown" in out
 
 
+def broken_registry_rollout(cloud, settings):
+    """A Rollout whose registry CLI exits non-zero: the abort cannot move the alias."""
+    api = deploy.Api(cloud, "test")
+    return rollout.Rollout(settings, cloudrun.CloudRun(api, settings.project, settings.region),
+                           rollout.Registry(settings, api, fakes.Runner(cloud, cli_fails=True)), out=lambda *a: None)
+
+
+def test_a_smoke_failure_whose_abort_fails_reports_the_disagreement_and_the_failed_abort(
+        cloud, runner, ro, settings, expected, request_body, tmp_path):
+    deploy_candidate(cloud, runner, tmp_path)  # Set champion moved the alias to 8; brt-model still serves 7
+    record, _ = smoke(ro, cloud, expected, request_body, delta=1e-3)
+    with pytest.raises(deploy.DeployError, match="registry.py rollback --to 7 failed"):
+        broken_registry_rollout(cloud, settings).abort()
+    report = make_report(ro, "fail", "Smoke test the candidate revisions", record, abort_outcome="failure")
+    assert report["failed_check"].startswith("predict:") and report["failed_check"].endswith("the abort step failed too")
+    assert report["registry"] == (f"the registry and serving disagree: production is on 8 but {MODEL} serves 7: "
+                                  "run python Serving/scripts/rollout.py abort")
+    text, slack = rollout.summary_markdown(report), rollout.slack_text(report)
+    assert "abort step failed too" in text and report["registry"] in text
+    assert "abort step failed too" in slack and f"Registry: {report['registry']}" in slack
+    assert "traffic is unchanged" in report["traffic"]  # Cloud Run is fine; the alias is what is wrong
+
+
+def test_a_report_with_no_cloud_run_or_registry_access_says_to_abort_once_access_works(tmp_path, capsys, cloud):
+    log = tmp_path / "log.json"
+    code = rollout.run(rollout.parse(["report", "--outcome", "fail", "--failed-check", "Authenticate to Google Cloud",
+                                      "--abort-outcome", "skipped", "--log-out", str(log),
+                                      "--smoke", str(tmp_path / "none.json"), "--commit", fakes.COMMIT]),
+                       runner=fakes.Runner(cloud), session_factory=lambda project: 1 / 0, env={})
+    assert code == 0
+    expected_text = "the alias could not be read: run python Serving/scripts/rollout.py abort once access works"
+    entry = json.loads(log.read_text(encoding="utf-8"))
+    assert entry["registry"] == expected_text and entry["failed_check"] == "Authenticate to Google Cloud"
+    out = capsys.readouterr().out
+    assert f"| Registry | {expected_text} |" in out and expected_text in out  # the summary, and the Slack text
+
+
+def test_an_alias_that_cannot_be_read_with_cloud_run_reachable_is_the_same_third_case(cloud, runner, ro, tmp_path):
+    deploy_candidate(cloud, runner, tmp_path)
+
+    def unreadable():
+        raise deploy.DeployError("registry", "403")
+    ro.registry.production = unreadable
+    report = make_report(ro, "fail", "Smoke test the candidate revisions")
+    assert report["registry"].startswith("the alias could not be read: run python Serving/scripts/rollout.py abort")
+
+
+def test_a_clean_abort_reports_the_registry_consistent_with_what_serves(cloud, runner, ro, expected, request_body, tmp_path):
+    deploy_candidate(cloud, runner, tmp_path)
+    record, _ = smoke(ro, cloud, expected, request_body, delta=1e-3)
+    ro.abort()
+    report = make_report(ro, "fail", "Smoke test the candidate revisions", record, abort_outcome="success")
+    assert report["registry"] == f"the registry is consistent: production is on version 7, which is what {MODEL} serves"
+    assert "abort step failed" not in report["failed_check"]
+    slack = rollout.slack_text(report)
+    assert f"Registry: {report['registry']}" in slack and "run python" not in slack
+    assert make_report(ro, "pass")["registry"] is None  # a pass says nothing about it
+
+
 def test_the_report_command_writes_the_summary_the_log_entry_and_posts_to_slack(cloud, runner, ro, expected, request_body,
                                                                                 tmp_path, capsys):
     deploy_candidate(cloud, runner, tmp_path)
@@ -750,7 +810,7 @@ def test_the_report_command_writes_the_summary_the_log_entry_and_posts_to_slack(
     assert "### Serving rollout" in summary.read_text(encoding="utf-8")
     entry = json.loads((tmp_path / "log.json").read_text(encoding="utf-8"))
     assert entry == {"outcome": "pass", "version": "8", "revisions": record["revisions"], "commit": fakes.COMMIT,
-                     "failed_check": None, "traffic": None, "run_url": "https://example.test/run/1"}
+                     "failed_check": None, "traffic": None, "registry": None, "run_url": "https://example.test/run/1"}
     assert "::warning::SLACK_ALERT_WEBHOOK is empty" in capsys.readouterr().out  # no webhook: a warning, exit 0
 
 

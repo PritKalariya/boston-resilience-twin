@@ -176,7 +176,7 @@ def test_it_installs_the_deploy_requirements_under_the_lock(steps):
 def test_the_steps_run_in_the_order_of_a_rollout(steps):
     names = [s.get("name", "") for s in steps]
     order = ["Build, push, and deploy", "Score the fixture", "Smoke test", "Move the traffic", "Abort the rollout",
-             "Upload the smoke record", "Report the rollout", "Write the Cloud Logging entry"]
+             "Report the rollout", "Write the Cloud Logging entry", "Upload the smoke record"]
     positions = [next(i for i, n in enumerate(names) if n.startswith(o)) for o in order]
     assert positions == sorted(positions)
     assert "rollout.py expected" in step(steps, "Score the fixture")["run"]
@@ -224,6 +224,44 @@ def test_the_report_step_names_real_steps(steps):
     for named in named_steps:
         assert named in names, named
     assert "--outcome" in run and "--failed-check" in run and "--run-url" in run
+    assert '--abort-outcome "$OUTCOME_ABORT"' in run and "OUTCOME_ABORT" in (step(steps, "Report the rollout")["env"])
+
+
+def check_upload_order(steps: list[dict]) -> list[str]:
+    """The upload comes after every step that writes a file it lists. A step writes a file when its script names
+    it; `rollout.py report` writes log_entry.json by default, so it counts for that file too."""
+    names = [s.get("name", "") for s in steps]
+    upload = next((i for i, s in enumerate(steps) if "upload-artifact" in s.get("uses", "")), None)
+    if upload is None:
+        return ["there is no upload step"]
+    listed = steps[upload]["with"]["path"].split()
+    problems = []
+    for wanted in ("expected.json", "smoke.json", "log_entry.json"):
+        if wanted not in listed:
+            problems.append(f"the upload does not list {wanted}")
+    for file in listed:
+        writers = [i for i, s in enumerate(steps) if file in s.get("run", "")
+                   or (file == "log_entry.json" and "rollout.py report" in s.get("run", ""))]
+        if not writers:
+            problems.append(f"no step writes {file}")
+        for i in writers:
+            if i > upload:
+                problems.append(f"{names[upload]} runs before {names[i]}, which writes {file}")
+    return problems
+
+
+def test_the_upload_comes_after_every_step_that_writes_a_file_it_lists(steps):
+    assert check_upload_order(steps) == []
+    assert steps[-1]["name"] == "Upload the smoke record" and steps[-1]["if"] == "always()"
+
+
+def test_an_upload_before_a_writer_is_caught(steps):
+    for moved_before in ("Report the rollout", "Write the Cloud Logging entry", "Smoke test"):
+        bad = copy.deepcopy(steps)
+        upload = bad.pop(-1)
+        position = next(i for i, s in enumerate(bad) if s.get("name", "").startswith(moved_before))
+        bad.insert(position, upload)
+        assert check_upload_order(bad), moved_before
 
 
 # ---- each check fails on the mistake it is for
