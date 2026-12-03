@@ -1,0 +1,196 @@
+# Deploy the model service to Cloud Run, test the new revisions, and move the traffic only if they pass
+# (#161, #166, ADR-038, ADR-042). It builds the image from a registry model version (the one given, else the
+# production alias), pushes it by digest, and puts a revision on brt-model and on brt-web with no traffic and
+# the tag `candidate`. The version's own training image scores the fixture with no network (expected.json),
+# the candidate URLs are smoke-tested against it, and only then do both services move to 100 percent. Any
+# failure leaves the traffic where it was and puts the registry's `production` alias back on the version that
+# is serving, so after every run the alias equals the serving version (ADR-042, decision 1).
+#
+# Triggers: workflow_dispatch (model.yml starts it after a new champion; a person runs it from the Actions tab
+# to deploy a version or redeploy the alias) and a push to main that changes Serving/ or Frontend/.
+# ci-writer, which only refs/heads/main can use (ADR-030), pushes the image and deploys the revisions, so this
+# workflow cannot run on a pull request and cannot be proven before it merges: the first run is after the merge.
+# Every job is guarded to main. A dispatch from another ref fails fast in the `not-main` job, with a message.
+#
+# To undo a rollout by hand: python Serving/scripts/rollout.py rollback  (ADR-042, decision 5).
+
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Registry version id to deploy; empty means the production alias
+        type: string
+        required: false
+        default: ""
+  push:
+    branches: [main]
+    paths:
+      - "Serving/**"
+      - "Frontend/**"
+
+permissions:
+  contents: read
+
+# Two deploys never overlap; a second waits for the first. The group is `deploy` for main. A run on another
+# ref gets a group of its own, so a refused dispatch cannot take the place of a deploy waiting on main (GitHub
+# keeps one waiting run per group and cancels the older one).
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && 'deploy' || format('deploy-refused-{0}', github.ref) }}
+  cancel-in-progress: false
+
+jobs:
+  not-main:
+    name: Refuse a ref other than main
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Say why
+        run: |
+          echo "::error::deploy.yml runs only on refs/heads/main: ci-writer, the identity that pushes the image and deploys, can be used from main only (ADR-030). Run it again from main."
+          exit 1
+
+  deploy:
+    name: Deploy brt-model and brt-web
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    # The token the Google auth step exchanges for credentials (Workload Identity Federation, ADR-030). The
+    # only write this job holds.
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      # The input reaches the shell as an environment variable, never spliced into the script.
+      VERSION: ${{ inputs.version }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      PROJECT: boston-resilience-twin-p2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The same identity and provider as model.yml (public identifiers, not secrets). The auth action exports
+      # the credentials file the scripts' Application Default Credentials pick up. It also mints an ID token for
+      # brt-model's fixed custom audience (cloud_run.tf) now, before the deploy: the candidate URL does not exist
+      # yet, and a custom audience is what makes a token good for it. It lasts an hour, the job at most 40 minutes.
+      - name: Authenticate to Google Cloud (ci-writer)
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: projects/570429679915/locations/global/workloadIdentityPools/github/providers/github-oidc
+          service_account: ci-writer@boston-resilience-twin-p2.iam.gserviceaccount.com
+          token_format: id_token
+          id_token_audience: brt-model-rollout
+          id_token_include_email: true
+
+      - name: Set up Python 3.12
+        id: python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      # The deploy and rollout scripts, and the registry CLI they call for the one alias move (it imports
+      # pandas). It runs here on the runner with ci-writer's credentials: no training image, no credentials
+      # file mounted into one, so ADR-035 stands.
+      - name: Install the packages the scripts need
+        id: install
+        run: pip install -r Serving/requirements-deploy.txt -c Model-Development/requirements.lock
+
+      # No traffic: the revision serving now keeps all of it, and the new one gets the tag `candidate`. The
+      # model files land in $RUNNER_TEMP/model, each checked against metadata.json's sha256.
+      - name: Build, push, and deploy with no traffic
+        id: deploy
+        run: |
+          args=(--no-traffic --tag candidate --keep "$RUNNER_TEMP/model")
+          if [ -n "$VERSION" ]; then
+            args+=(--version "$VERSION")
+          fi
+          python Serving/scripts/deploy.py "${args[@]}"
+
+      # The version's recorded training image, with --network none, scores the fixture request.
+      - name: Score the fixture in the model's training image
+        id: expected
+        run: python Serving/scripts/rollout.py expected --model-dir "$RUNNER_TEMP/model" --out expected.json
+
+      - name: Smoke test the candidate revisions
+        id: smoke
+        env:
+          BRT_ID_TOKEN: ${{ steps.auth.outputs.id_token }}
+        run: python Serving/scripts/rollout.py smoke --expected expected.json --out smoke.json
+
+      - name: Move the traffic to the candidates
+        id: promote
+        run: python Serving/scripts/rollout.py promote --smoke smoke.json
+
+      # Only when a step after the deploy failed: the traffic is untouched, and the alias goes back to the
+      # version serving. Promote has already put its own half-done move back and enforced the same rule.
+      - name: Abort the rollout
+        id: abort
+        if: failure() && steps.install.outcome == 'success'
+        run: python Serving/scripts/rollout.py abort
+
+      # The job summary, the logging entry's JSON and the Slack message, on pass and on fail. The webhook secret
+      # is exposed to this step only; empty, it is a warning and exit 0.
+      - name: Report the rollout
+        id: report
+        if: always()
+        env:
+          SLACK_ALERT_WEBHOOK: ${{ secrets.SLACK_ALERT_WEBHOOK }}
+          JOB_STATUS: ${{ job.status }}
+          OUTCOME_AUTH: ${{ steps.auth.outcome }}
+          OUTCOME_PYTHON: ${{ steps.python.outcome }}
+          OUTCOME_INSTALL: ${{ steps.install.outcome }}
+          OUTCOME_DEPLOY: ${{ steps.deploy.outcome }}
+          OUTCOME_EXPECTED: ${{ steps.expected.outcome }}
+          OUTCOME_SMOKE: ${{ steps.smoke.outcome }}
+          OUTCOME_PROMOTE: ${{ steps.promote.outcome }}
+          OUTCOME_ABORT: ${{ steps.abort.outcome }}
+        run: |
+          failed=""
+          check() { if [ -z "$failed" ] && [ "$2" = "failure" ]; then failed="$1"; fi; }
+          check "Authenticate to Google Cloud (ci-writer)" "$OUTCOME_AUTH"
+          check "Set up Python 3.12" "$OUTCOME_PYTHON"
+          check "Install the packages the scripts need" "$OUTCOME_INSTALL"
+          check "Build, push, and deploy with no traffic" "$OUTCOME_DEPLOY"
+          check "Score the fixture in the model's training image" "$OUTCOME_EXPECTED"
+          check "Smoke test the candidate revisions" "$OUTCOME_SMOKE"
+          check "Move the traffic to the candidates" "$OUTCOME_PROMOTE"
+          check "Abort the rollout" "$OUTCOME_ABORT"
+          outcome=pass
+          if [ "$JOB_STATUS" != "success" ]; then
+            outcome=fail
+            if [ -z "$failed" ]; then failed="unknown (see the run)"; fi
+          fi
+          echo "outcome=$outcome" >> "$GITHUB_OUTPUT"
+          python3 Serving/scripts/rollout.py report --outcome "$outcome" --failed-check "$failed" \
+            --abort-outcome "$OUTCOME_ABORT" --commit "$GITHUB_SHA" --run-url "$RUN_URL"
+
+      # One Cloud Logging entry per rollout (log brt-deploy, project 2). ci-writer holds roles/logging.logWriter
+      # for it (iam.tf). A failure to write it is a warning: the rollout has already ended.
+      - name: Write the Cloud Logging entry
+        if: always() && steps.report.outcome != 'skipped'
+        env:
+          OUTCOME: ${{ steps.report.outputs.outcome }}
+        run: |
+          if [ ! -f log_entry.json ]; then echo "::warning::no log_entry.json: no Cloud Logging entry written"; exit 0; fi
+          severity=INFO
+          if [ "$OUTCOME" != "pass" ]; then severity=ERROR; fi
+          gcloud logging write brt-deploy "$(cat log_entry.json)" --payload-type=json --severity="$severity" --project="$PROJECT" \
+            || echo "::warning::the Cloud Logging entry could not be written"
+
+      # Last, so the artifact holds every file the run wrote, the logging entry's JSON included.
+      - name: Upload the smoke record
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rollout
+          path: |
+            smoke.json
+            expected.json
+            log_entry.json
+          if-no-files-found: ignore

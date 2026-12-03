@@ -392,3 +392,57 @@ jobs:
           else
             [ "$PIPELINE" = "skipped" ] || { echo "::error::pipeline job: $PIPELINE"; exit 1; }
           fi
+
+  # After Set champion (#166, ADR-042): when this run changed the champion, start deploy.yml on main with the
+  # new version, so the serving revision follows the registry. A run that kept the champion has no
+  # champion.json and starts nothing. Its own job, so `actions: write` is held by this job and no other.
+  # The deploy takes minutes and moves the traffic only after its smoke test, so until it finishes the
+  # registry says production is the new version while Cloud Run still serves the old one (ADR-042, "Where it
+  # breaks"). If the dispatch fails this job fails, and Slack carries the command that starts it by hand. It is
+  # not part of `model-ci`: the required check stays what it was.
+  dispatch-deploy:
+    name: Dispatch the deploy of a new champion
+    needs: pipeline
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.pipeline.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the new champion
+        id: champion
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name model-artifacts --dir artifacts
+          if [ ! -f artifacts/champion.json ]; then
+            echo "no champion.json: the champion did not change, so there is nothing to deploy"
+            exit 0
+          fi
+          version="$(jq -r '.model_version' artifacts/champion.json)"
+          if ! [[ "$version" =~ ^[0-9]+$ ]]; then
+            echo "::error::champion.json has no numeric model_version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Dispatch deploy.yml on main
+        id: dispatch
+        if: steps.champion.outputs.version != ''
+        env:
+          VERSION: ${{ steps.champion.outputs.version }}
+        run: gh workflow run deploy.yml --ref main -f "version=$VERSION"
+
+      # The webhook secret is exposed to this step only. Empty: a warning, exit 0.
+      - name: Tell Slack the dispatch failed
+        if: failure()
+        env:
+          SLACK_ALERT_WEBHOOK: ${{ secrets.SLACK_ALERT_WEBHOOK }}
+          VERSION: ${{ steps.champion.outputs.version }}
+        run: python3 Serving/scripts/rollout.py dispatch-failed --version "${VERSION:-unknown}" --run-url "$RUN_URL"
