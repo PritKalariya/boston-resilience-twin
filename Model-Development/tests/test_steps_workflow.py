@@ -145,6 +145,19 @@ def test_the_failed_step_names_slack_gets_are_real_step_names(steps):
     assert "--failed-step" in notify and "--gates-exit" in notify
 
 
+def test_each_failed_step_check_reads_its_own_steps_outcome(steps):
+    """Each `check "<step>" "$VAR"` in Notify Slack reads that step's outcome, and every step with an id is
+    checked, in step order: a step left out would reach Slack as "unknown (see the run)" when it fails."""
+    notify = step(steps, "Notify Slack")
+    names = [s.get("name", "").replace(" (main only)", "") for s in steps]
+    checks = re.findall(r'check "([^"]+)" "\$(\w+)"', notify["run"])
+    for named, var in checks:
+        target = steps[next(i for i, n in enumerate(names) if n.startswith(named))]
+        assert notify["env"].get(var) == "${{ steps.%s.outcome }}" % target["id"], named
+    checked = [steps[next(i for i, n in enumerate(names) if n.startswith(named))]["id"] for named, _ in checks]
+    assert checked == [s["id"] for s in steps if "id" in s], "every step with an id, in step order"
+
+
 # --- Google credentials only in the three main-only registry steps (ADR-035) --------------------
 
 REGISTRY_STEPS = ("Re-score the champion (main only)", "Registry push (main only)", "Set champion (main only)")

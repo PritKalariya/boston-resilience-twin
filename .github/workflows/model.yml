@@ -51,7 +51,7 @@ on:
   workflow_dispatch:
     inputs:
       reason:
-        description: Why this retrain runs, for example "decision 2026-12-03, fairness_gap" (monitor.yml sets it)
+        description: 'Why this retrain runs, for example "decision 2026-12-03: fairness_gap" (monitor.yml sets it)'
         type: string
         required: false
         default: ""

@@ -250,6 +250,12 @@ def test_model_yml_names_a_dispatched_run_as_the_plan_expects(model):
     assert model["run-name"] == "${{ inputs.reason && format('Model: retrain, {0}', inputs.reason) || '' }}"
     assert dispatch.TITLE_PREFIX == "Model: retrain, "
     assert dispatch.DECISION_TITLE.match("Model: retrain, decision 2026-12-03: fairness_gap")
+    # The reason model.yml documents is the one the plan sends, so a hand dispatch copied from it is seen as
+    # this decision's dispatch: with a comma it would not match DECISION_TITLE and retrain a second time.
+    description = triggers(model)["workflow_dispatch"]["inputs"]["reason"]["description"]
+    assert '"decision 2026-12-03: fairness_gap"' in description
+    example = re.search(r'"(decision [^"]+)"', description).group(1)
+    assert dispatch.DECISION_TITLE.match(dispatch.TITLE_PREFIX + example)
 
 
 def test_model_yml_records_the_reason_in_its_summary_and_artifacts(model):
