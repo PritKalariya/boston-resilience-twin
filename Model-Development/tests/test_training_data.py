@@ -195,6 +195,25 @@ def test_a_rolling_table_leaves_out_the_provisional_days_and_fills_every_split(t
     assert train["date"].max() == pd.Timestamp("2025-08-29") and train["date"].dt.year.isin([2024, 2025]).any()
 
 
+def test_a_rolling_run_whose_labels_end_before_the_manifests_last_final_day_fails(tmp_path):
+    labels = H.make_labels(last="2026-11-19")  # three days before D5's last final label day, 2026-11-22
+    settings = D.load_settings(H.write_repo(tmp_path, label_frame=labels), manifest=H.FIXTURE_MANIFEST)
+    with pytest.raises(ValueError, match="the labels' newest labeled day is 2026-11-19, before 2026-11-22, the last "
+                                         "final label day of the manifest of 2026-11-25: test would end early"):
+        D.load_table(settings)  # without the guard, test would hold 27 of its 30 days and nothing would say so
+    fixed = D.load_settings(H.write_repo(tmp_path, label_frame=labels, split_policy="fixed"),
+                            manifest=H.FIXTURE_MANIFEST)
+    assert D.load_table(fixed)[0]["date"].max() == pd.Timestamp("2026-06-30")  # the fixed dates need no manifest day
+
+
+def test_a_rolling_run_whose_labels_reach_the_manifests_last_final_day_keeps_all_30_test_days(tmp_path):
+    labels = H.make_labels(last="2026-11-22")  # D5's last final label day, the boundary
+    table, _ = D.load_table(D.load_settings(H.write_repo(tmp_path, label_frame=labels), manifest=H.FIXTURE_MANIFEST))
+    test = table[table["split"] == "test"]
+    assert (test["date"].min(), test["date"].max()) == (pd.Timestamp("2026-10-24"), pd.Timestamp("2026-11-22"))
+    assert test["date"].nunique() == 30
+
+
 def test_the_windows_note_says_where_the_windows_came_from(tmp_path):
     assert D.windows_note(D.load_settings()) == (
         "windows (fixed, training.csv's dates): train 2015-01-01 to 2023-12-31; validation 2024-01-01 to "

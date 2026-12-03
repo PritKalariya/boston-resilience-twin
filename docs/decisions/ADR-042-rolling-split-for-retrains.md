@@ -26,7 +26,8 @@ These facts shape the decision:
    - test is L-29 to L (`rolling_test_days` 30);
    - validation is the 365 days before that (`rolling_validation_days` 365), every season once, like the fixed year;
    - train is every day from `train_start` before validation;
-   - the days after L have provisional labels and fall in no split.
+   - the days after L have provisional labels and fall in no split;
+   - a run whose labels end before L fails and names both dates (`training_data.load_table`), since test would otherwise hold fewer than 30 days without a word.
 
    On the current data:
 

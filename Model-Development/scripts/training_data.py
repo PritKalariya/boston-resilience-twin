@@ -11,8 +11,9 @@ The windows are training.csv's dates, the reference backtest, unless a run is gi
 (D13, #167) and split_policy is rolling (#168). Then they roll with the manifest's
 last_final_label_date, the newest day with final labels: test is the last rolling_test_days days up
 to it, validation the rolling_validation_days days before, and train every day from train_start
-before that. The newer days, whose labels are still provisional, fall in no split. A run from the
-git dvc.lock always keeps the fixed dates.
+before that. The newer days, whose labels are still provisional, fall in no split. A rolling run
+whose labels end before the manifest's last final label day fails, since test would end early. A run
+from the git dvc.lock always keeps the fixed dates.
 
 Validation and test take their weather from the day-before forecast (ADR-003). A day of theirs with
 no forecast, one missing any of forecast_inputs, cannot be forecast live either, so its rows are not
@@ -406,6 +407,12 @@ def load_table(settings: Settings) -> tuple[pd.DataFrame, dict]:
     joined = joined.drop(columns="_merge")
 
     labeled = joined["surge"].notna()
+    if settings.split_policy == "rolling":  # the manifest set the windows, so its labels must reach test's last day
+        newest, last_final = joined.loc[labeled, "date"].max(), settings.splits["test"][1]
+        if newest < last_final:
+            raise ValueError(f"the labels' newest labeled day is {newest.date()}, before {last_final.date()}, the last "
+                             f"final label day of the manifest of {settings.manifest['as_of']}: test would end early. "
+                             "Pull the labels that manifest names, or pass the manifest these labels came with")
     joined = joined[labeled].copy()
     joined["split"] = split_of(joined["date"], settings.splits)
     in_split = joined["split"] != ""

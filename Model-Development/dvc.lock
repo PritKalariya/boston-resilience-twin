@@ -70,8 +70,8 @@ stages:
       size: 14243
     - path: scripts/training_data.py
       hash: md5
-      md5: bbb62f1263864c51d17ab0de98d9d2c6
-      size: 27519
+      md5: ad6070666a41525a70820b3f8c98737b
+      size: 28222
     outs:
     - path: reports
       hash: md5
