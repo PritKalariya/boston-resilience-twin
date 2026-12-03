@@ -1,6 +1,6 @@
 # ADR-038: Serving on Cloud Run: two services from one image, a model that enters only at build, Terraform creates and a script deploys
 
-- Status: accepted 2026-11-26
+- Status: accepted 2026-11-26; decisions 6 and 7 amended by [ADR-042](ADR-042-rollout-safety.md)
 - Date: 2026-11-25
 - Owner: PritKalariya
 - Phase: deploy
@@ -21,6 +21,7 @@ Two facts shape the choices. Cloud Run invoker IAM is per service, not per path,
 - Chosen against: one private service reached through `gcloud run services proxy`, and one public service with an in-app token check (alternatives below).
 - Why: IAM on the service is checked by Google before any of our code runs, so a bug in the app cannot expose `/predict`. The map page and the forecast rows are derived from public data (ADR-037 decision 2) and need no token.
 - Breaks when: a route that must be private is added to the `web` route set. The route sets are in `Serving/src/serving/config.py` and tested; a new route needs its service chosen in the PR that adds it.
+- Note (2026-12-02): ci-writer can also call brt-model, through run.routes.invoke in its project-level roles/run.developer (ADR-042).
 
 ### 2. The model enters only as the build context `model`
 
@@ -67,6 +68,7 @@ The script builds `<repository>/brt-serving:v<version>-<commit12>`, pushes it, r
 - Chosen against: deploying by tag (a tag can move under a running service), and an automatic deploy on every merge (a deploy is a decision, until D12 builds the promotion path).
 - Breaks when: two deploys run at once (the workflow has a concurrency group), or a revision fails: its operation fails, the script prints the revision's condition message and exits 2, and the traffic stays on the previous revision.
 - Note (2026-11-29): `deploy.py` also fetches `origin main` and refuses unless `HEAD` equals the fetched tip (added in #199 review); `docs/runbook/serving.md` lists the refusals.
+- Note (2026-12-02): the workflow is now .github/workflows/deploy.yml (ADR-042).
 
 ### 8. `model_version` is `0` for a local model that is not registered
 
@@ -99,6 +101,7 @@ The script builds `<repository>/brt-serving:v<version>-<commit12>`, pushes it, r
 - The public `brt-web` under a sustained flood. Maximum instances 1 and the default concurrency cap what one instance serves, and beyond that Cloud Run answers 429. The cost is bounded by one instance running all month (about 66 dollars at list price, before the free tier) plus 40 cents per million requests it serves and egress. Budget alerts (ADR-030) are the only backstop; nothing stops the spend. The first move in a flood is to delete `brt-web` with a targeted `terraform destroy` (the map goes dark, nothing else does) and recreate it after.
 - One runtime account: the model service could read forecasts if its code did so (decision 4).
 - `brt-images` has no cleanup policy, and each deploy adds an image of about 1 GB uncompressed. A cleanup policy is a Terraform change to `artifact_registry.tf`, kept out of this PR because the training image shares the repository and a keep rule must name it.
+- Note (2026-12-03): `brt-images` now has a cleanup policy (#176, `Deployment/terraform-project2/artifact_registry.tf`): untagged images are deleted after 7 days, every tagged `brt-train` image and the 10 newest `brt-serving` images are kept. Tagged images are never deleted, so the repository still grows with each main run and each deploy (runbook, "Cleanup policy on `brt-images` (#176)").
 
 ## Revisit when
 

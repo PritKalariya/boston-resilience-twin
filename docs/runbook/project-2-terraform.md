@@ -50,15 +50,20 @@ one untagged `brt-serving` image that both live revisions run, which the KEEP ru
 
 What it does not do:
 
-- **Tagged training images are never deleted**, so the total still grows by about $0.025 a month
-  with each main run. 100 more main runs add about $2.50 a month.
+- **Tagged images are never deleted**, training or serving, so the total still grows: about
+  $0.025 a month with each main run (a `brt-train` image), and about 1 GB uncompressed with each
+  deploy (a `brt-serving` image tagged `v<version>-<commit12>`). 100 more main runs add about $2.50
+  a month.
 - **A rerun of a main model run** moves the commit's tag to the new image, so an earlier version's
-  recorded digest becomes untagged and is deleted 7 days later. The version still works: Vertex
-  copied the image at upload, and re-scoring the champion reads the model files in the bucket, not
-  the image. Check what a version records with
+  recorded digest becomes untagged and is deleted 7 days later. So the policy keeps every digest a
+  version records only until such a rerun. Nothing reads a version's training image after the
+  push: re-scoring the champion loads its model files from the bucket in the current training
+  image, and serving runs `brt-serving`. Check what a version records with
   `gcloud ai models list-version <model id> --region=us-east1 --project=boston-resilience-twin-p2 --format='value(versionId,containerSpec.imageUri)'`.
 - **A serving image older than the 10 newest** is not protected: rolling Cloud Run back to a
-  revision that old fails once its untagged image is gone. Redeploy instead.
+  revision that old fails once its untagged image is gone. Redeploy instead. Deploys can come
+  several a day (five `brt-serving` images on 2026-12-03, three of them untagged), so the 10 cover
+  recent revisions, not weeks.
 
 Check the policy and the size:
 
@@ -76,17 +81,21 @@ Budget is $50 of credits per member and is not pooled; project 2 runs on the own
 A push that failed after uploading leaves a folder in the model bucket that no registry version
 names ([Training](training.md), "A push that failed after uploading"). `ci-writer` cannot delete;
 a project admin runs this. The bucket is versioned, so `--all-versions` is needed, or the old
-copies stay and keep costing. It cannot be undone.
+copies stay and keep costing. The bucket also has Cloud Storage's default soft delete (7 days,
+`gcloud storage buckets describe gs://boston-resilience-twin-p2-models --format='value(soft_delete_policy)'`
+prints `retentionDurationSeconds=604800`), so a deleted folder can be restored, and is billed, for
+7 days; after that it is gone.
 
 ```bash
 P=boston-resilience-twin-p2
 M=$(gcloud ai models list --region=us-east1 --project=$P --filter='displayName=surge-forecast' --format='value(name.basename())')
 comm -23 \
-  <(gcloud storage ls gs://$P-models/surge-forecast/ci-lightgbm/ --project=$P | sed "s#gs://$P-models/##" | sort) \
+  <(gcloud storage ls "gs://$P-models/surge-forecast/*/" --project=$P | grep '/$' | sed "s#gs://$P-models/##" | sort) \
   <(gcloud ai models list-version $M --region=us-east1 --project=$P --format='value(versionDescription)' \
       | grep -o 'surge-forecast/[^ ,;"]*' | sort -u)    # folders no version names
 ```
 
+The listing covers every `surge-forecast/ci-<model>/` folder, whichever model won the run.
 Delete only a folder the last line prints, and only when no model run is in progress (a push
 uploads its files before it registers the version):
 
@@ -95,7 +104,8 @@ gcloud storage rm -r --all-versions gs://$P-models/<folder>    # the folder as p
 ```
 
 On 2026-12-02 it printed one folder, `surge-forecast/ci-lightgbm/62549346f19742d9bde018608d421394/`
-(7 objects, 173 KiB, uploaded 2026-11-15 by the push that failed before #153).
+(7 objects, 173 KiB, uploaded 2026-11-15 by the push that failed before #153), deleted the same
+day; on 2026-12-03 the listing printed nothing.
 
 ### Apply (human only)
 

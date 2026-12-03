@@ -34,10 +34,14 @@ resource "google_secret_manager_secret_iam_member" "vm_sa_secret_viewer" {
 
 # #112, ADR-030: CI reads the DVC remote in this project. The identities live in
 # project 2 (#131), so the grant is made here, on the bucket only, read-only.
+# ci-writer is named once here: the reader grant below and the monitoring grant use it. The for_each keys
+# of ci_data_bucket_reader stay the two emails.
 locals {
+  ci_writer_email = "ci-writer@boston-resilience-twin-p2.iam.gserviceaccount.com"
+
   ci_reader_emails = [
     "ci-reader@boston-resilience-twin-p2.iam.gserviceaccount.com",
-    "ci-writer@boston-resilience-twin-p2.iam.gserviceaccount.com",
+    local.ci_writer_email,
   ]
 }
 
@@ -47,6 +51,24 @@ resource "google_storage_bucket_iam_member" "ci_data_bucket_reader" {
   bucket = google_storage_bucket.data.name
   role   = "roles/storage.objectViewer"
   member = "serviceAccount:${each.value}"
+}
+
+# #163, ADR-037 decisions 4 and 8: the monitor workflow (.github/workflows/monitor.yml) runs as ci-writer
+# and writes the monitoring outputs and decisions under monitoring/ (#169, #170). objectUser, not
+# objectCreator: monitoring/decisions/latest.json and a rerun of the same date replace objects, which
+# create alone cannot. Conditioned to objects under monitoring/, so the grant reaches nothing else in the
+# bucket (the DVC remote, forecasts, manifests). Reads and listing come from the objectViewer grant above.
+# The condition needs uniform bucket-level access, which the data bucket has.
+resource "google_storage_bucket_iam_member" "ci_writer_monitoring" {
+  bucket = google_storage_bucket.data.name
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:${local.ci_writer_email}"
+
+  condition {
+    title       = "monitoring-prefix-only"
+    description = "Create, replace and delete objects under monitoring/ only (#163, ADR-037)."
+    expression  = "resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.data.name}/objects/monitoring/\")"
+  }
 }
 
 # --- Model service runtime account (#161, ADR-038) ---------------------------

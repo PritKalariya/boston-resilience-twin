@@ -124,3 +124,17 @@ resource "google_service_account_iam_member" "ci_writer_act_as_serving" {
   role               = "roles/iam.serviceAccountUser"
   member             = "serviceAccount:${google_service_account.ci_writer.email}"
 }
+
+# --- CI writer: rollout reporting (ADR-042) ------------------------------------
+
+# One Cloud Logging entry per rollout, written by `gcloud logging write brt-deploy` in the deploy workflow.
+# roles/logging.logWriter holds logging.logEntries.create and nothing that reads or deletes logs. It is a
+# project-level grant, because the role cannot be limited to one log. It amends ADR-030's list of
+# ci-writer roles.
+resource "google_project_iam_member" "ci_writer_log_writer" {
+  project = var.project_id
+  role    = "roles/logging.logWriter"
+  member  = "serviceAccount:${google_service_account.ci_writer.email}"
+
+  depends_on = [google_project_service.project_2]
+}
