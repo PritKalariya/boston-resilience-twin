@@ -1,4 +1,4 @@
-# ADR-042: A retrain rolls its splits with the data manifest; the reference backtest keeps the fixed dates
+# ADR-043: A retrain rolls its splits with the data manifest; the reference backtest keeps the fixed dates
 
 - Status: accepted; amends ADR-027 (its fixed splits stay for the reference backtest, and a retrain rolls them) and, for retrains only, ADR-003 (model choice on the 2024 validation year, and observed weather in training)
 - Date: 2026-12-01
