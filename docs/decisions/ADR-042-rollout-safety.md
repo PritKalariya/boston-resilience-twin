@@ -128,7 +128,7 @@ The workflow cannot run before it is on main, `ci-writer` cannot be used elsewhe
 - `rollback` goes back one step at a time along `previous-revision` labels and never forward. A revision whose predecessor was deleted needs `--to-revision`.
 - `gcloud logging write` relies on the auth action exporting the credentials path gcloud reads (`CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE`); if it does not, the entry is a warning, not a failure, and a missing entry is the sign.
 - A push that changes only a Serving test or the README still builds and deploys the alias: cents and about 1 GB in `brt-images`, which has no cleanup policy (ADR-038).
-- Note (2026-12-03): `brt-images` now has a cleanup policy (#176, `Deployment/terraform-project2/artifact_registry.tf`): untagged images are deleted after 7 days, every tagged `brt-train` image and the 10 newest `brt-serving` images are kept. Tagged images are never deleted, so the repository still grows with each main run and each deploy (runbook, "Cleanup policy on `brt-images` (#176)").
+- Note (2026-12-04): `brt-images` now has a cleanup policy (#176, `Deployment/terraform-project2/artifact_registry.tf`): untagged images are deleted after 7 days, except that every `brt-train` image, tagged or not, and the 10 newest `brt-serving` images are kept. Training images and tagged serving images are never deleted, so the repository still grows with each main run and each deploy (runbook, "Cleanup policy on `brt-images` (#176)").
 - Google's statement that the default audience stays valid beside a custom one is documentation, not observed here. If the VM's calls fail after the apply, remove `custom_audiences` and deploy by dispatch with a token minted another way.
 
 ## Revisit when

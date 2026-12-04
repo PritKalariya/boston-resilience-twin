@@ -40,25 +40,28 @@ unless a KEEP rule also matches it; it runs about once a day, so a change takes 
 | Rule | Action | Matches |
 |---|---|---|
 | `delete-untagged-after-7-days` | DELETE | any untagged image older than 7 days |
-| `keep-tagged-training-images` | KEEP | every tagged `brt-train` image: each registry version records the digest of one, tagged with its commit |
+| `keep-training-images` | KEEP | every `brt-train` image, tagged or not: each registry version records the digest of one, and every deploy scores the fixture in that image (ADR-042, decision 4) |
 | `keep-recent-serving-images` | KEEP | the 10 newest `brt-serving` images, tagged or not: Cloud Run revisions run one by digest, and the live one can be untagged |
 
 An image becomes untagged when its tag is pushed again: a rerun of a main model run on the same
 commit (`brt-train`), or a second deploy of the same model version and commit (`brt-serving`). On
 2026-12-02 the repository held two untagged `brt-train` images that no registry version names, and
-one untagged `brt-serving` image that both live revisions run, which the KEEP rule protects.
+one untagged `brt-serving` image that both live revisions run, which the KEEP rule protects. The
+first pass on 2026-12-03 deleted the two `brt-train` images, before the training rule kept untagged
+ones too (#207 review, 2026-12-04).
 
 What it does not do:
 
-- **Tagged images are never deleted**, training or serving, so the total still grows: about
-  $0.025 a month with each main run (a `brt-train` image), and about 1 GB uncompressed with each
-  deploy (a `brt-serving` image tagged `v<version>-<commit12>`). 100 more main runs add about $2.50
-  a month.
-- **A rerun of a main model run** moves the commit's tag to the new image, so an earlier version's
-  recorded digest becomes untagged and is deleted 7 days later. So the policy keeps every digest a
-  version records only until such a rerun. Nothing reads a version's training image after the
-  push: re-scoring the champion loads its model files from the bucket in the current training
-  image, and serving runs `brt-serving`. Check what a version records with
+- **No training image is ever deleted**, and no tagged serving image, so the total still grows:
+  about $0.025 a month with each main run (a `brt-train` image, kept tagged or not), and about 1 GB
+  uncompressed with each deploy (a `brt-serving` image tagged `v<version>-<commit12>`). 100 more
+  main runs add about $2.50 a month.
+- **Why every training image is kept.** A rerun of a main model run on the same commit, by hand or
+  by `monitor.yml`'s retrain dispatch (#163), moves the commit's tag to the new image and leaves an
+  earlier version's recorded digest untagged. Every deploy pulls the version's own training image
+  to score the fixture (`deploy.yml`, `rollout.py expected`, ADR-042 decision 4), so deleting that
+  image would stop every later deploy of that version at "Score the fixture". Keeping untagged
+  training images costs the same $0.025 a month each. Check what a version records with
   `gcloud ai models list-version <model id> --region=us-east1 --project=boston-resilience-twin-p2 --format='value(versionId,containerSpec.imageUri)'`.
 - **A serving image older than the 10 newest** is not protected: rolling Cloud Run back to a
   revision that old fails once its untagged image is gone. Redeploy instead. Deploys can come

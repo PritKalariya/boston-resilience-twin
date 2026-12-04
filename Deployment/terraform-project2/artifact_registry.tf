@@ -24,14 +24,16 @@ resource "google_artifact_registry_repository" "images" {
     }
   }
 
-  # Every registry version records the digest of a training image tagged with
-  # its commit (model.yml, step_registry_push.py), so every tagged brt-train
-  # image is kept.
+  # Every brt-train image is kept, tagged or not. Each registry version records
+  # the digest of its training image (step_registry_push.py), and every deploy
+  # scores the fixture in that image (rollout.py expected, ADR-042 decision 4).
+  # A rerun on the same commit moves the commit's tag to the new image, so a
+  # version's image can be untagged and must still be kept.
   cleanup_policies {
-    id     = "keep-tagged-training-images"
+    id     = "keep-training-images"
     action = "KEEP"
     condition {
-      tag_state             = "TAGGED"
+      tag_state             = "ANY"
       package_name_prefixes = ["brt-train"]
     }
   }
