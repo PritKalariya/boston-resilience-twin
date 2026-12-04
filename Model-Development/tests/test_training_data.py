@@ -185,6 +185,13 @@ def test_the_run_data_version_is_the_manifests_sha256_or_the_git_dvc_locks(tmp_p
     assert D.run_data_version(fixed) == D.run_data_version(given)  # the data is the manifest's whatever the windows
 
 
+def test_the_shared_fixture_manifest_has_the_contracts_data_version():
+    # The same fixture and data_version.txt that Monitoring's grading test reads (#212), so a model's training
+    # data version and a forecast's live one are computed the same way.
+    expected = (H.FIXTURE_MANIFEST.parent / "data_version.txt").read_text(encoding="utf-8").strip()
+    assert D.read_manifest(H.FIXTURE_MANIFEST)["sha256"] == expected
+
+
 def test_a_file_that_is_not_a_manifest_is_refused(tmp_path):
     for text, message in [("not json", "cannot read the data manifest"),
                           ("[1, 2]", "is not a manifest/v1 data manifest")]:
