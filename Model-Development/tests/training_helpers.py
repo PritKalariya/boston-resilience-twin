@@ -7,6 +7,7 @@ dvc.lock and a training.csv in a temp folder, with the committed settings unless
 from __future__ import annotations
 
 import csv
+import json
 import sys
 from pathlib import Path
 
@@ -41,6 +42,8 @@ if not getattr(lgb.LGBMModel._process_n_jobs, "follows_omp", False):
 
 UNITS = ("Alpha", "Beta")
 MLFLOW_STORE: Path | None = None  # conftest.py's session store; write_repo uses it unless told otherwise
+# D5's data manifest fixture (docs/contracts, #159): as_of 2026-11-25, last_final_label_date 2026-11-22.
+FIXTURE_MANIFEST = Path(__file__).resolve().parents[2] / "docs" / "contracts" / "fixtures" / "manifests" / "2026-11-25.json"
 CATALOG = (
     "feature,group,source,coverage_start,history_rule,live_rule,use_in_model,note\n"
     "unit,key,test,2019-01-01,n/a,n/a,no,row key\n"
@@ -126,6 +129,22 @@ def write_repo(tmp_path: Path, label_frame: pd.DataFrame | None = None, feature_
             if value is not None:
                 writer.writerow([name, value, "", ""])
     return config
+
+
+def write_manifest(tmp_path: Path, last_final: str = "2026-09-28", as_of: str = "2026-10-01", **changes) -> Path:
+    """A data manifest in D5's fixture shape, in its canonical form, with its dates set for make_labels'
+    days (they end on 2026-09-30, so 09-29 and 09-30 stay provisional); changes replace other fields by
+    name (a value of None drops the field). Returns its path."""
+    data = json.loads(FIXTURE_MANIFEST.read_text(encoding="utf-8"))
+    data.update(as_of=as_of, last_final_label_date=last_final)
+    for name, value in changes.items():
+        if value is None:
+            data.pop(name, None)
+        else:
+            data[name] = value
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
+    return path
 
 
 def forecast_repo(tmp_path: Path, **changes: str) -> Path:

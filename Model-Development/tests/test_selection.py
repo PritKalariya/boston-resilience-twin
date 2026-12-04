@@ -9,6 +9,7 @@ from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -104,10 +105,18 @@ def test_the_charts_handle_a_baseline_without_a_model_and_a_row_without_cases(tm
     S.write_csv(rows, tmp_path / "comparison.csv")
     with open(tmp_path / "comparison.csv", encoding="utf-8", newline="") as handle:
         assert [r["model_size_bytes"] for r in csv.DictReader(handle)] == ["2048", "2048", ""]
-    S.write_comparison(rows, bar, MARGIN, tmp_path / "comparison.png")
-    S.write_confusion(entry("quiet", tp=0, fp=3, fn=0), False, tmp_path / "confusion.png")  # no surge: shares of 0
+    S.write_comparison(rows, bar, MARGIN, tmp_path / "comparison.png", "2024")
+    S.write_confusion(entry("quiet", tp=0, fp=3, fn=0), False, tmp_path / "confusion.png",  # no surge: shares of 0
+                      "2025-10-25 to 2026-10-24")
     for name in ("comparison.png", "confusion.png"):
         assert (tmp_path / name).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_a_chart_names_a_whole_year_by_its_year_and_a_rolling_window_by_its_days():
+    fixed = D.load_settings().splits["validation"]
+    assert S.window_label(fixed) == "2024"
+    rolling = D.rolling_windows(pd.Timestamp("2015-01-01"), pd.Timestamp("2026-11-23"), 30, 365)["validation"]
+    assert S.window_label(rolling) == "2025-10-25 to 2026-10-24"
 
 
 def test_a_slice_input_missing_from_the_features_is_named_before_pyarrow_reads_them(tmp_path):

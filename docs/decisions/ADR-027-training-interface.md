@@ -1,6 +1,7 @@
 # ADR-027: The training interface: frozen target, fixed splits, one prediction contract, a shared threshold and the seasonal baseline
 
-- Status: proposed
+- Status: accepted; amended by ADR-043 (a retrain given a data manifest rolls the splits; the fixed splits stay for the reference backtest)
+- Note (2026-12-01): the baseline table's validation row and the gate below predate #107, which leaves the 480 rows of 2024-01-01 to 01-20 unscored (no day-before forecast, ADR-003). On the scored rows the seasonal baseline's validation F1 is 0.1219 on 8,304 rows (379 surges), so the ADR-026 gate is 0.1719, not 0.1267 on 8,784 and 0.1767. The test row is unchanged, and point 2's table counts labeled days, so it holds too. Source: the locked selection `20261113T234855Z-selection` on data version `a719afeb` (`Model-Development/README.md`); D6 (#160) reran the training stage on later data versions with every metric equal.
 - Date: 2026-11-03
 - Owner: Pu1ni2
 - Phase: model

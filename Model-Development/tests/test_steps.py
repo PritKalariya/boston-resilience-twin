@@ -380,6 +380,70 @@ def test_gates_take_the_evaluate_steps_metrics(built, tmp_path):
     assert report["data_version"] == read(built.art / "metrics.json")["data_version"]
 
 
+# --- the rolling split (#168) --------------------------------------------------
+
+# The windows of a data manifest whose last final label day is 2026-09-28: the synthetic labels run to
+# 2026-09-30, so the last two days are provisional and in no split.
+ROLLING = {"train": ["2015-01-01", "2025-08-29"], "validation": ["2025-08-30", "2026-08-29"],
+           "test": ["2026-08-30", "2026-09-28"]}
+
+
+@pytest.fixture(scope="module")
+def rolling(tmp_path_factory):
+    """The pull, train and evaluate steps run once on a repo like built's, the training steps given a
+    data manifest: a retrain (#168). The pull step has no --manifest; D13 (#167) decides what it reads."""
+    root = tmp_path_factory.mktemp("rolling")
+    repo = Built(root, _repo(root), root / "artifacts")
+    manifest = H.write_manifest(root)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv("MLFLOW_TRACKING_URI", raising=False)
+        patch.delenv("GITHUB_SHA", raising=False)
+        assert s_pull.main(repo.args()) == 0
+        for step in (s_train, s_evaluate):
+            assert step.main([*repo.args(), "--manifest", str(manifest)]) == 0
+    return repo, manifest
+
+
+def test_a_rolling_run_trains_the_baseline_and_the_candidates_on_the_manifests_windows(rolling):
+    repo, _ = rolling
+    runs = repo.settings().runs_dir
+    for model in ("seasonal", "logreg", "lightgbm"):
+        run = read(runs / C.run_id(model) / "run.json")
+        assert run["settings"]["splits"] == ROLLING and run["settings"]["split_policy"] == "rolling"
+        assert run["settings"]["manifest"]["last_final_label_date"] == "2026-09-28"
+        frame = pd.read_parquet(runs / C.run_id(model) / "predictions.parquet")
+        for split in ("validation", "test"):
+            days = pd.to_datetime(frame.loc[frame["split"] == split, "date"])
+            assert (days.min(), days.max()) == (pd.Timestamp(ROLLING[split][0]), pd.Timestamp(ROLLING[split][1]))
+    assert read(repo.art / "evaluation.json")["winner"] in ("logreg", "lightgbm")
+    assert read(repo.art / "bias" / "bias.json")["splits"] == ["validation"]
+
+
+def test_the_gates_and_the_reload_check_run_unchanged_on_a_rolling_split(rolling, tmp_path):
+    repo, manifest = rolling
+    code = G.main(["--metrics", str(repo.art / "metrics.json"), "--out", str(tmp_path / "report.json")])
+    assert code in (0, 1) and read(tmp_path / "report.json")["decision"] in ("promote", "keep_champion", "blocked")
+    assert s_reload.main([*repo.args(), "--manifest", str(manifest)]) == 0
+    assert read(repo.art / "reload_check.json")["rows"] == 365 * len(UNITS)  # the rolling validation year
+
+
+def test_a_step_without_the_runs_manifest_stops_before_reading_other_days(rolling, capsys):
+    repo, _ = rolling
+    assert s_evaluate.main(repo.args()) == 2  # training.csv's dates, not the ones the runs were trained on
+    assert "pass the --manifest it was trained with" in capsys.readouterr().err
+    assert s_reload.main(repo.args()) == 2
+    assert "pass the --manifest it was trained with" in capsys.readouterr().err
+
+
+def test_the_rescore_step_hands_the_manifest_to_the_registry(rolling, monkeypatch):
+    repo, manifest = rolling
+    calls = []
+    monkeypatch.setattr(C, "registry_main", lambda args, what: calls.append(args))
+    assert s_rescore.main([*repo.args(), "--manifest", str(manifest)]) == 0
+    assert calls[0][:4] == ["--training-config", str(repo.config), "--manifest", str(manifest)]
+    assert "rescore" in calls[0]
+
+
 def test_reconciliation_failure_is_caught_here():
     groups = {"lower": {"positives": 6, "true_positives": 3}, "higher": {"positives": 4, "true_positives": 2}}
     excluded = {"Harbor Islands": {"positives": 0, "true_positives": 0, "reason": "ungrouped"}}
