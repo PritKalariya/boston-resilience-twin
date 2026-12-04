@@ -15,7 +15,7 @@
 5. Unless the decision is `forced`: a `model.yml` run on main in progress, or an earlier retrain's cooldown (the newest earlier dispatched decision's `cooldown_until` is after today), means no dispatch. A decision's own `cooldown_until` is the cooldown its retrain opens, so it never blocks itself.
 6. Otherwise one dispatch, with `reason` (`decision <date>: <reasons>`) and `manifest` (`gs://boston-resilience-twin-data/manifests/<as_of>.json`, or empty before the first manifest).
 
-`model.yml` records both inputs in its job summary ("Dispatched run") and in `artifacts/dispatch.json` (`reason`, `manifest`, `dispatched_by`), before any step that can fail. Training does not read the manifest yet; the rolling split will.
+`model.yml` records both inputs in its job summary ("Dispatched run") and in `artifacts/dispatch.json` (`reason`, `manifest`, `dispatched_by`), before any step that can fail. The run trains on that manifest's labels and features, checked by md5, and its sha256 is the run's data version ([Training data: a manifest or the git dvc.lock](model-ci.md#training-data-a-manifest-or-the-git-dvclock-167-adr-045), ADR-045); with `split_policy` `rolling` its windows roll too (ADR-043).
 
 ### Run it by hand
 

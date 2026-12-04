@@ -12,6 +12,7 @@
 
 ```bash
 gh workflow run model.yml --ref main
+gh workflow run model.yml --ref main -f reason="<why>" -f manifest=gs://boston-resilience-twin-data/manifests/<as_of>.json   # a retrain on that evening's data, as monitor.yml sends it
 ```
 
 ```bash
@@ -19,7 +20,28 @@ gh run list --workflow model.yml --branch main --limit 5       # newest first: s
 gh run list --workflow model.yml --event pull_request --limit 3
 ```
 
-A pull request run takes about 3 minutes (2 m 53 s on run 43782266734) and a main run about 5 (5 m 26 s on run 43781040573); a run is stopped after 30 minutes. The pipeline starts only when a changed file is under `Model-Development/`, or is `model.yml`, `.github/scripts/in_image.sh`, `Data-Pipeline/dvc.lock` or `Data-Pipeline/config/feature_catalog.csv`. A pull request that only edits `Model-Development/README.md` still runs it.
+A pull request run takes about 3 minutes (2 m 53 s on run 43782266734) and a main run about 5 (5 m 26 s on run 43781040573); a run is stopped after 30 minutes. The pipeline starts only when a changed file is under `Model-Development/`, or is `model.yml`, `.github/scripts/in_image.sh`, `.github/scripts/pull_training_data.py`, `Data-Pipeline/dvc.lock` or `Data-Pipeline/config/feature_catalog.csv`. A pull request that only edits `Model-Development/README.md` still runs it.
+
+### Training data: a manifest or the git dvc.lock (#167, ADR-045)
+
+The step "Pull the training data" runs `.github/scripts/pull_training_data.py` on the runner. It fetches the two files training reads and decides the run's data version:
+
+- **A dispatch with `manifest`** trains on that manifest's labels and features, whatever the setting says.
+- **Otherwise `DATA_SOURCE`** in `model.yml` (the `pipeline` job's `env`) decides:
+  - `manifest`, the committed value: `gs://boston-resilience-twin-data/manifests/latest.json`, which must be byte-identical to the dated file of its `as_of`.
+  - `dvc_lock`: a `dvc pull` of the two files the git `Data-Pipeline/dvc.lock` names. This is the reference backtest (ADR-043): set it in a pull request to run that backtest, or to test a new `dvc.lock` with a new model input that no evening run has built yet, and set it back before merging.
+- **Before go-live**, while `manifests/` holds no file, `manifest` falls back to the git `dvc.lock`. Once any manifest exists, a missing `latest.json` fails the run instead.
+
+From a manifest, each file is downloaded from its `content_path`, which must be the md5's object in the DVC remote of `.dvc/config`. Its md5 and size are checked before it replaces the file training reads. The manifest's bytes go to `artifacts/manifest.json`, and pull data, train, evaluate, the re-score and the reload check get `--manifest artifacts/manifest.json`. The data version in `data_version.txt`, `run.json`, the gate report and the registry's `metadata.json` and labels is then `sha256:` plus the sha256 of those bytes, the same value as the live `data_version` of that evening's forecasts. From the git lock it stays the sha256 of `dvc.lock`. The job summary's "Training data" line says which, for example `the manifest gs://boston-resilience-twin-data/manifests/<as_of>.json, data version sha256:...` or `no manifest exists yet, so the git dvc.lock`.
+
+Check what a run would pull, from a laptop with application default credentials:
+
+```bash
+gcloud storage ls gs://boston-resilience-twin-data/manifests/            # "One or more URLs matched no objects" before go-live
+gcloud storage cat gs://boston-resilience-twin-data/manifests/latest.json | jq '.as_of, .files.labels.md5, .files.features.md5'
+```
+
+On 2026-12-04 the first printed `One or more URLs matched no objects`: no evening run had written a manifest yet, so every run still trained on the git `dvc.lock`.
 
 ### The `model-ci` required check
 
@@ -57,7 +79,11 @@ On run 43781040573 the first command prints the three jobs, each with a check ma
 Slack says "pipeline failed" and names the step. Look at that step's log first. Every run stops at its first failed step.
 
 - **Authenticate to Google Cloud** (`ci-reader` on pull requests and branches, `ci-writer` on main only): a fork pull request has no token and fails here by design. Otherwise the Workload Identity provider or the identity's grant in project 2 (#131, ADR-030) changed; do not work around it in the workflow.
-- **Pull the training data (DVC)**: an error such as `Anonymous caller does not have storage.objects.get access ... 401` means the identity cannot read the bucket in project 1; `::error::<file> is missing or empty` means the pull wrote nothing. On a laptop, `dvc status -c Data-Pipeline/data/processed/labels.parquet Data-Pipeline/data/processed/features.parquet` prints `Cache and remote 'gcs' are in sync.` when the commit's data is on the remote; if not, the data was never pushed (`dvc_push.py`, [Versioned data (DVC)](dvc.md#versioned-data-dvc)).
+- **Pull the training data**: the `::error::` line names the cause.
+  - `... does not exist`, `latest.json is not byte-identical to ...` or `... is not the DVC remote's object for its md5`: the manifest is missing or broken. Read it with the `gcloud storage cat` line above. A broken manifest comes from the evening run (#162), so fix it there and dispatch again; never edit a manifest in the bucket.
+  - `<name>: the downloaded file has md5 ... but the manifest lists ...` or `... does not exist in the DVC remote`: the object the manifest names is not the file the evening run uploaded. Training never sees it. Do not work around it with `DATA_SOURCE` `dvc_lock` on main; tell the evening run's owner.
+  - An error such as `Anonymous caller does not have storage.objects.get access ... 401` means the identity cannot read the bucket in project 1.
+  - `<file> is missing or empty after the pull`, or `dvc pull of the labels and features failed`, is the git lock's path. On a laptop, `dvc status -c Data-Pipeline/data/processed/labels.parquet Data-Pipeline/data/processed/features.parquet` prints `Cache and remote 'gcs' are in sync.` when the commit's data is on the remote; if not, the data was never pushed (`dvc_push.py`, [Versioned data (DVC)](dvc.md#versioned-data-dvc)).
 - **Build the training image**: the Dockerfile installs `requirements.txt` with `-c requirements.lock` (#155), so a pin in `requirements.txt` that conflicts with the lock fails `pip install`; `pip check` found an inconsistent package set; or `gates.py --validate-config` failed because `gates.csv` or `poverty_groups.csv` changed without its sha256. Reproduce on a laptop:
 
   ```bash
@@ -67,7 +93,7 @@ Slack says "pipeline failed" and names the step. Look at that step's log first. 
 
   The second prints `18 gate settings loaded` and both sha256 values, and exits 0.
 - **Check the image against the lock** (the step right after the build): the built image's `pip freeze` differs from `Model-Development/requirements.lock`, so the step prints the `diff` (`<` is the lock, `>` the image) and `::error::the image's pip freeze differs from Model-Development/requirements.lock`, and fails. A package in the image that the lock lacks, a lock line the image lacks, and a version pip installed differently all fail it; on a passing run it prints `image matches the lock: 95 packages` (run 43781040573). Reproduce and fix it with [Training image package lock (#111)](training.md#training-image-package-lock-111): [check an image against the lock](training.md#training-image-package-lock-111), and change a package only there, in the same PR as the `requirements.txt` change.
-- **A step** (`Check the data`, `Train`, `Evaluate`, `Reload check`) printed `error: ...` and exited 2. Run the chain from the README on the same data version: `pull_data` stops on a file that is missing or not parquet, `train` on a model that failed or an input whose missing share moved ([Training interface (#106, ADR-027)](training.md#training-interface-106-adr-027)), `evaluate` on a run trained on another data version, `reload_check` when the reloaded model scores differently from training.
+- **A step** (`Check the data`, `Train`, `Evaluate`, `Reload check`) printed `error: ...` and exited 2. Run the chain from the README on the same data version: `pull_data` stops on a file that is missing or not parquet, or whose md5 is not the manifest's, `train` on a model that failed or an input whose missing share moved ([Training interface (#106, ADR-027)](training.md#training-interface-106-adr-027)), `evaluate` on a run trained on another data version, `reload_check` when the reloaded model scores differently from training.
 - **A registry step** (`Re-score the champion`, `Registry push`, `Set champion`; main only) printed `error: ...` and exited 2. On main these run with `--require-access`, so project 2 refusing the first call (no access) fails the step, where on a laptop the same call skips; a 401 or 403 after the first call answered fails it on every ref. The push also fails on main without `GITHUB_SHA` or without the registry digest of the image. The causes and fixes (a missing role, the Vertex AI service agent's grant, a push that failed after uploading, a promotion that failed partway, a champion that no longer loads) are in [Model registry (#111, ADR-006)](training.md#model-registry-111-adr-006). These steps run only on main: reproduce them from a laptop with the command in that section, never by adding the credentials flag to the chain in the README.
 
 ### Find the image a run pushed
