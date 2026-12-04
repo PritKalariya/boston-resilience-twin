@@ -34,6 +34,8 @@ What #162 has to settle:
    - It starts after the 18:00 cutoff, so it is an evening run with #160's as-of date.
    - A VM that is off at 18:05 runs no evening run that day (`run_immediately` is off). A manual trigger before midnight Boston is still that evening's run; after midnight it is back-dated and publishes nothing.
 
+     Note (2026-12-03): the first sentence is wrong. `run_immediately` has no effect on a DAG with a `start_date`, and with catchup off Airflow 3.3.2 still starts the newest tick a DAG missed (`airflow/timetables/trigger.py`, lines 97 to 106). So a VM that is off at 18:05 starts that evening's run as soon as its scheduler is up, and a DAG unpaused before 18:05 starts the previous evening's run. That run keeps its `run_after`, so it counts as that evening's run. #162 part 3 holds it to the rule above: `live_evening()` in `daily_pipeline.py` skips the evening tasks of a run that started at or after 00:00 Boston on the forecast day. A run that had ended starts again when a task of it is cleared, so a rerun after midnight publishes nothing either. Runbook: "The evening run", "Turning it on" step 4, "A missed evening" and "A rerun".
+
 2. **The live switch.** The evening tasks run, and `daily_pipeline` has its schedule, only where `BRT_EVENING_RUN=1`:
    - That is airflow-vm only. Its startup script renders the line into `.env` (this ADR amends ADR-034 for it), and `docker-compose.yaml` passes it into the Airflow containers, as 0 where `.env` lacks it.
    - Anywhere else (a laptop, CI, a grader), `daily_pipeline` is triggered by hand, each evening task skips with a log line, and `push_data` keeps skipping without bucket access. So `daily_pipeline` still runs with no cloud at all, and a laptop with the DAG unpaused never starts a full build on its own.
@@ -122,6 +124,8 @@ What #162 has to settle:
 - **Manual triggers and reruns.**
   - A manual trigger before 18:00 Boston is not an evening run: no rows, no manifest, no forecast.
   - A rerun of an evening replaces its manifest, `data_version` and forecast file. Readers key on `issued_at_utc` and `data_version`, as `forecast-file.md` says.
+
+    Note (2026-12-03): only a rerun that starts before 00:00 Boston on the forecast day (decision 1's note).
 - **Containers.** `docker-compose.yaml` mounts `docs/contracts/` read-only into the Airflow services and passes `BRT_EVENING_RUN`. `Data-Pipeline/requirements.txt` pins the four packages the evening run imports (`google-auth`, `google-cloud-storage`, `jsonschema`, `requests`) at the Airflow constraints' versions, which the image already had. The code sync (ADR-040) rebuilds and recreates the stack after that merge.
 - **Terraform.** `startup.sh` changes, so the instance's `startup-script` metadata changes in place, and the running VM does not rerun it. After the apply, the runbook's closing commands under "Rotation" rerun it and recreate the stack when `.env` was rewritten. The containers get the switch once that and the first 17:00 sync after the merge, which brings the compose change, have both run (runbook, "The evening run"). Until then the evening tasks skip, and `forecast_check`, once unpaused, alerts at 20:00.
 - **No cloud elsewhere.** No laptop, CI or grader run of `daily_pipeline` needs the cloud: without the switch every evening task skips, and `daily_pipeline` never runs on its own. `forecast_check` starts paused and stays paused off the VM.

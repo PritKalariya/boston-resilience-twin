@@ -232,6 +232,8 @@ All four services (postgres, airflow-apiserver, airflow-scheduler, airflow-dag-p
 sudo systemctl start brt-code-sync.service
 ```
 
+**A start after a missed 18:05 runs that evening at once**, when `daily_pipeline` is unpaused. It publishes only if it started before midnight Boston ("A missed evening" under "The evening run").
+
 ### Open the UI (laptop)
 
 The API server listens on the VM's `127.0.0.1:8080` only, and no firewall rule opens 8080. Open a tunnel and leave its terminal running:
@@ -308,18 +310,33 @@ Without it, they read `None` and `Never, external triggers only`. The dag proces
 
 **Turning it on, once.** The switch needs two things on the VM, and a recreate after both:
 - the `docker-compose.yaml` that passes it into the containers, which the first 17:00 code sync after the merge pulls, before it recreates the stack;
-- a `.env` that has it. The running VM does not rerun its startup script after a Terraform apply.
+- a `.env` that has it. A VM that is running at the Terraform apply does not rerun its startup script; a VM that is stopped then renders `.env` at its next boot.
 
 So after the merge and the apply:
-1. With no `daily_pipeline` run queued or running, run the closing commands under "Rotation". They rerun the startup script and recreate the stack if `.env` was rewritten, and a recreate kills a task that is running. Both of these must print `No data found` first:
+1. Only if the VM was running at the apply: with no `daily_pipeline` run queued or running, run the closing commands under "Rotation". They rerun the startup script and recreate the stack if `.env` was rewritten, and a recreate kills a task that is running. Both of these must print `No data found` first:
 
    ```bash
    cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags list-runs daily_pipeline --state running
    cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags list-runs daily_pipeline --state queued
    ```
 
-2. Once step 1 and that 17:00 sync have both run, in either order, run the check above. It prints the 18:05 rows.
-3. Unpause `daily_pipeline` and `forecast_check` ("Run a DAG from the CLI" below).
+2. Before that 17:00 sync, pause `daily_pipeline` (pausing a paused DAG changes nothing). The sync's recreate gives it the 18:05 schedule, and an unpaused DAG would then start the previous evening's run at once (step 4):
+
+   ```bash
+   cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags pause daily_pipeline
+   ```
+
+3. Once step 1, when needed, and that 17:00 sync have both run, run the check above. It prints the 18:05 rows.
+4. Unpause each DAG after its own time that day ("Run a DAG from the CLI" below). With catchup off, Airflow 3.3.2 starts the newest tick a DAG missed as soon as it is unpaused (`airflow/timetables/trigger.py`, lines 97 to 106):
+   - **`daily_pipeline` from 18:05 to midnight Boston.** It starts that evening's run at once. Unpaused earlier, it starts the previous evening's run if it missed it. That run publishes nothing, since it started after midnight, but it is still a full build: it delays the 18:05 run (`max_active_runs` is 1), and if it is still going at 17:00, the code sync waits until the next 17:00 and alerts.
+   - **`forecast_check` after 20:00.** Unpaused earlier, it runs the previous evening's check if it missed it: it looks for today's forecast file and alerts when there is none.
+
+   Before each unpause, check the run it would start. `daily_pipeline` must show that evening's 18:05 and `forecast_check` that evening's 20:00. Both print UTC: in winter 23:05, and 01:00 the next day; in summer 22:05, and 00:00 the next day.
+
+   ```bash
+   cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags next-execution daily_pipeline --field run_after
+   cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags next-execution forecast_check --field run_after
+   ```
 
 **Turning it off.** The switch has no off value. Pause both DAGs, since `forecast_check` would otherwise alert every night:
 
@@ -327,6 +344,8 @@ So after the merge and the apply:
 cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags pause daily_pipeline
 cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags pause forecast_check
 ```
+
+To turn it back on, unpause them as in step 4 of "Turning it on": `daily_pipeline` from 18:05 to midnight Boston, `forecast_check` after 20:00.
 
 Do not trigger `daily_pipeline` while it is paused. Airflow 3.3.2 starts a queued run only for an unpaused DAG (`models/dagrun.py`, line 725), so the run stays `queued`, and a queued run makes the 17:00 code sync wait and alert every night (ADR-040). A trigger runs only while `daily_pipeline` is unpaused; then, with the switch at `1`, a trigger from 18:00 to midnight Boston publishes that evening's forecast. Removing the switch takes a PR that drops it from `startup.sh`, an apply, and then the closing commands under "Rotation". Stopping the VM ([Stop the VM when idle](project-1-terraform.md#stop-the-vm-when-idle)) also stops the evening run.
 
@@ -336,12 +355,17 @@ Do not trigger `daily_pipeline` while it is paused. Airflow 3.3.2 starts a queue
   - `score_forecast`, which calls `brt-model`'s `/predict` and writes `forecasts/<forecast_date>.parquet`;
   - `evening_summary`, which posts one Slack message.
 
-  They do not wait for `push_data` or the reports, so a failed report does not stop the forecast. Each skips outside the full build's evening run. On the VM a lost bucket fails `push_data` instead of skipping.
+  They do not wait for `push_data` or the reports, so a failed report does not stop the forecast. Each skips outside the full build's evening run, and in one that started at or after midnight Boston ("A missed evening"). On the VM a lost bucket fails `push_data` instead of skipping.
 - **Alerts.**
   - A failed task alerts Slack.
   - At 20:00, `forecast_check` fails, and so alerts, when tomorrow's forecast file is not in the bucket. When tonight's run is still queued or running, the alert says so: let it end before you rerun the evening.
   - A summary that Slack refuses is only a warning in the task log, since the forecast is already published.
-- **A missed evening.** A VM that is off at 18:05 runs no evening run that day. A manual trigger before midnight Boston is still that evening's run; after midnight it publishes nothing.
+- **A missed evening.** A VM that is off at 18:05 starts that evening's run as soon as its scheduler is up, when `daily_pipeline` is unpaused: Airflow starts the newest tick it missed, and only that one, since catchup is off.
+  - Started before midnight Boston, the run publishes that evening's forecast, late.
+  - Started at or after midnight, its evening tasks skip with a log line naming the run's start, so nothing is published. The full build still runs and pushes the data.
+
+  A manual trigger before midnight is that evening's run too; after midnight it publishes nothing.
+- **A rerun.** Clearing a task of a run that has ended starts the run again, and the midnight rule applies to that new start, so rerun a failed evening before midnight Boston. Clearing a task while the run is still going keeps the run's start (Airflow 3.3.2, `clear_task_instances` in `models/taskinstance.py`).
 
 ### Run a DAG from the CLI
 
