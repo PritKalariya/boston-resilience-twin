@@ -75,7 +75,7 @@ A grant to a teammate in `project_admins` who has never signed in to Google Clou
 cd Deployment/terraform-project2 && terraform output
 ```
 
-Six values: `ci_reader_email`, `ci_writer_email`, `image_repository`
+It prints `ci_reader_email`, `ci_writer_email`, `image_repository`
 (`us-east1-docker.pkg.dev/boston-resilience-twin-p2/brt-images`), `model_bucket`, `project_number`
 (`570429679915`) and `workload_identity_provider`
 (`projects/570429679915/locations/global/workloadIdentityPools/github/providers/github-oidc`).
@@ -87,7 +87,8 @@ service `agent_runtime_email` and `agent_service_url` (#173, below).
 ### The agent service (#173)
 
 Part 2 of #173 adds the agent service of ADR-044: `agent.tf` in this config, and two grants in
-`Deployment/terraform/iam.tf` (project 1).
+`Deployment/terraform/iam.tf` (project 1). Unlike the rest of this file, the commands in this
+subsection have not been run yet: the check needs the apply, and the teardown is human only.
 
 | Project | Resource | For |
 |---|---|---|
@@ -99,9 +100,11 @@ Part 2 of #173 adds the agent service of ADR-044: `agent.tf` in this config, and
 | 1 | `roles/storage.objectViewer` on the data bucket for `brt-agent` | Reading the forecast, the manifest, the forecast rows file and the monitoring files |
 | 1 | `roles/storage.objectUser` for `brt-agent`, conditioned to `forecasts/*.brief.json` | Writing and replacing the brief |
 
-**Apply project 2 first** ("Apply (human only)" above), then project 1
-([Project 1 infrastructure, Apply](project-1-terraform.md#apply)): the project 1 grants name the
-account project 2 creates. Each plan adds only its project's rows above and changes nothing else.
+**Kirtan, the project 2 owner, applies project 2 first** ("Apply (human only)" above). Creating the
+custom role `geminiCaller` needs `iam.roles.create`, which no role of the project 2 admins holds
+(ADR-036 left `roles/iam.roleAdmin` out). **Then Prit applies project 1**
+([Project 1 infrastructure, Apply](project-1-terraform.md#apply)), because the project 1 grants name
+the account project 2 creates. Each plan adds its project's rows above.
 
 **Check** (needs read access to project 2):
 
@@ -118,11 +121,17 @@ Until a deploy puts the agent's image on it, the service runs the placeholder im
 
 - **Idle:** $0. The service scales to zero and bills CPU only while a request is served; the account,
   the role and the grants are free.
-- **Per evening,** once the evening run calls it (part 3): one request. Gemini costs about 1.3 cents at
-  the 2027 price, and at most about 35 cents if every call the daily cap allows is used. Cloud Run's
-  share stays inside its free tier.
+- **Per evening,** once the evening run calls it (part 3): one request. Gemini costs about 1.3 cents,
+  and at most about 35 cents if every call the daily cap allows is used. Both are at the standard price
+  for `gemini-3.8-flash` at the `global` endpoint (`Agents/config/brief.csv`), which starts on
+  January 1, 2027: $1.50 per million input tokens and $7.50 per million output tokens, thinking
+  included. Through December 31, 2026 an introductory $0.75 and $3.75 applies
+  ([Vertex AI pricing](https://cloud.google.com/vertex-ai/generative-ai/pricing), read 2026-12-04).
+  Cloud Run's share stays inside its free tier.
 - **Per deploy:** one image of about 110 MB compressed in `brt-images`, about 1 cent a month while it
-  is kept (the repository's rate is in "Cost before you apply").
+  is kept (the repository's rate is in "Cost before you apply"). The size is the runtime image that
+  `Agents/README.md` builds, measured on 2026-12-04: `docker save agents | wc -c` gave 109,448,192
+  bytes, with Docker Desktop's containerd image store, which saves the layers compressed.
 
 **Tear down only the agent (human only).** Project 1 first, so no grant is left naming a deleted account:
 
