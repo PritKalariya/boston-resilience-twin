@@ -1,0 +1,17 @@
+# Build context for Monitoring/Dockerfile: the repository root, minus everything the Dockerfile does not copy.
+# BuildKit uses this file in place of any root .dockerignore, so the other images' contexts are unaffected.
+*
+!Monitoring/requirements.txt
+!Monitoring/requirements-test.txt
+!Monitoring/src
+!Monitoring/tests
+!docs/contracts/schemas
+!docs/contracts/fixtures/monitoring
+!docs/contracts/fixtures/manifests
+!.github/workflows/monitor.yml
+!.github/workflows/model.yml
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.gitkeep
+**/gha-creds-*.json

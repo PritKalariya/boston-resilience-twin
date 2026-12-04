@@ -1,0 +1,6 @@
+# Test-only packages, installed in the `test` stage on top of requirements.txt. pytest and pytest-cov are
+# the versions in the Airflow test image, as in .github/component-template. PyYAML reads monitor.yml and
+# model.yml in the workflow tests; the version is Model-Development/requirements.lock's.
+pytest==9.1.1
+pytest-cov==7.1.0
+PyYAML==6.0.3

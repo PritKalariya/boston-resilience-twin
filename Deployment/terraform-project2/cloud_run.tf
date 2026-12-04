@@ -20,13 +20,18 @@ locals {
     model = {
       name          = "brt-model"
       max_instances = 2
+      # One fixed string per service, so CI can mint its ID token before the deploy and present it on the
+      # tagged candidate URL, whose address does not exist yet (ADR-042 decision 3). The default URL
+      # audience stays valid beside it, which airflow-vm-sa's calls rely on.
+      custom_audience = "brt-model-rollout"
       env = {
         SERVING_ROUTES = "model"
       }
     }
     web = {
-      name          = "brt-web"
-      max_instances = 1
+      name            = "brt-web"
+      max_instances   = 1
+      custom_audience = "brt-web-rollout"
       env = {
         SERVING_ROUTES = "web"
         FORECASTS_ROOT = "gs://${var.data_bucket_name}/forecasts"
@@ -56,6 +61,7 @@ resource "google_cloud_run_v2_service" "serving" {
   # The teardown must work (runbook): a service is recreated by the deploy script.
   deletion_protection = false
   ingress             = "INGRESS_TRAFFIC_ALL"
+  custom_audiences    = [each.value.custom_audience]
 
   template {
     service_account = google_service_account.brt_serving.email
@@ -99,20 +105,23 @@ resource "google_cloud_run_v2_service" "serving" {
     }
   }
 
-  # Latest revision, 100 percent. D12 decides rollouts, and must add `traffic` to ignore_changes
-  # before it splits traffic (ADR-038).
+  # The first state only: latest revision, 100 percent. After that Serving/scripts/rollout.py owns the
+  # traffic, so `traffic` is in ignore_changes below, as ADR-038 decision 6 required before any rollout
+  # (ADR-042).
   traffic {
     type    = "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
     percent = 100
   }
 
-  # Exactly what Serving/scripts/deploy.py changes: the image, the template labels (model-version and
-  # git-commit) and the revision name Cloud Run gives, plus the client fields the Admin API sets.
+  # Exactly what Serving/scripts/deploy.py and rollout.py change: the image, the template labels
+  # (model-version and git-commit), the revision name, the traffic split (ADR-038 decision 6 said D12 must
+  # add `traffic` here before it moves traffic; ADR-042 does) plus the client fields the Admin API sets.
   lifecycle {
     ignore_changes = [
       template[0].containers[0].image,
       template[0].labels,
       template[0].revision,
+      traffic,
       client,
       client_version,
     ]
@@ -121,8 +130,9 @@ resource "google_cloud_run_v2_service" "serving" {
   depends_on = [google_project_service.run]
 }
 
-# brt-model is not public: only the Airflow VM's service account (project 1) may call it. Project
-# admins hold roles/run.admin (ADR-036), which can invoke.
+# brt-model is not public: the Airflow VM's service account (project 1) may call it, project admins hold
+# roles/run.admin (ADR-036), which can invoke, and ci-writer's project-level roles/run.developer holds
+# run.routes.invoke (ADR-042), which is how the smoke test calls the tagged candidate URL.
 resource "google_cloud_run_v2_service_iam_member" "model_invoker" {
   project  = var.project_id
   location = var.region

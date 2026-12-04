@@ -38,7 +38,8 @@ def step(steps, name_start: str) -> dict:
 def test_stub_outcome_is_gone():
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "STUB_OUTCOME" not in text and "stub_outcome" not in text.replace("stubs", "")
-    assert yaml.safe_load(text)[True]["workflow_dispatch"] is None  # no inputs
+    # The only dispatch inputs are the retrain's reason and manifest (#163); Monitoring/tests checks them.
+    assert set(yaml.safe_load(text)[True]["workflow_dispatch"]["inputs"]) == {"reason", "manifest"}
 
 
 def test_permissions_are_read_only_except_the_token_of_the_pipeline_job(workflow):
@@ -142,6 +143,19 @@ def test_the_failed_step_names_slack_gets_are_real_step_names(steps):
     for named in re.findall(r'check "([^"]+)"', notify):
         assert any(n.startswith(named) for n in names), named
     assert "--failed-step" in notify and "--gates-exit" in notify
+
+
+def test_each_failed_step_check_reads_its_own_steps_outcome(steps):
+    """Each `check "<step>" "$VAR"` in Notify Slack reads that step's outcome, and every step with an id is
+    checked, in step order: a step left out would reach Slack as "unknown (see the run)" when it fails."""
+    notify = step(steps, "Notify Slack")
+    names = [s.get("name", "").replace(" (main only)", "") for s in steps]
+    checks = re.findall(r'check "([^"]+)" "\$(\w+)"', notify["run"])
+    for named, var in checks:
+        target = steps[next(i for i, n in enumerate(names) if n.startswith(named))]
+        assert notify["env"].get(var) == "${{ steps.%s.outcome }}" % target["id"], named
+    checked = [steps[next(i for i, n in enumerate(names) if n.startswith(named))]["id"] for named, _ in checks]
+    assert checked == [s["id"] for s in steps if "id" in s], "every step with an id, in step order"
 
 
 # --- Google credentials only in the three main-only registry steps (ADR-035) --------------------

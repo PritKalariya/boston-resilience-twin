@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Build the model service image from the production model and deploy it to both Cloud Run services (#161, ADR-038).
 
-  python Serving/scripts/deploy.py [--version <id>] [--dry-run] [--keep <dir>]
+  python Serving/scripts/deploy.py [--version <id>] [--dry-run] [--keep <dir>] [--no-traffic --tag <tag>]
 
 Steps: (1) refuse a tree with uncommitted changes under what the image copies, and a HEAD that is not the tip of
 origin/main (git fetch, then HEAD must equal FETCH_HEAD; --dry-run only warns), (2) resolve the registry version
 (the `production` alias, or --version), (3) download the files its metadata.json lists and check every sha256,
 (4) put model.joblib and metadata.json in one folder, (5) --dry-run stops here, (6) docker build, (7) docker push
 and read the digest, (8) point both services at the image digest, (9) print each service's URL and revision.
+
+With --no-traffic (#166, ADR-042) step 8 keeps every service's traffic on the revision serving it and gives the
+new revision none; --tag then names that revision (the workflow uses `candidate`), and step 9 prints its tagged
+URL. Serving/scripts/rollout.py smoke-tests that URL and moves the traffic.
 
 It runs on a host with only google-auth and requests (Serving/requirements-deploy.txt) and the docker CLI. It
 never calls gcloud and imports nothing from Model-Development: registry.py imports training_data, which imports
@@ -32,9 +36,13 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
+
+import cloudrun
+from cloudrun import COMMIT_LABEL, PREVIOUS_LABEL, RUN_API, VERSION_LABEL, CloudRun, DeployError, pages
 
 HERE = Path(__file__).resolve()
 # The repository root in a checkout (Serving/scripts/deploy.py), or /app in the test image, which holds
@@ -47,22 +55,11 @@ CLEAN_PATHS = ("Serving", "docs/contracts/schemas", "Frontend", "Model-Developme
 
 VERTEX_SCOPES = ("https://www.googleapis.com/auth/cloud-platform",)
 STORAGE = "https://storage.googleapis.com/storage/v1"
-RUN_API = "https://run.googleapis.com/v2"
 REQUEST_TIMEOUT_SECONDS = 60
-OPERATION_TIMEOUT_SECONDS = 600
-POLL_SECONDS = 5
 
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 FILES_FOLDER = re.compile(r"files gs://([^/\s]+)/(\S+?)/ \(metadata\.json\)")  # the push's version description
 REGISTRY_SETTINGS = ("project", "region", "model_display_name", "model_bucket", "serving_image", "alias_production")
-
-
-class DeployError(Exception):
-    """A step that cannot go ahead. `step` is the step's name, printed in the one failure line."""
-
-    def __init__(self, step: str, message: str):
-        super().__init__(message)
-        self.step = step
 
 
 # ---- settings (reviewed files, not constants)
@@ -86,6 +83,7 @@ class Settings:
     repository: str  # the Artifact Registry repository path, without the image name
     image_name: str
     services: dict[str, str]  # Cloud Run service name -> its SERVING_ROUTES value
+    training_image: str = ""  # the registry's serving_image: the training image's repository path, no tag
 
 
 def load_settings(registry_csv: Path | None = None, deploy_csv: Path | None = None) -> Settings:
@@ -106,7 +104,8 @@ def load_settings(registry_csv: Path | None = None, deploy_csv: Path | None = No
         raise DeployError("settings", f"{deploy_csv.name} needs a service row with a name and routes")
     return Settings(project=pairs["project"], region=pairs["region"], model_display_name=pairs["model_display_name"],
                     model_bucket=pairs["model_bucket"], alias_production=pairs["alias_production"],
-                    repository=repository, image_name=images[0], services=services)
+                    repository=repository, image_name=images[0], services=services,
+                    training_image=pairs["serving_image"])
 
 
 # ---- running programs (a fake in the tests)
@@ -198,18 +197,6 @@ class Api:
 class Version:
     version_id: str
     folder: str  # the model bucket folder holding its files
-
-
-def pages(api: Api, url: str, key: str, params: dict | None = None) -> list[dict]:
-    """Every item of a list call, following nextPageToken until it is empty."""
-    params, items = dict(params or {}), []
-    while True:
-        body = api.call("GET", url, params=params)
-        items.extend(body.get(key, []))
-        token = body.get("nextPageToken")
-        if not token:
-            return items
-        params["pageToken"] = token
 
 
 def resolve_version(settings: Settings, api: Api, wanted: str | None) -> Version:
@@ -337,26 +324,32 @@ def build_image(runner: Runner, settings: Settings, version: Version, folder: Pa
     return tag
 
 
-def push_image(runner: Runner, session, settings: Settings, tag: str) -> str:
-    """Log in with a short-lived access token on stdin (never in argv or a log), push, read the digest.
-
-    The four docker calls run with DOCKER_CONFIG set to a fresh temporary folder, deleted after, so the user's
-    ~/.docker config and credential helpers are never read or changed."""
-    registry = settings.repository.split("/", 1)[0]
+@contextmanager
+def registry_login(runner: Runner, session, registry: str, step: str):
+    """Log in to the image registry with a short-lived access token on stdin (never in argv or a log), and log out
+    after. It yields the environment for the docker calls: DOCKER_CONFIG is a fresh temporary folder, deleted
+    after, so the user's ~/.docker config and credential helpers are never read or changed."""
     with tempfile.TemporaryDirectory(prefix="brt-docker-") as config:
         env = {"DOCKER_CONFIG": config}
         code, _ = runner.run(["docker", "login", "-u", "oauth2accesstoken", "--password-stdin", registry],
                              input=access_token(session), env=env)
         if code != 0:
-            raise DeployError("push", f"docker login to {registry} failed")
+            raise DeployError(step, f"docker login to {registry} failed")
         try:
-            code, _ = runner.run(["docker", "push", tag], capture=False, env=env)
-            if code != 0:
-                raise DeployError("push", f"docker push {tag} failed")
-            code, out = runner.run(["docker", "image", "inspect", "--format",
-                                    "{{range .RepoDigests}}{{println .}}{{end}}", tag], env=env)
+            yield env
         finally:
             runner.run(["docker", "logout", registry], env=env)
+
+
+def push_image(runner: Runner, session, settings: Settings, tag: str) -> str:
+    """Push the image and read its registry digest, with the four docker calls in one registry_login."""
+    registry = settings.repository.split("/", 1)[0]
+    with registry_login(runner, session, registry, "push") as env:
+        code, _ = runner.run(["docker", "push", tag], capture=False, env=env)
+        if code != 0:
+            raise DeployError("push", f"docker push {tag} failed")
+        code, out = runner.run(["docker", "image", "inspect", "--format",
+                                "{{range .RepoDigests}}{{println .}}{{end}}", tag], env=env)
     prefix = image_ref(settings) + "@"
     digests = [line.strip().removeprefix(prefix) for line in out.splitlines() if line.strip().startswith(prefix)]
     if code != 0 or not digests or not DIGEST.fullmatch(digests[0]):
@@ -367,34 +360,35 @@ def push_image(runner: Runner, session, settings: Settings, tag: str) -> str:
 # ---- step 8: deploy
 
 
-def patch_body(service: dict, image: str, version_id: str, commit: str) -> dict:
+def patch_body(service: dict, image: str, version_id: str, commit: str, serving: str | None = None,
+               revision: str | None = None, tag: str | None = None) -> dict:
     """The change to a service. A repeated field in an update mask is replaced whole, so `containers` carries
     the service's own container as the API returned it with only `image` changed, and `labels` its own template
     labels plus the two this deploy sets. Everything Terraform set (env, resources, probe, scaling, identity)
-    is therefore sent back as it is."""
+    is therefore sent back as it is.
+
+    With `serving` (the revision that holds the traffic now) the new revision gets the name `revision` and no
+    traffic: the same PATCH pins 100 percent to `serving`, so there is no moment at which the new revision
+    serves. The revision carries PREVIOUS_LABEL = serving, which is how a rollback finds it later, and `tag`
+    (when given) on a 0 percent target, which is what makes its tagged URL."""
     template = service.get("template") or {}
     containers = [dict(c) for c in template.get("containers") or []]
     if len(containers) != 1:
         raise DeployError("deploy", f"service has {len(containers)} containers; expected 1")
     containers[0]["image"] = image
     labels = dict(template.get("labels") or {})
-    labels.update({"model-version": version_id, "git-commit": commit[:12]})
-    return {"template": {"labels": labels, "containers": containers}}
+    labels.update({VERSION_LABEL: version_id, COMMIT_LABEL: commit[:12]})
+    if serving is None:
+        return {"template": {"labels": labels, "containers": containers}}
+    labels[PREVIOUS_LABEL] = serving
+    targets = [cloudrun.to_revision(serving, 100)]
+    if tag:
+        targets.append(cloudrun.to_revision(revision, 0, tag))
+    return {"template": {"labels": labels, "containers": containers, "revision": revision}, "traffic": targets}
 
 
 PATCH_MASK = "template.labels,template.containers"
-
-
-def wait_operation(api: Api, operation: dict, step: str, sleep=time.sleep) -> dict:
-    deadline = time.monotonic() + OPERATION_TIMEOUT_SECONDS
-    while not operation.get("done"):
-        if time.monotonic() > deadline:
-            raise DeployError(step, f"operation {operation.get('name')} not done after {OPERATION_TIMEOUT_SECONDS} s")
-        sleep(POLL_SECONDS)
-        operation = api.call("GET", f"{RUN_API}/{operation['name']}")
-    if "error" in operation:
-        raise DeployError(step, f"the revision failed: {operation['error'].get('message', operation['error'])}")
-    return operation.get("response", {})
+NO_TRAFFIC_MASK = PATCH_MASK + ",template.revision,traffic"
 
 
 def failed_condition(api: Api, revision: str) -> str:
@@ -407,24 +401,41 @@ def failed_condition(api: Api, revision: str) -> str:
 
 
 def deploy_service(api: Api, settings: Settings, name: str, routes: str, digest: str, version_id: str,
-                   commit: str, sleep=time.sleep) -> dict:
-    path = f"{RUN_API}/projects/{settings.project}/locations/{settings.region}/services/{name}"
-    service = api.call("GET", path)
+                   commit: str, sleep=time.sleep, no_traffic: bool = False, tag: str | None = None,
+                   stamp: int = 0) -> dict:
+    cloud = CloudRun(api, settings.project, settings.region, sleep)
+    service = cloud.get(name)
     live_routes = {e.get("name"): e.get("value") for c in (service.get("template") or {}).get("containers", [])
                    for e in c.get("env", [])}.get("SERVING_ROUTES")
     if live_routes != routes:
         raise DeployError("deploy", f"{name} has SERVING_ROUTES={live_routes!r}, deploy.csv says {routes!r}; "
                                     "run the Terraform plan for Deployment/terraform-project2")
-    body = patch_body(service, f"{image_ref(settings)}@{digest}", version_id, commit)
-    operation = api.call("PATCH", path, params={"updateMask": PATCH_MASK}, json=body)
-    wait_operation(api, operation, "deploy", sleep)
-    after = api.call("GET", path)
+    serving = revision = None
+    if no_traffic:
+        serving = CloudRun.serving_revision(service, name)
+        revision = cloudrun.revision_name(name, version_id, commit, stamp)
+    body = patch_body(service, f"{image_ref(settings)}@{digest}", version_id, commit, serving, revision, tag)
+    cloud.patch(name, body, NO_TRAFFIC_MASK if no_traffic else PATCH_MASK, "deploy")
+    after = cloud.get(name)
     ready, created = after.get("latestReadyRevision", ""), after.get("latestCreatedRevision", "")
     if not ready or ready != created:
         raise DeployError("deploy", f"{name} revision {created or '(none)'} is not ready: "
                                     f"{failed_condition(api, created) if created else 'no revision was created'}")
-    return {"service": name, "url": after.get("uri", ""), "revision": ready.rsplit("/", 1)[-1],
-            "version": version_id, "digest": digest}
+    result = {"service": name, "url": after.get("uri", ""), "revision": ready.rsplit("/", 1)[-1],
+              "version": version_id, "digest": digest}
+    if no_traffic:
+        # Traffic must not have moved, and the new revision must be the one this PATCH named.
+        if CloudRun.serving_revision(after, name) != serving or result["revision"] != revision:
+            raise DeployError("deploy", f"{name}: expected revision {revision} with no traffic and {serving} still "
+                                        f"serving, got {result['revision']} and "
+                                        f"{CloudRun.serving_revision(after, name)}")
+        result["previous"] = serving
+        if tag:
+            tagged = CloudRun.candidate(after)
+            if tagged is None or tagged.revision != revision or not tagged.url:
+                raise DeployError("deploy", f"{name}: no tagged URL for tag {tag!r} on revision {revision}")
+            result["candidate_url"] = tagged.url
+    return result
 
 
 # ---- the run
@@ -476,11 +487,18 @@ def run(args, runner: Runner | None = None, session_factory=default_session, out
             digest = push_image(runner, session, settings, tag)
             step = "deploy"
             api = Api(session, "deploy")
-            results = [deploy_service(api, settings, name, routes, digest, version.version_id, commit)
+            stamp = int(time.time())
+            results = [deploy_service(api, settings, name, routes, digest, version.version_id, commit,
+                                      no_traffic=args.no_traffic, tag=args.tag, stamp=stamp)
                        for name, routes in settings.services.items()]
         for result in results:
-            out(f"{result['service']}: {result['url']} revision {result['revision']} "
-                f"model version {result['version']} image {image_ref(settings)}@{result['digest']}")
+            line = (f"{result['service']}: {result['url']} revision {result['revision']} "
+                    f"model version {result['version']} image {image_ref(settings)}@{result['digest']}")
+            if args.no_traffic:
+                line += f" no traffic, {result['previous']} still serves"
+                if "candidate_url" in result:
+                    line += f", candidate {result['candidate_url']}"
+            out(line)
         return 0
     except DeployError as exc:
         print(f"deploy failed at step {exc.step}: {exc}", file=sys.stderr)
@@ -496,7 +514,14 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--dry-run", action="store_true",
                         help="resolve, download and verify, print the version and each sha256, then stop")
     parser.add_argument("--keep", metavar="DIR", help="put model.joblib and metadata.json in DIR and keep them")
-    return parser.parse_args(argv)
+    parser.add_argument("--no-traffic", action="store_true",
+                        help="give each new revision no traffic: the revision serving now keeps all of it (ADR-042)")
+    parser.add_argument("--tag", metavar="TAG",
+                        help="with --no-traffic, tag the new revision TAG, which gives it a URL of its own")
+    args = parser.parse_args(argv)
+    if args.tag and not args.no_traffic:
+        parser.error("--tag needs --no-traffic: a revision that serves traffic is not a candidate")
+    return args
 
 
 if __name__ == "__main__":

@@ -34,14 +34,32 @@
 #
 # workflow_dispatch works only once this file is on main (GitHub reads the dispatch
 # trigger from the default branch).
+#
+# A dispatch may carry `reason` and `manifest` (#163): monitor.yml sends them when it triggers a retrain,
+# and a person may too. The run is then named `Model: retrain, <reason>`, which is how monitor.yml sees that
+# a decision was already dispatched, and the first pipeline step records both in the job summary and in
+# artifacts/dispatch.json. Training does not read the manifest yet; the rolling split will.
 
 name: Model
+
+run-name: "${{ inputs.reason && format('Model: retrain, {0}', inputs.reason) || '' }}"
 
 on:
   pull_request:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      reason:
+        description: 'Why this retrain runs, for example "decision 2026-12-03: fairness_gap" (monitor.yml sets it)'
+        type: string
+        required: false
+        default: ""
+      manifest:
+        description: The data manifest the retrain is for, gs://boston-resilience-twin-data/manifests/<as_of>.json
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -114,6 +132,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # A dispatch's reason and manifest (#163), recorded before anything can fail, so a failed retrain
+      # still says why it ran. The inputs reach the shell as environment variables, never spliced into it.
+      - name: Record the dispatch
+        id: record
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          REASON: ${{ inputs.reason }}
+          MANIFEST: ${{ inputs.manifest }}
+          ACTOR: ${{ github.triggering_actor }}
+        run: |
+          mkdir -p artifacts
+          jq -n --arg reason "$REASON" --arg manifest "$MANIFEST" --arg actor "$ACTOR" \
+            '{reason: ($reason | if . == "" then null else . end), manifest: ($manifest | if . == "" then null else . end), dispatched_by: $actor}' \
+            > artifacts/dispatch.json
+          cat artifacts/dispatch.json
+          {
+            echo "### Dispatched run"
+            echo "- Reason: ${REASON:-none given}"
+            echo "- Manifest: ${MANIFEST:-none given}"
+            echo "- Dispatched by: $ACTOR"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # Identities and provider from project 2 (#131, ADR-030), public identifiers, not
       # secrets. ci-reader reads the DVC data on pull requests and branches; ci-writer, which
@@ -281,6 +321,7 @@ jobs:
           GATES_EXIT: ${{ steps.gates.outputs.exit_code }}
           REF_NAME: ${{ github.head_ref || github.ref_name }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          OUTCOME_RECORD: ${{ steps.record.outcome }}
           OUTCOME_AUTH_READER: ${{ steps.auth_reader.outcome }}
           OUTCOME_AUTH_WRITER: ${{ steps.auth_writer.outcome }}
           OUTCOME_PYTHON: ${{ steps.python.outcome }}
@@ -300,6 +341,7 @@ jobs:
         run: |
           failed=""
           check() { if [ -z "$failed" ] && [ "$2" = "failure" ]; then failed="$1"; fi; }
+          check "Record the dispatch" "$OUTCOME_RECORD"
           check "Authenticate to Google Cloud (ci-reader)" "$OUTCOME_AUTH_READER"
           check "Authenticate to Google Cloud (ci-writer)" "$OUTCOME_AUTH_WRITER"
           check "Set up Python 3.12" "$OUTCOME_PYTHON"
@@ -350,3 +392,57 @@ jobs:
           else
             [ "$PIPELINE" = "skipped" ] || { echo "::error::pipeline job: $PIPELINE"; exit 1; }
           fi
+
+  # After Set champion (#166, ADR-042): when this run changed the champion, start deploy.yml on main with the
+  # new version, so the serving revision follows the registry. A run that kept the champion has no
+  # champion.json and starts nothing. Its own job, so `actions: write` is held by this job and no other.
+  # The deploy takes minutes and moves the traffic only after its smoke test, so until it finishes the
+  # registry says production is the new version while Cloud Run still serves the old one (ADR-042, "Where it
+  # breaks"). If the dispatch fails this job fails, and Slack carries the command that starts it by hand. It is
+  # not part of `model-ci`: the required check stays what it was.
+  dispatch-deploy:
+    name: Dispatch the deploy of a new champion
+    needs: pipeline
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.pipeline.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the new champion
+        id: champion
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name model-artifacts --dir artifacts
+          if [ ! -f artifacts/champion.json ]; then
+            echo "no champion.json: the champion did not change, so there is nothing to deploy"
+            exit 0
+          fi
+          version="$(jq -r '.model_version' artifacts/champion.json)"
+          if ! [[ "$version" =~ ^[0-9]+$ ]]; then
+            echo "::error::champion.json has no numeric model_version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Dispatch deploy.yml on main
+        id: dispatch
+        if: steps.champion.outputs.version != ''
+        env:
+          VERSION: ${{ steps.champion.outputs.version }}
+        run: gh workflow run deploy.yml --ref main -f "version=$VERSION"
+
+      # The webhook secret is exposed to this step only. Empty: a warning, exit 0.
+      - name: Tell Slack the dispatch failed
+        if: failure()
+        env:
+          SLACK_ALERT_WEBHOOK: ${{ secrets.SLACK_ALERT_WEBHOOK }}
+          VERSION: ${{ steps.champion.outputs.version }}
+        run: python3 Serving/scripts/rollout.py dispatch-failed --version "${VERSION:-unknown}" --run-url "$RUN_URL"
