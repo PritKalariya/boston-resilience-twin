@@ -748,7 +748,9 @@ def test_without_access_the_steps_skip_off_main_and_fail_on_main(copy, monkeypat
 
 def test_two_main_runs_push_promote_and_rescore_the_champion(copy, vertex, monkeypatch, capsys):
     """Run 1 has no champion: its winner is pushed and becomes production. Run 2 retrains on the same data:
-    the champion is downloaded, its sha256 checked, re-scored on the same validation rows, and compared."""
+    the champion is downloaded, its sha256 checked, re-scored on the same validation rows, and compared, and
+    its winner, the champion's model file again, is not registered (#175). A second push of another model file
+    is test_set_champion_keep_changes_nothing."""
     monkeypatch.setenv("MAIN_RUN", "true")
     as_in_the_image(copy, monkeypatch)
     assert s_rescore.main(copy.args()) == 0
@@ -779,30 +781,24 @@ def test_two_main_runs_push_promote_and_rescore_the_champion(copy, vertex, monke
     assert s_rescore.main(copy.args()) == 0
     champion = read(copy.art / "metrics.json")["champion"]
     assert champion["model_version"] == "1" and champion["data_version"] == read(copy.art / "metrics.json")["data_version"]
-    if read(copy.art / "evaluation.json")["winner"] == winner:  # the same model, the same rows: the same counts
-        assert {k: champion[k] for k in ("tp", "fp", "fn")} == first_counts
-    code = gates_and_reload(copy)
-    decision = read(copy.art / "gate_report.json")["decision"]
-    assert (code, decision) in ((0, "promote"), (0, "keep_champion"))
+    # Trained again in the same process on the same data: the same winner, the same counts and the same
+    # model.joblib bytes. That holds on one machine type only (LightGBM records its thread count, #206), so
+    # it is asserted here and not across machines.
+    assert read(copy.art / "evaluation.json")["winner"] == winner
+    assert {k: champion[k] for k in ("tp", "fp", "fn")} == first_counts
+    assert gates_and_reload(copy) == 0
+    assert read(copy.art / "gate_report.json")["decision"] == "keep_champion"  # a tie keeps the champion
     assert s_registry.main(copy.args()) == 0
-    if read(copy.art / "registry.json")["model"]["sha256"] == registry["model"]["sha256"]:
-        # #175: the retrain saved the champion's model file again, so nothing is registered or moved
-        assert decision == "keep_champion"  # the same model scores the same: a tie keeps the champion
-        assert read(copy.art / "push.json")["unchanged"] == "1" and set(vertex.versions) == {"1"}
-        again = read(copy.art / "registry.json")
-        assert (again["pushed"], again["model_version"], again["unchanged"]) == (False, None, "1")
-        capsys.readouterr()
-        assert s_champion.main(copy.args(config=False)) == 0
-        assert vertex.aliases() == {"1": ["candidate", "production"]}
-        assert not (copy.art / "champion.json").exists() and "keep champion" in capsys.readouterr().out
-        return
-    assert read(copy.art / "push.json")["version_id"] == "2"  # a new folder: the MLflow run id differs
+    # #175: the retrain saved the champion's model file again, so nothing is registered or moved
+    again = read(copy.art / "registry.json")
+    assert again["model"]["sha256"] == registry["model"]["sha256"]
+    assert (again["pushed"], again["model_version"], again["unchanged"]) == (False, None, "1")
+    assert read(copy.art / "push.json")["unchanged"] == "1" and set(vertex.versions) == {"1"}
+    capsys.readouterr()
     assert s_champion.main(copy.args(config=False)) == 0
-    if decision == "promote":
-        assert vertex.aliases() == {"1": ["previous"], "2": ["candidate", "production"]}
-    else:
-        assert vertex.aliases() == {"1": ["production"], "2": ["candidate"]}
-        assert not (copy.art / "champion.json").exists() and "keep champion" in capsys.readouterr().out
+    assert vertex.aliases() == {"1": ["candidate", "production"]}
+    assert not (copy.art / "champion.json").exists() and "keep champion" in capsys.readouterr().out
+    assert read(copy.art / "promotion.json")["unchanged"] is True
 
 
 def test_registry_push_checks_the_reload_check_and_the_data_version(copy, vertex, monkeypatch):
@@ -1002,6 +998,7 @@ def test_a_failed_set_champion_after_a_registered_push_does_not_say_not_pushed(g
 
 @pytest.mark.parametrize("record", [
     {"pushed": False, "model_version": None, "skipped": "no project 2 access"},
+    {"pushed": False, "model_version": None, "unchanged": "1"},  # the winner was the champion's model file
     {"pushed": True, "model_version": None},
     {"pushed": "true", "model_version": "m@1"},
     ["not", "an", "object"],
@@ -1009,7 +1006,8 @@ def test_a_failed_set_champion_after_a_registered_push_does_not_say_not_pushed(g
 def test_a_registry_record_without_a_registered_version_still_says_not_pushed(gate_art, record):
     (gate_art / "registry.json").write_text(json.dumps(record))
     text = notify.build_message(notify.PIPELINE_FAILED, gate_art, **RUN, failed_step="Set champion")
-    assert "not pushed" in text and "registered as" not in text
+    assert notify.NOT_PUSHED == "Model not pushed: the registry and the champion are unchanged"
+    assert notify.NOT_PUSHED in text.splitlines() and "registered as" not in text
 
 
 def test_the_message_never_carries_a_test_metric(gate_art):

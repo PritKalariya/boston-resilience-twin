@@ -386,8 +386,11 @@ def same_as_champion(settings: Settings, client, model_name: str | None, plan: d
     with tempfile.TemporaryDirectory() as scratch:
         champion = _read_json(client.download_file(f"{folder}/metadata.json", Path(scratch) / "metadata.json"),
                               "champion metadata")
+    files = champion.get("files", {})
+    if not isinstance(files, dict):
+        raise RegistryError(f"version {_id(production)} metadata.json has `files` that is not a JSON object")
     digest = plan["metadata"]["files"]["model.joblib"]
-    if (champion.get("files") or {}).get("model.joblib") != digest:
+    if files.get("model.joblib") != digest:  # no hash recorded: nothing to compare, so the push goes ahead
         return None
     version_id = _id(production)
     return {"model_name": model_name, "unchanged": version_id, "alias": settings.alias_production,

@@ -74,6 +74,8 @@ class FakeRegistry:
 
     def download_file(self, object_name, local):
         self._call("download_file")
+        if object_name not in self.objects:  # as the bucket answers: 404, an HttpError
+            raise V.HttpError(f"GET {object_name} failed (404): No such object", 404)
         Path(local).write_bytes(self.objects[object_name])
         return Path(local)
 
@@ -748,6 +750,78 @@ def test_a_winner_other_than_the_champion_is_registered(settings, training):
     record = R.push(settings, training, client, gate("promote", champion=version))
     assert "unchanged" not in record and record["version_id"] == str(int(version) + 1)
     assert client.aliases() == {version: ["production"], record["version_id"]: ["candidate"]}
+
+
+WINNER_SHA = "sha256:" + hashlib.sha256(b"a saved model").hexdigest()  # the training fixture's model.joblib
+
+
+def test_with_no_model_or_no_production_alias_the_winner_is_registered(settings, training):
+    client = FakeRegistry(settings)  # no model yet
+    assert R.push(settings, training, client, gate())["version_id"] == "1"
+    client = FakeRegistry(settings, versions=1)  # a model, but no version holds production
+    assert R.push(settings, training, client, gate())["version_id"] == "2"
+    assert "download_file" not in client.calls  # nothing to compare with
+
+
+def test_a_champion_without_a_recorded_model_hash_is_not_compared(settings, training):
+    client = FakeRegistry(settings)
+    version = champion_in_bucket(settings, client, model_bytes=b"a saved model")
+    folder = R.files_folder(settings, client.versions[version])
+    client.objects[f"{folder}/metadata.json"] = json.dumps({"files": {"run.json": "sha256:" + "0" * 64}}).encode()
+    record = R.push(settings, training, client, gate("keep_champion", champion=version))
+    assert "unchanged" not in record and record["version_id"] == str(int(version) + 1)
+
+
+@pytest.mark.parametrize(("metadata", "message"), [
+    (None, "404"),  # the champion's metadata.json is missing
+    (b"not json", "is not JSON"),
+    (b"[1, 2]", "is not a JSON object"),
+    (json.dumps({"files": ["model.joblib", WINNER_SHA]}).encode(), "`files` that is not a JSON object"),
+    (json.dumps({"files": WINNER_SHA}).encode(), "`files` that is not a JSON object"),
+])
+def test_unreadable_champion_metadata_fails_the_push_before_any_upload(settings, training, metadata, message):
+    client = FakeRegistry(settings)
+    version = champion_in_bucket(settings, client, model_bytes=b"a saved model")
+    folder = R.files_folder(settings, client.versions[version])
+    if metadata is None:
+        del client.objects[f"{folder}/metadata.json"]
+    else:
+        client.objects[f"{folder}/metadata.json"] = metadata
+    before = dict(client.objects)
+    with pytest.raises(R.RegistryError, match=message) as caught:
+        R.push(settings, training, client, gate("keep_champion", champion=version))
+    assert not isinstance(caught.value, V.NoAccess)
+    assert client.objects == before and set(client.versions) == {version}
+
+
+def test_a_refused_champion_download_fails_the_push(settings, training):
+    client = FakeRegistry(settings)
+    version = champion_in_bucket(settings, client, model_bytes=b"a saved model")
+    client.deny = "download_file"  # project 2 answered find_model, then refused: an error, not a skip
+    with pytest.raises(R.RegistryError, match="after the access check"):
+        R.push(settings, training, client, gate("keep_champion", champion=version))
+    assert set(client.versions) == {version} and "upload_file" not in client.calls
+
+
+@pytest.mark.parametrize("break_it", ["missing", "not json", "files a list", "refused"])
+def test_cli_push_exits_2_when_the_champion_cannot_be_compared(cli, settings, tmp_path, capsys, break_it):
+    """The CLI ends every way the comparison fails with exit 2 and `error:`, never a traceback (exit 1 is
+    the gates')."""
+    version = champion_in_bucket(settings, cli, model_bytes=b"a saved model")
+    metadata = f"{R.files_folder(settings, cli.versions[version])}/metadata.json"
+    if break_it == "missing":
+        del cli.objects[metadata]
+    elif break_it == "not json":
+        cli.objects[metadata] = b"{"
+    elif break_it == "files a list":
+        cli.objects[metadata] = json.dumps({"files": []}).encode()
+    else:
+        cli.deny = "download_file"
+    gate_file = write_json(tmp_path / "gate.json", gate("keep_champion", champion=version))
+    assert R.main(["push", "--gate-report", str(gate_file), "--out", str(tmp_path / "push.json"),
+                   "--require-access"]) == 2
+    assert capsys.readouterr().err.startswith("error: ")
+    assert not (tmp_path / "push.json").exists() and set(cli.versions) == {version}
 
 
 def test_cli_an_unchanged_push_keeps_the_champion(cli, settings, tmp_path, capsys):
