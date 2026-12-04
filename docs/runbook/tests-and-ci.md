@@ -150,6 +150,7 @@ together:
 | `component-template` | `Component template` | `.github/workflows/component-ci.yml` on `.github/component-template`, which proves the component pattern on every pull request |
 | `terraform` | `Terraform fmt and validate (<root>)` | `terraform fmt -check` and `validate` for both roots (above) |
 | `serving` | `Serving` | `.github/workflows/component-ci.yml` on `Serving` (build context: the repository root), with `cov_source: serving /app/scripts` |
+| `agents` | `Agents` | `component-ci.yml` on `Agents/` (#173, build context: the repository root), with `cov_source: agents`: the daily brief with a fake Gemini, and the offline eval set |
 | `monitoring` | `Monitoring` | `component-ci.yml` on `Monitoring/` (#163): the monitor workflow's dispatch rule, stubs and Slack message |
 | `ci` | `ci` | Always runs, after the others; fails unless every job in its `needs` succeeded |
 
