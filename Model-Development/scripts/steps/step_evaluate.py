@@ -3,6 +3,7 @@
 
 Called as: python Model-Development/scripts/steps/step_evaluate.py --artifacts DIR
 Reads: `data_version.txt`; for the baseline (gates.csv `f1_baseline`) and each candidate of training.csv,
+  `runs_dir/ci-<model>/run.json` (its windows must be this step's: the same `--manifest`, #168),
   `runs_dir/ci-<model>/validation_counts.json` (`data_version`, `tp`, `fp`, `fn`) and the `validation` block
   of `metrics.json` (`tp`, `fp`, `fn`, `log_loss`, for the ranking only); each candidate's
   `runs_dir/ci-<model>/predictions.parquet`, validation rows only; `Model-Development/config/poverty_groups.csv`
@@ -89,12 +90,12 @@ def pick_after_bias(ranked: list, checks: dict) -> tuple[object, str]:
 
 
 def step(argv: list[str] | None) -> None:
-    artifacts, config = C.parse_artifacts(DESCRIPTION, argv, with_config=True)
+    artifacts, config, manifest = C.parse_training_args(DESCRIPTION, argv)
     import bias
     import gates
     import selection
 
-    settings = C.load_settings(config)
+    settings = C.load_settings(config, manifest)
     try:
         loaded = gates.load_gates()
         groups = bias.load_groups(loaded)
@@ -106,6 +107,7 @@ def step(argv: list[str] | None) -> None:
 
     counts, entries = {}, {}
     for model in (baseline_name, *settings.candidates):
+        C.check_windows(settings, settings.runs_dir / C.run_id(model))  # the bias report reads these windows
         counts[model], validation = read_run(settings.runs_dir, model)
         if counts[model].get("data_version") != version:
             raise C.StepError(f"{model} was trained on {counts[model].get('data_version')!r}, "

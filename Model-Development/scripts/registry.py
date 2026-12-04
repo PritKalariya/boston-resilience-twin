@@ -651,6 +651,9 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--config", default=DEFAULT_CONFIG, help="registry.csv")
     parser.add_argument("--training-config", default=training_data.DEFAULT_CONFIG, help="training.csv")
+    parser.add_argument("--manifest", help="the data manifest the challenger was trained with (#168): rescore then "
+                                           "scores the champion on the same rolling validation rows; default: "
+                                           "training.csv's dates")
     commands = parser.add_subparsers(dest="command", required=True)
     require = {"action": "store_true",
                "help": "no project 2 access is an error (exit 2), not a skip: the model workflow on main"}
@@ -710,7 +713,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _cmd_push(args, settings: Settings, vertex_client) -> int:
-    training = training_data.load_settings(args.training_config)
+    training = training_data.load_settings(args.training_config, manifest=args.manifest)
     gate_report = _read_json(Path(args.gate_report), "gate report")
     # bad inputs fail even without access; a dry run only warns about a dirty tree
     evaluation = Path(args.evaluation) if args.evaluation else None
@@ -764,7 +767,7 @@ def _cmd_promote(args, settings: Settings, vertex_client) -> int:
 
 
 def _cmd_rescore(args, settings: Settings, vertex_client) -> int:
-    training = training_data.load_settings(args.training_config)
+    training = training_data.load_settings(args.training_config, manifest=args.manifest)
     path = Path(args.metrics)
     metrics = _read_json(path, "gates input")
     try:

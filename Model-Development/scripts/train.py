@@ -123,6 +123,7 @@ def train(model_name: str, settings: training_data.Settings, run_id: str | None 
         raise ValueError(f"run folder {run_dir} already exists")
     tags = {"model": model_name, "data_version": version, "git_commit": git["commit"],
             "git_uncommitted_changes": git["uncommitted_changes"], "run_folder": run_id,
+            "split_policy": settings.split_policy,
             **{f"{split}_days": f"{first.date()} to {last.date()}" for split, (first, last) in settings.splits.items()}}
 
     with mlflow_runs.tracked_run(settings, run_id, tags) as mlflow_run:  # a failure marks the MLflow run FAILED
@@ -187,9 +188,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", default=str(training_data.DEFAULT_CONFIG), help="training.csv path")
     parser.add_argument("--runs-dir", help="write the run here instead of the config's runs_dir")
     parser.add_argument("--run-id", help="the run folder's name (default: UTC time and model)")
+    parser.add_argument("--manifest", help="a data manifest (D13, #167): with split_policy rolling, the windows "
+                                           "roll with its last_final_label_date (#168); default: training.csv's dates")
     args = parser.parse_args(argv)
     try:
-        settings = training_data.load_settings(args.config)
+        settings = training_data.load_settings(args.config, manifest=args.manifest)
         run_dir = train(args.model, settings, args.run_id, args.runs_dir)
     except Exception as exc:  # a bad config, missing data or a failed check: report it and stop
         print(f"error: {exc}", file=sys.stderr)
@@ -198,6 +201,7 @@ def main(argv: list[str] | None = None) -> int:
     run = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
     scores = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
     print(f"run {run['run_id']}: model {run['model']}, data {run['data_version'][:19]}, commit {run['git']['commit']}")
+    print(training_data.windows_note(settings))
     parameters = run["parameters"]
     starting, tuned = (Path(run["settings"][key]).name for key in ("model_params", "tuned_params"))
     if parameters.get("tuned"):
