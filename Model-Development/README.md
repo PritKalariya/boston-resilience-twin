@@ -317,7 +317,7 @@ The surge forecast itself (#107, on the training interface of #106). It trains a
 **What it does**
 
 - **The question.** For each of the 24 neighborhoods (ADR-004) and each day: will the next day bring a surge of storm-related 311 requests? The labels are the frozen rule `sd_k2_m5` on the snow and ice and the tree groups (ADR-005, ADR-027), in the Data Pipeline's `labels.parquet`. The inputs are the columns of `features.parquet` that `Data-Pipeline/config/feature_catalog.csv` marks for the model, each known by 18:00 the evening before.
-- **Time splits, never shuffled** (ADR-003): train 2015 to 2023, validation 2024, test 2025-01-01 to 2026-06-30. Rows from 2020 and 2021 weigh 0.5 in training.
+- **Time splits, never shuffled** (ADR-003): train 2015 to 2023, validation 2024, test 2025-01-01 to 2026-06-30. Rows from 2020 and 2021 weigh 0.5 in training. A retrain given a data manifest rolls these dates instead (`--manifest` below, ADR-043).
 - **Four models** (`scripts/models.py`):
   - the seasonal baseline: the share of surge days within two weeks of the same date in the 3 years before (ADR-005);
   - logistic regression;
@@ -344,6 +344,7 @@ cd Model-Development && dvc status select                         # is the locke
 
 - **`train.py`.** `--model` takes `seasonal`, `logreg`, `xgboost` or `lightgbm`. Each run takes 8 to 20 s on a laptop. It exits 0, or 2 with `error:` and the reason.
 - **`selection.py`.** It exits 0 with a winner, 1 when no candidate reaches the baseline plus 0.05, and 2 on an error. Keep `--reports-dir` outside `Model-Development/reports/`: without it, `selection.py` rewrites the DVC stage's own output there (see "Keep both steps' files out of `Model-Development/reports/`" under M10 below).
+- **`--manifest FILE`** (#168, ADR-043). `train.py`, `selection.py`, `bias.py` and `registry.py` also take a data manifest ([`docs/contracts/data-manifest.md`](../docs/contracts/data-manifest.md)). With `split_policy` `rolling` in `training.csv`, the windows then roll with the manifest's `last_final_label_date`: test is the last 30 days with final labels, validation the 365 days before, and train every day from `train_start` before that. Without a manifest a run keeps the fixed dates above, which is how the DVC stage runs. `train.py` and `selection.py` print a `windows (...)` line saying which they used. Give `bias.py` the manifest its run was trained with; it stops on other windows.
 - **`dvc status select`** needs a checkout with LF line endings. `dvc.lock` hashes the scripts with LF endings, so a Windows checkout with `core.autocrlf` shows the stage as changed.
 - **Locking a new selection.** After a new data version or promoted tuning, follow the runbook's "Run the training stage in the training image", so the lock holds CI's numbers.
 
@@ -702,7 +703,7 @@ version    2  candidate                    lightgbm  data a719afeb9695 commit c8
 version    1  default,production           lightgbm  data a719afeb9695 commit b42316cc985a gates promote       2026-11-15T20:18:10.470870Z
 ```
 
-Every later merge that touches `Model-Development/` retrains and pushes again, so `status` grows by a version each time: the merges of #151, #155, #150 and #148 added versions 3 to 6, each `keep_champion` against version 1 with the same re-scored numbers (main run 43792327977 registered version 6).
+Before #175, every later merge that touches `Model-Development/` retrained and pushed again, so `status` grew by a version each time: the merges of #151, #155, #150 and #148 added versions 3 to 6, each `keep_champion` against version 1 with the same re-scored numbers (main run 43792327977 registered version 6). Since #175 a retrain whose `model.joblib` equals the champion's registers nothing (runbook, [Model registry (#111, ADR-006)](../docs/runbook/training.md#model-registry-111-adr-006)).
 
 **Rollback, exercised live** (2026-11-16, a laptop login, on versions 1 to 5). Versions 1 and 2 hold the same `model.joblib` and nothing serves from the registry yet, so only aliases moved, and the second command put `production` back on version 1:
 
@@ -819,9 +820,9 @@ The `docker compose` line is the full suite, in the Airflow image with Python 3.
 | `gate_report.json` | `gates.py` | The decision (`promote`, `keep_champion`, `blocked`, `error`), both gates with their numbers, and the sha256 of the gate files |
 | `reload_check.json` | `step_reload_check` | Rows compared and the largest probability difference after reloading the winner |
 | `champion_rescore.json` | `step_rescore_champion` (main only) | What `registry.py rescore` did: the `champion` block (tp, fp, fn, data version, model version; null with no champion), the model name, the bucket folder of the champion's files, the data version it was trained on, the threshold and the number of rows scored |
-| `push.json` | `step_registry_push` (main only) | The push record `registry.py push --out` writes: `model_name`, `version_id`, `version`, `alias` (`candidate`), `files_uri` and each file's `gs://` URI, `metadata` (the stamps stored with the model) and `mlflow_tagged`; `{"skipped": ...}` when the push skipped |
-| `registry.json` | `step_registry_push` (main only) | The version stamps in one file: `model_version`, `pushed`, `model` (name, path, sha256), `data_version`, `git_commit`, `mlflow_run_id`, `image_digest`, `gates_sha256`, `fairness_group_sha256`, `windows`, `decision`, `files_uri` |
-| `promotion.json` | `step_set_champion` (main only) | The record `registry.py promote --out` writes: `challenger`, `champion_before`, `previous_before`, `decision` (`promote` or `keep_champion`), `champion` after the step, `decided_utc`, and `previous` when the champion changed; `{"skipped": ...}` when the push skipped |
+| `push.json` | `step_registry_push` (main only) | The push record `registry.py push --out` writes: `model_name`, `version_id`, `version`, `alias` (`candidate`), `files_uri` and each file's `gs://` URI, `metadata` (the stamps stored with the model) and `mlflow_tagged`; `{"skipped": ...}` when the push skipped; `unchanged` (the champion's version id), `alias` `production`, `model_sha256`, `metadata` and `reason`, with no `version_id`, when the winner's `model.joblib` is the champion's and nothing was registered (#175) |
+| `registry.json` | `step_registry_push` (main only) | The version stamps in one file: `model_version` (null when skipped or unchanged), `pushed`, `skipped` or `unchanged` when nothing was registered, `model` (name, path, sha256), `data_version`, `git_commit`, `mlflow_run_id`, `image_digest`, `gates_sha256`, `fairness_group_sha256`, `windows`, `decision`, `files_uri` |
+| `promotion.json` | `step_set_champion` (main only) | The record `registry.py promote --out` writes: `challenger`, `champion_before`, `previous_before`, `decision` (`promote` or `keep_champion`), `champion` after the step, `decided_utc`, and `previous` when the champion changed; `{"skipped": ...}` when the push skipped; `decision` `keep_champion`, `champion` and `unchanged: true` when the push registered nothing because the winner is the champion's model file (#175) |
 | `champion.json` | `step_set_champion` (main, decision `promote` only) | `action` ("set champion"), `model_name`, `model_version` and `previous`. Absent on `keep_champion` |
 | `image_digest.txt` | the workflow | The registry digest on main; the local image ID on a pull request |
 

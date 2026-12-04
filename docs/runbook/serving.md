@@ -1,6 +1,6 @@
 # Serving on Cloud Run (#161)
 
-The model service runs as two Cloud Run services in project 2, region `us-east1`, from one image: `brt-model` (private, `/predict`) and `brt-web` (public, `/forecasts/{date}` and the map). What each route does is in [Serving/README.md](../../Serving/README.md); why it is built this way is in [ADR-037](../decisions/ADR-037-deployment-architecture.md) and [ADR-038](../decisions/ADR-038-serving-on-cloud-run.md). Commands marked "run on main at `df5a8d7` on 2026-11-26" ran after the services were applied and deployed, with the ids given; commands marked "run on main at `669a012` on 2026-11-30" are read-only and ran on that day, at the tip of main (the `d7-docs` branch adds only documentation to it). The `gcloud` commands need a login with read access to project 2.
+The model service runs as two Cloud Run services in project 2, region `us-east1`, from one image: `brt-model` (private, `/predict`) and `brt-web` (public, `/forecasts/{date}` and the map). What each route does is in [Serving/README.md](../../Serving/README.md); why it is built this way is in [ADR-037](../decisions/ADR-037-deployment-architecture.md) and [ADR-038](../decisions/ADR-038-serving-on-cloud-run.md). Commands marked "run on main at `df5a8d7` on 2026-11-26" ran after the services were applied and deployed, with the ids given; commands marked "run on main at `669a012` on 2026-11-30" are read-only and ran on that day, at the tip of main (the `d7-docs` branch adds only documentation to it); commands marked "run on main at `5158723` on 2026-12-03" ran with main at that commit on that day, and the marker means only that. [#204's post-merge evidence comment](https://github.com/PritKalariya/boston-resilience-twin/pull/204#issuecomment-7392609836) is the source of its parts 1, 6, 7 and 8 only; every other command with this marker names its own source where it appears. The `gcloud` commands need a login with read access to project 2.
 
 ## Access
 
@@ -66,9 +66,24 @@ The script resolves the registry's `production` alias to a version (`--version <
 
 That run resolved `production` to version 1 (MLflow run `148f88ce519341f4b8570db162e4877b`, commit `df5a8d7b814e`) and verified all five files. It pushed `brt-serving:v1-df5a8d7b814e`, digest `sha256:c54f3a696b1f4eb541628f2e71d7028416bf8171fdcc7852a4ca867cdd6ea51a`, and the new revisions were `brt-model-00002-5pm` and `brt-web-00002-qk7`.
 
-**Through the workflow.** The `Deploy` workflow (`.github/workflows/deploy.yml`) runs on `workflow_dispatch` and on a push to `main` that changes `Serving/` or `Frontend/`, and its job runs only when the ref is `main`. To run it by hand, open the Actions tab, pick `Deploy`, run it on `main`, and leave `version` empty for the production alias or give a version id. It authenticates as `ci-writer` through Workload Identity Federation (no key) and installs the deploy packages. A revision gets no traffic until its smoke test passes (ADR-042). Two deploys never overlap: a second waits for the first.
+**Through the workflow.** The `Deploy` workflow (`.github/workflows/deploy.yml`) has three triggers: a push to `main` that changes `Serving/` or `Frontend/`, `workflow_dispatch` by hand, and `model.yml`, which dispatches it after Set champion. Its job runs only when the ref is `main`; a dispatch from another ref fails at once in the `not-main` job. To run it by hand, open the Actions tab, pick `Deploy`, run it on `main`, and leave `version` empty for the production alias or give a version id. It authenticates as `ci-writer` through Workload Identity Federation (no key), installs the deploy packages, and then:
+
+1. deploys both services with no traffic, the new revisions tagged `candidate` (`deploy.py --no-traffic --tag candidate`);
+2. scores the fixture request in the version's own training image (`rollout.py expected`);
+3. smoke tests the two candidate URLs (`rollout.py smoke`);
+4. moves both services to 100 percent on the candidates only if the smoke test passed (`rollout.py promote`);
+5. on any failure after the install, runs `rollout.py abort`, which leaves the traffic and puts `production` back on the version that serves;
+6. always writes the job summary, one `brt-deploy` entry in Cloud Logging and a Slack message.
+
+Two deploys never overlap: a second waits for the first. Why it is built this way: [ADR-042](../decisions/ADR-042-rollout-safety.md).
 
 The first run, run `45904597092` (event `workflow_dispatch`, branch `main`, commit `df5a8d7`), succeeded in 2m14s, run on main at `df5a8d7` on 2026-11-26. Its revisions were `brt-model-00003-w8z` and `brt-web-00003-pml`, digest `sha256:98057634ba8903b1dc52c5de521a2be5082486a75fd545d9011fa943cfe4a9a2`. The digest differs from the laptop build's only because the layers' timestamps differ: the base, the packages and the model are the same.
+
+The three triggers, each run on main at `5158723` on 2026-12-03 ([#204's evidence comment](https://github.com/PritKalariya/boston-resilience-twin/pull/204#issuecomment-7392609836), §1 and §8):
+
+- **Push:** the merge of #204 started run `47200042944`. It failed its smoke test with a 401, because the Terraform apply came after the merge. Promote was skipped, abort ran, and `brt-model` stayed on the revision it served before. As of 2026-12-03, no push-started run had passed.
+- **By hand:** run `47201639272` (`workflow_dispatch`) passed, and so did run `47204015366` (`workflow_dispatch` with a version, over an existing champion). The second moved both services and the alias to the version it was given; that version's `model.joblib` had the same sha256 as the serving one's, so it proves the path, not a change of model.
+- **After Set champion:** `model.yml` run `47200042936` ran "Dispatch the deploy of a new champion". The gates said `keep_champion`, so there was no `champion.json` and it dispatched nothing. As of 2026-12-03, a dispatch after a real Set champion had not run live.
 
 ## Check a deploy
 
@@ -123,9 +138,91 @@ After a deploy, from the repo root:
 
 ## Roll back
 
-- **A bad model.** Move the registry's `production` alias back with `registry.py rollback`, as the Model Development README's [Model registry: push, champion and rollback (M8)](../../Model-Development/README.md#model-registry-push-champion-and-rollback-m8) describes (its rollback was exercised live on 2026-11-16). Then deploy the restored version with "Deploy" above, which resolves `production` again.
+After every rollout, pass or fail, the registry's `production` alias equals the `model-version` label of the `brt-model` revision that holds 100 percent of its traffic (ADR-042, decision 1). `promote`, `abort` and `rollback` each finish by enforcing it, so use them and do not move the alias or the traffic by hand: nothing watches the rule between rollouts. The commands in this section run from the repo root, with the venv from "Deploy" (`~/brt-deploy-venv/bin/python` in place of `python`) and Application Default Credentials (`gcloud auth application-default login`, human only), by a person in `project_admins` ("Access"). `rollout.py smoke` needs more than ADC: a gcloud user login (`gcloud auth login`) or `BRT_ID_TOKEN` set, because its ID token comes from `BRT_ID_TOKEN` or `gcloud auth print-identity-token`. With ADC alone it stops at `rollout failed at step token`.
+
+- **A bad model that was promoted.** Use `rollout.py rollback` ("Roll back a rollout" below). It moves traffic and the alias together, which `registry.py rollback` alone would not: Cloud Run would keep serving the bad revision.
+- **A rollout that failed.** The traffic did not move. See "What a failed run leaves" below, and run `rollout.py abort` if the report's Registry line says to.
 - **Bad serving code.** Revert the change on `main` through a reviewed pull request, then run "Deploy" above from the new tip of `main`.
-- **The one-command rollback,** which moves traffic and the alias back to the previous version in one step, is #166. Its runbook steps come in #185.
+
+### Roll back a rollout
+
+Run on main at `5158723` on 2026-12-03, after a rollout of another version had moved the traffic and the alias (#204's evidence comment, §7):
+
+```bash
+python Serving/scripts/rollout.py rollback
+```
+
+Each service goes back to the revision that served before the current one, read from the `previous-revision` label of the `brt-model` revision that serves now; `brt-web` goes to its newest revision with the same `model-version` and `git-commit` labels as that `brt-model` target. `brt-model` moves first. Then `production` goes to that version. It prints one `rolled back <service>: <from revision> -> <to revision>` line per service and ends `production is version <version> (was <version>)`; in that run it went from the revisions of the rolled-out version back to the earlier version's, and ended `production is version 1 (was 18)`.
+
+To go back to a revision that is not the previous one, name it. Run by hand on main at `5158723` on 2026-12-03, after Deploy run `47215790725` (`workflow_dispatch`, version 18) had put version 18 on top of that revision:
+
+```bash
+python Serving/scripts/rollout.py rollback --to-revision brt-model-v1-5158723-1796331590
+```
+
+It printed:
+
+```
+rolled back brt-model: brt-model-v18-5158723-1796336337 -> brt-model-v1-5158723-1796331590
+rolled back brt-web: brt-web-v18-5158723-1796336337 -> brt-web-v1-5158723-1796331590
+production is version 1 (was 18)
+```
+
+Change the revision to the `brt-model` revision to go back to (the first column of the revisions list in "Check a deploy"); `brt-web` follows by its labels.
+
+The command goes back one step at a time along the `previous-revision` labels and never forward. It stops with exit code 2 and one line naming the step, and moves nothing, if the serving revision has no `previous-revision` label (the first rollout from the Terraform placeholder, or a revision that was not made by a no-traffic deploy) or if the revision it names was deleted: use `--to-revision` then. If the second service cannot be moved it puts the first back; if it cannot put one back it names that service and says to run `rollback --to-revision`.
+
+### Check what serves and where production points
+
+Run by hand on main at `5158723` on 2026-12-03, after the `rollback --to-revision` run above:
+
+```bash
+python Model-Development/scripts/registry.py status
+gcloud run services describe brt-model --region us-east1 --project boston-resilience-twin-p2 --format='yaml(status.traffic)'
+```
+
+The first prints one line per registry version, newest first: the version, its aliases (`-` for none), the model type, the first 12 characters of the data version and of the commit, the gates decision (`promote` or `keep_champion`) and the creation time. The version with `production` is the one the registry names. After the `rollback --to-revision` run above, on 2026-12-03, it printed version 18 with the alias `candidate` and gates `keep_champion`, and version 1 with `default,production` and gates `promote`. The registry alias `candidate` is set by `registry.py push` on the version it registers, a challenger that has not been promoted; it has nothing to do with the Cloud Run tag `candidate`, which `deploy.py --tag candidate` puts on a revision. The second prints `brt-model`'s traffic list: the revision at 100 percent is what serves, and a revision with the tag `candidate` at 0 percent is a deployed candidate that serves nothing. To read the serving revision's `model-version` label, use the revisions list in "Check a deploy". The two must agree; if they do not, see "What a failed run leaves".
+
+### A failing rollout by hand
+
+This rehearses what `deploy.yml` does when a candidate fails its smoke test: the alias is on a version that is not serving, a candidate is deployed with no traffic, the smoke test fails on a 1 ms p95 limit, and `abort` puts the alias back. It moves the alias and adds a revision at 0 percent, never traffic. It needs a clean checkout of the tip of `main` (`deploy.py` refuses otherwise, "Deploy only from main"), and Docker for steps 2 and 3. Run by hand on main at `5158723` on 2026-12-03, in this order. [#204's evidence comment](https://github.com/PritKalariya/boston-resilience-twin/pull/204#issuecomment-7392609836), §6, gives the steps and what they printed; the commands below are the full ones as run, since the comment leaves out `rollout.py expected` and `--expected`:
+
+```bash
+python Model-Development/scripts/registry.py rollback --to <version>
+python Serving/scripts/deploy.py --version <version> --no-traffic --tag candidate --keep /tmp/m<version>
+python Serving/scripts/rollout.py expected --model-dir /tmp/m<version> --out /tmp/exp<version>.json
+python Serving/scripts/rollout.py smoke --expected /tmp/exp<version>.json --out /tmp/smoke<version>.json --p95-limit-ms 1
+python Serving/scripts/rollout.py abort
+```
+
+Change `<version>` to a registry version that is not the one serving. The 2026-12-03 run used version 18 while `production` served version 1; the `/tmp` names are scratch paths.
+
+1. **Put the alias on that version.** This is the state Set champion leaves after a promotion: the registry names a model that Cloud Run is not serving.
+2. **Deploy it with no traffic.** Each service gets one PATCH that adds a revision at 0 percent with the tag `candidate` and keeps all traffic on what serves now. `--keep` writes the model files that step 3 reads.
+3. **Score the fixture.** The version's own training image, run with no network, writes the expected probabilities to the `--out` file.
+4. **Smoke test with a limit that cannot pass.** The checks run in order and stop at the first failure. In the run, `/health` and the fixture request to `/predict` passed, then the p95 check failed with `warm_p95: FAIL: warm p95 <ms> ms over 20 calls, limit 1.0 ms`. The command exits 1 and writes the `--out` file with `passed` false, which `promote` would refuse. This step needs a gcloud user login (`gcloud auth login`) or `BRT_ID_TOKEN` set, not ADC alone: `rollout.py` takes its ID token from `BRT_ID_TOKEN`, else from `gcloud auth print-identity-token`, and with ADC alone it stops at `rollout failed at step token`.
+5. **Abort.** It leaves the traffic and moves `production` back to the version that serves. It printed `traffic untouched; production moved back to version <version>` (the full line starts `abort:` and ends with the serving `brt-model` revision).
+
+After it, the two commands in "Check what serves and where production points" show `brt-model` at 100 percent on the revision that served before step 2, and `production` on that version. In the run, on 2026-12-03, `gcloud run services describe brt-model` showed `brt-model-v1-5158723-1796331590` at 100 percent and `brt-model-v18-5158723-1796332575` at 0 percent with the tag `candidate`, and `production` was back on version 1.
+
+### What a failed run leaves
+
+- **The traffic is where it was.** A smoke test, a deploy or an expected-score step that fails never moves traffic. A failed `promote` puts back any service it already moved.
+- **The `candidate` tag stays on the failed revision at 0 percent until the next deploy.** The tag is the fixed string `candidate`, so each service's candidate URL stays the same; the next deploy with `--tag candidate` moves it to the new revision, and a promote takes it off the revision that now serves. A failed revision is not deleted. Observed on `brt-model` after the abort in "A failing rollout by hand", on 2026-12-03: `gcloud run services describe brt-model` showed the serving revision `brt-model-v1-5158723-1796331590` at 100 percent and the failed `brt-model-v18-5158723-1796332575` at 0 percent with the tag `candidate`. A real failed run: push run `47200042944` (2026-12-03) failed its smoke test with a 401, because the Terraform apply came after the merge; promote was skipped, abort ran, and `brt-model` stayed on the revision it served before. A merge that changes both Terraform and `Serving/` starts the push run before the apply; after the apply, dispatch `Deploy` by hand on `main`, as run `47201639272` did.
+- **The registry may disagree with Cloud Run.** Set champion moves `production` before the deploy, so a failed deploy leaves it on a version that is not serving until `abort` runs. A failed run's report says which case it is in its **Registry** line (the job summary's Registry row, the `Registry:` line of the Slack message and the `registry` field of the log entry):
+  - `the registry is consistent: production is on version <n>, which is what brt-model serves`: nothing to do.
+  - `the registry and serving disagree: production is on <version> but brt-model serves <version>: run python Serving/scripts/rollout.py abort`: run abort.
+  - `the alias could not be read: run python Serving/scripts/rollout.py abort once access works`: run abort once you have access.
+
+  The workflow runs abort itself after a failure in any step after the install (a failure of the authentication, Python or install step skips it), so after such a failure a line that tells you to run it means the abort step failed too (the report then says "the abort step failed too") or could not read the registry. The command is the one in "A failing rollout by hand", step 5:
+
+  ```bash
+  python Serving/scripts/rollout.py abort
+  ```
+
+  If the serving revision's `model-version` label is missing or `0` (the Terraform placeholder, or a local model that is not registered), abort leaves the alias alone, prints the disagreement and exits 2: there is nothing to set it to.
+- **A line that says `traffic MOVED`** in the Traffic row means a candidate serves after the failure. Run `python Serving/scripts/rollout.py rollback` ("Roll back a rollout").
+- **A deploy lost to a moving `main`.** If `main` moves while a run waits, its commit is no longer the tip, `deploy.py` refuses and abort undoes the promotion in the registry. Dispatch `Deploy` again on `main` with the `version`.
 
 ## Read the logs
 
@@ -138,13 +235,23 @@ gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.serv
 
 The first prints one line per `/predict` call: the time, the revision and `event=predict;latency_ms=...;model_version=1;rows=24;status=200`. The second prints each `brt-web` request that failed, such as the `404` for `/forecasts/1999-01-01` in the checks. To see why a revision's model did not load, replace the `predict` filter with `jsonPayload.event="model_not_loaded"` and print `jsonPayload.reason`; it prints nothing when every revision loaded its model (`model_loaded` is the other event). `--freshness` and `--limit` bound the output; raise them to look further back.
 
+### The rollout log entry
+
+Every rollout writes one entry to the `brt-deploy` log in project 2: `INFO` on a pass, `ERROR` on a fail, with the outcome, the version, both revisions, the commit and, on a fail, the failed check. Run on main on 2026-12-03:
+
+```bash
+gcloud logging read 'logName="projects/boston-resilience-twin-p2/logs/brt-deploy"' --project boston-resilience-twin-p2 --limit 2 --format='value(timestamp,severity,jsonPayload.outcome,jsonPayload.version,jsonPayload.revisions)'
+```
+
+It prints one line per entry, newest first: the time, the severity, the outcome, the version and the revisions. The entry it read for run `47201639272` has the timestamp `2026-12-03T21:02:24Z`. A rollout with no entry means the logging step failed or was skipped (it is a warning, not a failure, in the workflow).
+
 ## Change the infrastructure
 
 Terraform creates the two services with a public placeholder image and owns everything about them except what a deploy changes:
 
-- **Terraform owns** (`Deployment/terraform-project2/cloud_run.tf` and `iam.tf`): the environment (`SERVING_ROUTES`, and `FORECASTS_ROOT` on `brt-web`), the scaling limits, the CPU and memory, the startup probe, the runtime account `brt-serving`, the traffic setting (latest revision, 100 percent) and the invoker bindings. The one project 1 piece, `brt-serving`'s read grant on `forecasts/`, is in `Deployment/terraform/iam.tf`.
-- **The deploy owns exactly what `lifecycle.ignore_changes` lists:** the container image, the template labels, the revision name, and the `client` and `client_version` fields the API sets. That is why a later apply does not roll a deployed revision back, and why the plan in "Check a deploy" prints `No changes` after one.
-- **If the deploy script starts changing another field,** add it to `ignore_changes` in the same PR, or the next apply reverts it. `traffic` is still Terraform's.
+- **Terraform owns** (`Deployment/terraform-project2/cloud_run.tf` and `iam.tf`): the environment (`SERVING_ROUTES`, and `FORECASTS_ROOT` on `brt-web`), the scaling limits, the CPU and memory, the startup probe, the runtime account `brt-serving`, the custom audiences the smoke test's token uses, and the invoker bindings. It also sets each service's first traffic (latest revision, 100 percent), but `traffic` is in `ignore_changes` (below), so an apply never moves it. The one project 1 piece, `brt-serving`'s read grant on `forecasts/`, is in `Deployment/terraform/iam.tf`.
+- **The deploy owns exactly what `lifecycle.ignore_changes` lists:** the container image, the template labels, the revision name, the `client` and `client_version` fields the API sets, and `traffic`, which `deploy.py --no-traffic` and `rollout.py` move (ADR-042, decision 10). That is why a later apply does not roll a deployed revision back, and why the plan in "Check a deploy" prints `No changes` after one.
+- **If the deploy script starts changing another field,** add it to `ignore_changes` in the same PR, or the next apply reverts it. `traffic` is already there: a split set by hand also stays until a rollout command or a person changes it.
 - **The script checks its own settings.** It refuses a service whose live `SERVING_ROUTES` differs from `Serving/deploy.csv`, with a message that sends you to the plan.
 
 To change any of this, change the `.tf` file in a reviewed PR and follow the existing steps: [Project 2 infrastructure, Apply (human only)](project-2-terraform.md#apply-human-only), and [Project 1 infrastructure, Apply](project-1-terraform.md#apply) for the bucket grant. Apply project 2 first, because the project 1 grant names an account that project 2 creates. Print the plan before every apply, and read the cost below.

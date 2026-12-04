@@ -423,6 +423,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run", help="a run folder written by train.py")
     parser.add_argument("--out-dir", help="write the files here instead of the run folder")
     parser.add_argument("--config", default=str(training_data.DEFAULT_CONFIG), help="training.csv path")
+    parser.add_argument("--manifest", help="the data manifest the run was trained with (#168), so the report uses "
+                                           "its rolling windows; default: training.csv's dates")
     parser.add_argument("--no-mlflow", action="store_true", help="do not log the files to the run's MLflow run")
     args = parser.parse_args(argv)
     from mlflow.exceptions import MlflowException
@@ -430,7 +432,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if not args.run:
             parser.error("--run is required")
-        settings = training_data.load_settings(args.config)
+        settings = training_data.load_settings(args.config, manifest=args.manifest)
+        training_data.check_run_windows(settings, json.loads((Path(args.run) / "run.json").read_text(encoding="utf-8")))
         content, files = analyse(args.run, settings.features, settings.splits, args.out_dir)
         if not args.no_mlflow:
             log_files(Path(args.run), files, settings)

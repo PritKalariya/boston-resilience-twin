@@ -54,7 +54,7 @@ On run 43781040573 the first command prints the three jobs, each with a check ma
 
 ### Pipeline failed (exit 2)
 
-Slack says "pipeline failed" and names the step. Look at that step's log first. Every run stops at its first failed step.
+Slack says "pipeline failed" and names the step. Look at that step's log first. Every run stops at its first failed step. The message says "Model not pushed" unless this run's `registry.json` shows a registered version (`pushed` true and a `model_version`), as after a failed `Set champion`: then it says "Model registered as `<version>` with the candidate alias; check the production and previous aliases with registry.py status" (#175). Run `registry.py status` ([Model registry (#111, ADR-006)](training.md#model-registry-111-adr-006)) before rerunning anything.
 
 - **Authenticate to Google Cloud** (`ci-reader` on pull requests and branches, `ci-writer` on main only): a fork pull request has no token and fails here by design. Otherwise the Workload Identity provider or the identity's grant in project 2 (#131, ADR-030) changed; do not work around it in the workflow.
 - **Pull the training data (DVC)**: an error such as `Anonymous caller does not have storage.objects.get access ... 401` means the identity cannot read the bucket in project 1; `::error::<file> is missing or empty` means the pull wrote nothing. On a laptop, `dvc status -c Data-Pipeline/data/processed/labels.parquet Data-Pipeline/data/processed/features.parquet` prints `Cache and remote 'gcs' are in sync.` when the commit's data is on the remote; if not, the data was never pushed (`dvc_push.py`, [Versioned data (DVC)](dvc.md#versioned-data-dvc)).
