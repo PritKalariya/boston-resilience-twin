@@ -18,7 +18,9 @@ resource "google_service_account" "brt_agent" {
 # No predefined role is limited to calling Gemini: roles/aiplatform.user also deletes models, trains and
 # deploys endpoints (ADR-030). The generateContent REST reference names the one permission a call needs
 # (ADR-044 decision 10). If the first call is refused anyway, its 403 names the missing permission, which
-# then joins this list in a reviewed PR.
+# then joins this list in a reviewed PR. Creating the role needs iam.roles.create and changing it
+# iam.roles.update, which no role of the project 2 admins holds (ADR-036 left roles/iam.roleAdmin out),
+# so the project 2 owner applies this file (runbook, "The agent service (#173)").
 resource "google_project_iam_custom_role" "gemini_caller" {
   project     = var.project_id
   role_id     = "geminiCaller"
@@ -98,7 +100,10 @@ resource "google_cloud_run_v2_service" "agent" {
   }
 
   # Exactly what the deploy changes: the image, the template labels, the revision name, plus the client
-  # fields the Admin API sets. The traffic stays Terraform's: every deploy serves its latest revision.
+  # fields the Admin API sets. The traffic stays Terraform's: the deploy uses neither --no-traffic nor a
+  # tag, so each new revision serves at once, and a rollback redeploys the previous image. A deploy that
+  # tags revisions or splits traffic, as brt-model's rollout does (ADR-042), adds traffic to
+  # ignore_changes in the same PR.
   lifecycle {
     ignore_changes = [
       template[0].containers[0].image,
