@@ -172,7 +172,7 @@ Each line also carries a `severity` and a one-line `message`, which Cloud Loggin
 ## Consequences
 
 - Part 1 adds `Agents/` (the service, its settings, its tests, its offline eval set and its image) and its `agents` job in `ci.yml`. It creates no cloud resource.
-- Part 2 adds, in project 2, the account `brt-agent`, the role `geminiCaller` and its binding, the service `brt-agent`, `run.invoker` for `airflow-vm-sa` and actAs for `ci-writer`; and in project 1 the two bucket grants of ADR-037. Prit applies project 2 first, because the project 1 grants name the account. Its pull request carries the cost and the teardown commands.
+- Part 2 adds, in project 2, the account `brt-agent`, the role `geminiCaller` and its binding, the service `brt-agent`, `run.invoker` for `airflow-vm-sa` and actAs for `ci-writer`; and in project 1 the two bucket grants of ADR-037. Kirtan, the project 2 owner, applies project 2 first: creating `geminiCaller` needs `iam.roles.create`, which no role of the project 2 admins holds (ADR-036). Prit then applies project 1, whose grants name the account. Its pull request (#216) carries the cost and the teardown commands.
 - Part 3 adds the evening run's task, its call counter and its settings, and a note to the evening run's ADR (ADR-041, #205).
 - D20 adds `Agents/src/agents/critic.py`. Until then no brief is published.
 - Cost, estimated:
