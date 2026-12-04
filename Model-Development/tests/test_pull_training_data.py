@@ -219,7 +219,9 @@ def test_a_refused_read_exits_2_naming_the_uri(repo, monkeypatch, capsys):
     monkeypatch.setattr(P, "ROOT", repo)
     monkeypatch.setattr(P, "Bucket", lambda: bucket)
     assert P.main(["--source", "manifest", "--out", str(repo / "m.json")]) == 2
-    assert capsys.readouterr().err == f"::error::cannot read {LATEST}: OSError: Forbidden\n"
+    err = capsys.readouterr().err
+    assert err.startswith("Traceback") and "OSError: Forbidden" in err  # the bucket error's stack, then the line
+    assert err.endswith(f"\n::error::cannot read {LATEST}: OSError: Forbidden\n")
 
 
 def test_any_other_failure_still_exits_2_never_1(monkeypatch, capsys):
@@ -227,7 +229,31 @@ def test_any_other_failure_still_exits_2_never_1(monkeypatch, capsys):
         raise RuntimeError("something unforeseen")
     monkeypatch.setattr(P, "pull", breaks)
     assert P.main(["--source", "manifest", "--out", "m.json"]) == 2
-    assert capsys.readouterr().err == "::error::pull failed: RuntimeError: something unforeseen\n"
+    err = capsys.readouterr().err
+    assert err.startswith("Traceback") and "in breaks" in err  # a bug in the script shows where it is
+    assert err.endswith("\n::error::pull failed: RuntimeError: something unforeseen\n")
+
+
+DATED = "gs://boston-resilience-twin-data/manifests/2026-11-25.json"
+
+
+def test_a_manifest_dispatched_on_main_is_refused_before_go_live(monkeypatch, capsys):
+    monkeypatch.setattr(P, "pull", lambda source, uri, out: pytest.fail("nothing is pulled"))
+    assert P.main(["--source", "dvc_lock", "--manifest", DATED, "--main-run", "true", "--out", "m.json"]) == 2
+    assert capsys.readouterr().err == (f"::error::a manifest dispatched on main ({DATED}) needs DATA_SOURCE manifest: "
+                                       "before go-live, try it with a branch dispatch (docs/runbook/model-ci.md, Go-live)\n")
+
+
+@pytest.mark.parametrize("args", [
+    ["--source", "dvc_lock", "--manifest", DATED, "--main-run", "false"],  # the go-live check, on a branch
+    ["--source", "manifest", "--manifest", DATED, "--main-run", "true"],  # a retrain on main after go-live
+    ["--source", "dvc_lock", "--main-run", "true"],  # a push to main before go-live
+])
+def test_a_dispatched_manifest_is_pulled_on_a_branch_or_after_go_live(monkeypatch, args):
+    pulled = []
+    monkeypatch.setattr(P, "pull", lambda source, uri, out: pulled.append((source, uri)) or ["data: x"])
+    assert P.main([*args, "--out", "m.json"]) == 0
+    assert pulled == [(args[1], DATED if "--manifest" in args else None)]
 
 
 @pytest.mark.parametrize("change, message", [

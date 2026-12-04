@@ -134,7 +134,8 @@ jobs:
       # Where a run without a dispatched manifest gets its data (#167, ADR-045): dvc_lock, the git dvc.lock,
       # until go-live, and for the reference backtest (ADR-043); manifest, the latest one the evening run
       # wrote. Go-live is one pull request that sets manifest after a branch dispatch on the first manifest
-      # passed (docs/runbook/model-ci.md "Training data: a manifest or the git dvc.lock").
+      # passed, and pins test_steps_workflow.py to it (docs/runbook/model-ci.md "Training data: a manifest or
+      # the git dvc.lock"). Until then a manifest dispatched on main is refused.
       DATA_SOURCE: dvc_lock
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -204,7 +205,7 @@ jobs:
           MANIFEST: ${{ inputs.manifest }}
         run: |
           python .github/scripts/pull_training_data.py --source "$DATA_SOURCE" --manifest "$MANIFEST" \
-            --out artifacts/manifest.json
+            --main-run "$MAIN_RUN" --out artifacts/manifest.json
           if [ -f artifacts/manifest.json ]; then
             echo "MANIFEST_ARGS=--manifest artifacts/manifest.json" >> "$GITHUB_ENV"
           fi

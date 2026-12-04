@@ -3,11 +3,13 @@
 Runs on the model workflow's runner, never in the training image, after the Google auth step (the
 credentials file it exports is the one gcsfs and DVC pick up):
 
-    python .github/scripts/pull_training_data.py --source dvc_lock [--manifest gs://.../<as_of>.json] --out artifacts/manifest.json
+    python .github/scripts/pull_training_data.py --source dvc_lock [--manifest gs://.../<as_of>.json] --main-run true \
+        --out artifacts/manifest.json
 
 Where the data comes from:
 - `--manifest URI`, a dispatch's manifest (monitor.yml sends one with a retrain): that manifest, whatever the
-  source. A dated file's as_of must be its file name's date.
+  source. A dated file's as_of must be its file name's date. On main (--main-run true, where the registry is
+  written) it is refused while the source is dvc_lock: before go-live a manifest is tried on a branch.
 - `--source manifest` (model.yml's DATA_SOURCE after go-live): manifests/latest.json, checked byte for byte
   against the dated file of its as_of. A missing latest.json fails; there is no fallback.
 - `--source dvc_lock` (DATA_SOURCE until go-live, and the reference backtest, ADR-043): `dvc pull` of the
@@ -15,8 +17,9 @@ Where the data comes from:
 
 From a manifest, labels and features are downloaded by their content_path, which must be the md5's object
 in the DVC remote of .dvc/config. Both go to .partial files first; only when both have the manifest's md5
-and size do they replace the files training reads, so a failure leaves the old pair as it was. The
-manifest's exact bytes go to --out: their sha256 is the run's data version, and the steps get it as
+and size do they replace the files training reads, so a failure while downloading or checking leaves the
+old pair as it was. The replace is two renames: a failure between them, or in writing --out, exits 2 and can
+leave new labels beside old features, which the next pull replaces. The manifest's exact bytes go to --out: their sha256 is the run's data version, and the steps get it as
 --manifest. A manifest whose feature_catalog_sha256 is not the checkout's catalog gets a warning: training
 reads the checkout's catalog and stops on an input the features lack. From the dvc.lock nothing is written
 to --out.
@@ -35,6 +38,7 @@ import os
 import re
 import subprocess
 import sys
+import traceback
 from datetime import date
 from pathlib import Path
 
@@ -81,7 +85,7 @@ def _read(bucket, uri: str) -> bytes | None:
     try:
         return bucket.read(uri)
     except Exception as exc:  # a 403 is an OSError; aiohttp and HTTP errors are neither
-        raise PullError(f"cannot read {uri}: {type(exc).__name__}: {exc}") from None
+        raise PullError(f"cannot read {uri}: {type(exc).__name__}: {exc}") from exc
 
 
 def dvc_remote(root: Path = ROOT) -> str:
@@ -176,7 +180,7 @@ def download(bucket, name: str, entry: dict, partial: Path) -> None:
             raise PullError(f"{name}: {entry['content_path']} does not exist in the DVC remote") from None
         if isinstance(exc, Exception):
             raise PullError(f"{name}: cannot download {entry['content_path']}: "
-                            f"{type(exc).__name__}: {exc}") from None
+                            f"{type(exc).__name__}: {exc}") from exc
         raise
 
 
@@ -226,18 +230,33 @@ def pull(source: str, uri: str | None, out: Path, root: Path = ROOT, bucket=None
     return lines
 
 
+def refuse_before_go_live(source: str, uri: str | None, main_run: bool) -> None:
+    """A manifest dispatched on main while DATA_SOURCE is dvc_lock is refused: a retrain there would train on
+    live data and write the registry before go-live confirmed the first manifest (ADR-045 decision 2)."""
+    if uri and main_run and source == "dvc_lock":
+        raise PullError(f"a manifest dispatched on main ({uri}) needs DATA_SOURCE manifest: before go-live, try it "
+                        "with a branch dispatch (docs/runbook/model-ci.md, Go-live)")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--source", required=True, choices=SOURCES, help="model.yml's DATA_SOURCE")
     parser.add_argument("--manifest", default="", help="a dispatch's manifest URI; it wins over --source")
+    parser.add_argument("--main-run", default="false", choices=("true", "false"),
+                        help="model.yml's MAIN_RUN: true on a push or dispatch on main")
     parser.add_argument("--out", required=True, help="where the manifest's bytes go, for the steps' --manifest")
     args = parser.parse_args(argv)
+    uri = args.manifest.strip() or None
     try:
-        lines = pull(args.source, args.manifest.strip() or None, Path(args.out))
+        refuse_before_go_live(args.source, uri, args.main_run == "true")
+        lines = pull(args.source, uri, Path(args.out))
     except PullError as exc:
+        if exc.__cause__ is not None:  # a bucket or network error: its stack says where
+            traceback.print_exception(exc.__cause__, file=sys.stderr)
         print(f"::error::{exc}", file=sys.stderr)
         return 2
     except Exception as exc:  # anything else is still a pipeline failure, never exit 1
+        traceback.print_exc(file=sys.stderr)
         print(f"::error::pull failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     print("\n".join(lines))

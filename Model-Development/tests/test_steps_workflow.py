@@ -65,14 +65,14 @@ def test_the_identities_and_the_provider_are_the_ones_of_project_2(steps):
 
 def test_the_pull_runs_the_script_with_the_setting_and_the_dispatched_manifest(workflow, steps):
     pull = step(steps, "Pull the training data")
-    # #167, ADR-045: dvc_lock until the go-live pull request sets manifest; either is a valid value, so a pull
-    # request may set dvc_lock for the reference backtest. The script rejects anything else.
+    # #167, ADR-045: dvc_lock until go-live. The go-live pull request sets manifest and pins this assert to it,
+    # so a later pull request that sets dvc_lock for the backtest has to change this test too.
     assert workflow["jobs"]["pipeline"]["env"]["DATA_SOURCE"] in ("dvc_lock", "manifest")
     assert pull["env"] == {"MANIFEST": "${{ inputs.manifest }}"}
     assert pull["timeout-minutes"] <= 10  # a stalled read must not hold the required check
     run = " ".join(pull["run"].replace("\\\n", " ").split())
     assert ('python .github/scripts/pull_training_data.py --source "$DATA_SOURCE" --manifest "$MANIFEST" '
-            "--out artifacts/manifest.json") in run
+            '--main-run "$MAIN_RUN" --out artifacts/manifest.json') in run
     assert 'echo "MANIFEST_ARGS=--manifest artifacts/manifest.json" >> "$GITHUB_ENV"' in run
     assert "dvc pull" not in run  # the script pulls the two files, never everything
 
