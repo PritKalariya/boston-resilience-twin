@@ -286,7 +286,7 @@ def test_the_evening_tasks_publish_only_in_the_evening_run_on_the_vm(bag, monkey
     params = {"start": "2015-01-01", "end": None, "as_of": None}
 
     def triggered(run_after, conf=None):
-        run = SimpleNamespace(conf=conf or {}, run_after=run_after)
+        run = SimpleNamespace(conf=conf or {}, run_after=run_after, start_date=run_after)  # started when due
         monkeypatch.setattr(module, "get_current_context", lambda: {"params": params, "dag_run": run})
 
     evening = datetime(2026, 11, 24, 23, 5, tzinfo=timezone.utc)  # 18:05 in Boston
@@ -305,6 +305,39 @@ def test_the_evening_tasks_publish_only_in_the_evening_run_on_the_vm(bag, monkey
     triggered(evening, {"start": "2025-01-01", "end": "2025-12-31"})
     with pytest.raises(AirflowSkipException, match="is not the full build"):
         module.live_evening()
+
+
+def test_an_evening_run_that_starts_after_midnight_publishes_nothing(bag, monkeypatch):
+    # With catchup off, Airflow 3.3.2 still starts the newest missed 18:05 once its scheduler is up
+    # (airflow/timetables/trigger.py), so a VM started the next day runs the evening before. Its run_after keeps it
+    # that evening's run, but its downloads come from after midnight, so it publishes nothing (#162). A run that had
+    # ended starts again when a task of it is cleared, so the same rule covers a rerun after midnight.
+    import importlib.util
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from airflow.sdk.exceptions import AirflowSkipException
+
+    spec = importlib.util.spec_from_file_location("daily_pipeline_for_late_test", DAGS / "daily_pipeline.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    params = {"start": "2015-01-01", "end": None, "as_of": None}
+    monkeypatch.setenv("BRT_EVENING_RUN", "1")
+
+    def started(start_date):
+        due = datetime(2026, 12, 3, 23, 5, tzinfo=timezone.utc)  # 18:05 in Boston on Dec 3
+        run = SimpleNamespace(conf={}, run_after=due, start_date=start_date)
+        monkeypatch.setattr(module, "get_current_context", lambda: {"params": params, "dag_run": run})
+
+    for start_date, boston in ((datetime(2026, 12, 4, 5, 0, tzinfo=timezone.utc), "2026-12-04 00:00"),  # midnight
+                               (datetime(2026, 12, 4, 22, 6, tzinfo=timezone.utc), "2026-12-04 17:06")):  # next day
+        started(start_date)
+        with pytest.raises(AirflowSkipException, match=re.escape(
+                f"the evening run of 2026-12-03, due at 2026-12-03 18:05 Boston, started at {boston} Boston, "
+                "not before 2026-12-04 00:00 Boston, so its downloads are not that evening's")):
+            module.live_evening()
+    started(datetime(2026, 12, 4, 4, 59, tzinfo=timezone.utc))  # 23:59 in Boston on Dec 3: still that evening
+    assert module.live_evening().as_of.isoformat() == "2026-12-03"
 
 
 def test_a_summary_slack_refuses_is_a_warning_not_a_failed_run(bag, monkeypatch, caplog):
