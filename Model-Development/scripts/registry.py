@@ -31,7 +31,9 @@ its metadata.json) and scored on the validation rows of the challenger's data ve
 shared threshold rule (training.csv threshold_rule). Its tp, fp and fn, the data version and its
 version id go into the gates input FILE as `champion`, null when no version holds production. It
 exits 2 when the champion needs an input the challenger's data does not have. Without project 2
-access `champion` stays null and a log line says so.
+access `champion` stays null and a log line says so. The challenger's data version is the sha256 of
+the data manifest `--manifest` names, the one it was trained with (#167), or without one the git
+dvc.lock's (training_data.run_data_version).
 """
 
 from __future__ import annotations
@@ -582,7 +584,7 @@ def score_champion(saved, run: dict, training: training_data.Settings) -> dict:
 
 def rescore(settings: Settings, training: training_data.Settings, client) -> tuple[dict | None, dict]:
     """The champion block for the gates input, None with no champion, and a record of what was done."""
-    data_version = training_data.data_version(training.dvc_lock)
+    data_version = training_data.run_data_version(training)
     model_name = client.find_model()  # the access check: a NoAccess here means skip (champion null)
     with _access_checked():
         return _rescore(settings, training, client, data_version, model_name)
@@ -651,9 +653,9 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--config", default=DEFAULT_CONFIG, help="registry.csv")
     parser.add_argument("--training-config", default=training_data.DEFAULT_CONFIG, help="training.csv")
-    parser.add_argument("--manifest", help="the data manifest the challenger was trained with (#168): rescore then "
-                                           "scores the champion on the same rolling validation rows; default: "
-                                           "training.csv's dates")
+    parser.add_argument("--manifest", help="the data manifest the challenger was trained with: rescore then scores the "
+                                           "champion on its data version (#167) and the same rolling validation rows "
+                                           "(#168); default: the git dvc.lock and training.csv's dates")
     commands = parser.add_subparsers(dest="command", required=True)
     require = {"action": "store_true",
                "help": "no project 2 access is an error (exit 2), not a skip: the model workflow on main"}
