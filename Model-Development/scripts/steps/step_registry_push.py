@@ -5,8 +5,10 @@ Reads: `evaluation.json` (`winner`, `winner_run`), `runs_dir/<winner_run>/` (mod
   metrics.json, validation_counts.json), `data_version.txt`, `gate_report.json` (`decision`, `data_version`,
   `gates_sha256`, `fairness_group_sha256`), `reload_check.json`, `image_digest.txt`, and `GITHUB_SHA`
   from the environment.
-Writes: `push.json`, the push record `registry.py promote` reads (or `{"skipped": ...}`), and
-  `registry.json`: `model_version` (`<model resource>@<version id>`, null when skipped), `pushed`, `model`
+Writes: `push.json`, the push record `registry.py promote` reads (or `{"skipped": ...}`, or `unchanged`
+  with the champion's version id when the winner's model.joblib is the champion's, #175), and
+  `registry.json`: `model_version` (`<model resource>@<version id>`, null when skipped or unchanged),
+  `pushed`, `unchanged` (the champion's version id, only when unchanged), `model`
   (name, `path` inside the artifacts folder, sha256), `data_version`, `git_commit`, `mlflow_run_id`,
   `image_digest`, `gates_sha256`, `fairness_group_sha256`, `windows` (train, validation and test, each first
   and last day), `decision` and `files_uri`. Those are the version stamps the registry stores with the model
@@ -107,12 +109,13 @@ def step(argv: list[str] | None) -> None:
     folder = settings.runs_dir / str(evaluation["winner_run"])
     run = C.read_object(folder / "run.json")
     splits = (run.get("settings") or {}).get("splits") or {}
-    pushed = "skipped" not in record
+    pushed = "skipped" not in record and "unchanged" not in record
     metadata = record.get("metadata") or {}
     C.write_json(artifacts / "registry.json", {
         "model_version": record.get("version") if pushed else None,
         "pushed": pushed,
-        **({} if pushed else {"skipped": record["skipped"]}),
+        **({"skipped": record["skipped"]} if "skipped" in record else {}),
+        **({"unchanged": record["unchanged"]} if "unchanged" in record else {}),
         "model": {"name": evaluation["winner"], "path": f"runs/{folder.name}/model.joblib",
                   "sha256": hashlib.sha256((folder / "model.joblib").read_bytes()).hexdigest()},
         "data_version": data_version,
