@@ -8,9 +8,9 @@ The code of the monitor workflow, `.github/workflows/monitor.yml`. Each evening 
 |---|---|---|---|
 | Inputs | `monitoring.inputs` | lists the DVC files grading and drift read and the model version that issued the newest forecast | stays |
 | Grade | `monitoring.grade` | grades every stored forecast against the latest manifest's final labels: the 7- and 30-day windows, the poverty-group fairness, `graded/<forecast_date>.parquet` | stays |
-| Drift | `monitoring.drift` | Evidently drift of the last 14 forecast dates against the same dates from 2024 on, and of the probability (the served model scores the reference); `drift.html` | stays |
+| Drift | `monitoring.drift` | Evidently drift of the last 14 forecast dates against the same dates from 2024 on, the day-level inputs on one value per date; and of the probability, which the served model scores on the reference days after its train window; `drift.html` | stays |
 | Output | `monitoring.output` | `monitoring/<date>.json` (monitoring/v1), checked against its schema and rules | stays |
-| Metrics | `monitoring.metrics` | the Cloud Monitoring points of metric-names/v1, which the workflow posts to project 1 | stays |
+| Metrics | `monitoring.metrics` | the Cloud Monitoring points of metric-names/v1, which the workflow posts to project 1; after a failed step, `forecast_freshness_hours` only (`--freshness-only`) | stays |
 | Decide | `monitoring.stubs decide` | reads today's `monitoring/<date>.json` and `monitoring/decisions/latest.json`, writes nothing | #170: `monitoring/decisions/<date>.json` and `latest.json` |
 | Plan the dispatch | `monitoring.dispatch` | dispatch or not, and why (below) | stays |
 | Slack | `monitoring.notify` | "Retraining triggered" on a dispatch, nothing on a quiet day, the failed step on a failure | stays |

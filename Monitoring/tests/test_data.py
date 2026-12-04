@@ -111,6 +111,26 @@ def test_local_path_stays_in_the_bucket(tmp_path):
             local_path(tmp_path, uri)
 
 
+def test_the_data_version_of_the_shared_fixture_manifest():
+    """The one fixture manifest every contract's data_version comes from (docs/contracts/fixtures/manifests):
+    "sha256:" + the sha256 of its stored bytes, as .github/scripts/pull_training_data.py computes it (#214)."""
+    manifests = FIXTURES / "manifests"
+    expected = (manifests / "data_version.txt").read_text(encoding="utf-8").strip()
+    assert data.data_version(manifests / "2026-11-25.json") == expected
+    assert data.data_version(manifests / "latest.json") == expected
+    forecast = data.read_forecast(FIXTURES / "forecasts" / "2026-11-26.parquet")
+    assert forecast["data_version"].iloc[0] == expected and str(forecast["as_of"].iloc[0]) == "2026-11-25"
+
+
+def test_the_day_level_inputs():
+    """One value per day for all 24 neighborhoods: the calendar, the alerts, the weather and the tide."""
+    assert data.day_level_inputs() == [
+        "day_of_week", "month", "day_of_year", "alert_snow_ice_count", "alert_snow_ice_warning",
+        "alert_tree_count", "alert_tree_warning", "alert_flooding_count", "alert_flooding_warning",
+        "wx_precip_mm", "wx_snowfall_mm", "wx_tmax_c", "wx_tmin_c", "wx_gust_max_ms", "tide_pred_max_m"]
+    assert set(data.input_groups().values()) == {"calendar", "311", "alerts", "static", "weather", "tides"}
+
+
 def test_the_committed_config_files():
     assert len(data.model_inputs()) == 31
     groups = data.poverty_groups()

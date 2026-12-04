@@ -83,6 +83,21 @@ def test_the_command(tmp_path, capsys):
     assert capsys.readouterr().out.startswith("metrics: 15 points: positives{'window': '7d'}")
 
 
+def test_the_command_after_a_failed_step_builds_freshness_only(tmp_path, capsys):
+    root = live_bucket(tmp_path / "bucket", date(2026, 11, 30), date(2026, 12, 2)).root
+    put_fixture(root, "monitoring/decisions/2026-12-03.json", "monitoring/decisions/2026-12-03.json")
+    work = tmp_path / "work"
+    put_fixture(work, "monitoring/2026-12-03.json", "monitoring/2026-12-03.json")  # ignored: the run failed
+    out = tmp_path / "timeseries.json"
+    args = ["--bucket", str(root), "--today", "2026-12-03", "--now", "2026-12-03T13:00:00Z", "--work", str(work),
+            "--out", str(out), "--freshness-only"]
+    assert metrics.main(args) == 0
+    (series,) = json.loads(out.read_text())["timeSeries"]
+    assert series["metric"]["type"] == "custom.googleapis.com/brt/forecast_freshness_hours"
+    assert series["points"][0]["value"] == {"doubleValue": 38.0}
+    assert "freshness only: a step before this one failed" in capsys.readouterr().out
+
+
 def test_the_command_before_the_first_forecast(bucket, tmp_path, capsys):
     out = tmp_path / "timeseries.json"
     args = ["--bucket", str(bucket), "--today", "2026-12-03", "--now", "2026-12-03T13:00:00Z", "--work",

@@ -138,7 +138,27 @@ def check_order(workflow: dict) -> list[str]:
 def check_dry_run_writes_nothing(workflow: dict) -> list[str]:
     """A dry run writes nothing to the bucket or Cloud Monitoring and dispatches nothing (ADR-044 decision 9)."""
     return [f"step {i} runs on a dry run" for i in ("upload", "publish", "dispatch")
-            if step(workflow, i).get("if") != "env.DRY_RUN != 'true'"]
+            if "env.DRY_RUN != 'true'" not in str(step(workflow, i).get("if", ""))]
+
+
+FRESHNESS_AFTER_A_FAILURE = {
+    "metrics": "always() && steps.download.outcome == 'success'",
+    "publish": "always() && env.DRY_RUN != 'true' && steps.metrics.outcome == 'success'",
+}
+
+
+def check_freshness_after_a_failure(workflow: dict) -> list[str]:
+    """A failed step after the downloads still writes forecast_freshness_hours (ADR-044 decision 7): the metric
+    steps run always() once the forecasts are downloaded, and the build passes --freshness-only when the job
+    has failed so far."""
+    problems = [f"step {i} has if {step(workflow, i).get('if')!r}, not {want!r}"
+                for i, want in FRESHNESS_AFTER_A_FAILURE.items() if step(workflow, i).get("if") != want]
+    build = step(workflow, "metrics")
+    if (build.get("env") or {}).get("JOB_STATUS") != "${{ job.status }}":
+        problems.append("the metric build does not read the job status")
+    if "set -- --freshness-only" not in build["run"] or '"$@"' not in build["run"]:
+        problems.append("the metric build does not pass --freshness-only after a failure")
+    return problems
 
 
 def check_writes_stay_under_monitoring(workflow: dict) -> list[str]:
@@ -263,6 +283,10 @@ def test_a_dry_run_writes_nothing(monitor):
     assert check_dry_run_writes_nothing(monitor) == []
 
 
+def test_a_failed_step_still_writes_the_freshness_point(monitor):
+    assert check_freshness_after_a_failure(monitor) == []
+
+
 def test_uploads_stay_under_monitoring(monitor):
     assert check_writes_stay_under_monitoring(monitor) == []
 
@@ -381,6 +405,11 @@ def test_the_checks_catch_their_mistakes(monitor, model, text):
         run=step(w, "runs")["run"].replace("conclusion,", ""))))
     for step_id in ("upload", "publish", "dispatch"):
         assert check_dry_run_writes_nothing(mutated(monitor, lambda w, i=step_id: step(w, i).pop("if")))
+    for step_id in ("metrics", "publish"):
+        assert check_freshness_after_a_failure(mutated(monitor, lambda w, i=step_id: step(w, i).pop("if")))
+    assert check_freshness_after_a_failure(mutated(monitor, lambda w: step(w, "metrics").pop("env")))
+    assert check_freshness_after_a_failure(mutated(monitor, lambda w: step(w, "metrics").update(
+        run=step(w, "metrics")["run"].replace(' "$@"', ""))))
     assert check_writes_stay_under_monitoring(mutated(monitor, lambda w: step(w, "upload").update(
         run=step(w, "upload")["run"].replace('"$BUCKET/monitoring/graded/"', '"$BUCKET/forecasts/"'))))
     assert check_notify_wiring(mutated(monitor, lambda w: steps(w)[-1]["env"].pop("DISPATCHED")))

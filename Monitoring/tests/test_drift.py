@@ -7,9 +7,11 @@ import json
 from datetime import date, timedelta
 
 import pytest
+import numpy as np
+import pandas as pd
 from builders import RUN_ID, live_bucket, model_folder
 
-from monitoring import data, drift
+from monitoring import data, drift, grade
 from monitoring.contracts import ContractError
 
 TODAY = date(2026, 12, 3)
@@ -47,7 +49,9 @@ def test_shifted_weather_is_drift(shifted, served):
     assert content["drifted_features"] == [n for n in data.model_inputs() if n in content["drifted_features"]]
     assert content["current"] == {"first": "2026-11-19", "last": "2026-12-02", "rows": 14 * 24,
                                   "dates_without_rows": []}
-    assert content["reference"] == {"first_year": 2024, "dates": 28, "rows": 28 * 24, "features_manifest": "2026-12-01"}
+    assert content["reference"] == {"first_year": 2024, "dates": 28, "rows": 28 * 24, "features_manifest": "2026-12-01",
+                                    "probability_rows": 28 * 24, "probability_after": "2023-12-31"}
+    assert content["day_level_features"] == data.day_level_inputs()
     prediction = content["prediction_drift"]
     assert isinstance(prediction["detected"], bool) and isinstance(prediction["score"], float)
     assert prediction["method"]
@@ -58,6 +62,75 @@ def test_shifted_weather_is_drift(shifted, served):
 def test_same_weather_is_not_weather_drift(tmp_path, served):
     content, _ = drift.drift(live_bucket(tmp_path, FIRST, LAST).root, TODAY, served)
     assert not set(WEATHER) & set(content["drifted_features"])
+
+
+def test_same_climate_weather_copied_across_24_units_is_not_drift(tmp_path, served):
+    """The day-level inputs hold one value per day copied to all 24 units, the same climate every year: none
+    reads as drift, and the share keeps all 31 inputs as its denominator. That 24 copies of ordinary
+    year-to-year differences would read as drift is test_one_value_per_date_matches_evidently_..."""
+    root = live_bucket(tmp_path, FIRST, LAST).root
+    content, _ = drift.drift(root, TODAY, served)
+    day_level = data.day_level_inputs()
+    assert not set(day_level) & set(content["drifted_features"])
+    assert content["share"]["value"] == round(len(content["drifted_features"]) / 31, 4)
+
+
+def test_one_value_per_date_keeps_one_row_per_day():
+    frame = pd.DataFrame({"unit": ["b", "a", "a", "b"], "date": [date(2026, 1, 2), date(2026, 1, 2), date(2026, 1, 1),
+                                                                     date(2026, 1, 1)],
+                          "wx": [np.nan, 3.0, 1.0, 1.0], "ratio": [5.0, 6.0, 7.0, 8.0]})
+    out = drift.one_value_per_date(frame, ["wx"])
+    assert list(zip(out["unit"], out["date"].astype(str))) == [("a", "2026-01-01"), ("b", "2026-01-01"),
+                                                               ("a", "2026-01-02"), ("b", "2026-01-02")]
+    assert out["wx"].tolist()[0] == 1.0 and np.isnan(out["wx"].tolist()[1])
+    assert out["wx"].tolist()[2] == 3.0 and np.isnan(out["wx"].tolist()[3])
+    assert out["ratio"].tolist() == [7.0, 8.0, 6.0, 5.0]  # unit-level columns keep every row
+
+
+def test_one_value_per_date_matches_evidently_on_one_row_per_date():
+    """Evidently drops a missing value before it picks its test, so a blanked column gives the result a frame
+    of one row per date gives."""
+    rng = np.random.default_rng(1)
+    current, reference = rng.normal(5, 3, 14), rng.normal(5, 3, 56)
+
+    def frames(values, copies):
+        days = [date(2026, 1, 1) + timedelta(days=n) for n in range(len(values))]
+        return pd.DataFrame({"unit": [f"u{k}" for _ in values for k in range(copies)],
+                             "date": [d for d in days for _ in range(copies)],
+                             "x": np.repeat(values, copies), "probability": 0.0})
+
+    def result(cur, ref):
+        return drift.read_results(drift.evidently_report(cur, ref, ["x"], False), ["x"])[0]
+
+    blanked = result(drift.one_value_per_date(frames(current, 24), ["x"]),
+                     drift.one_value_per_date(frames(reference, 24), ["x"]))
+    assert blanked == result(frames(current, 1), frames(reference, 1)) == []
+    assert result(frames(current, 24), frames(reference, 24)) == ["x"]  # the 24 copies read as drift
+
+
+def test_reference_days_the_served_model_trained_on_are_left_out_of_the_probability_test(tmp_path):
+    root = live_bucket(tmp_path / "b", FIRST, LAST).root
+    rolling = model_folder(tmp_path / "rolling", train_end=date(2025, 10, 24))  # a rolling retrain (ADR-043)
+    content, _ = drift.drift(root, TODAY, rolling)
+    assert content["reference"]["probability_rows"] == 14 * 24  # the 2025 dates only
+    assert content["reference"]["probability_after"] == "2025-10-24"
+    assert content["prediction_drift"]["method"] != "not run"
+    assert content["reference"]["rows"] == 28 * 24  # the feature test keeps 2024 too
+    late = model_folder(tmp_path / "late", train_end=date(2026, 6, 30))
+    content, _ = drift.drift(root, TODAY, late)
+    assert content["reference"]["probability_rows"] == 0
+    assert content["prediction_drift"] == {"detected": False, "score": None, "method": "not run"}
+    assert content["share"]["reason"] is None  # the feature test still ran
+
+
+def test_a_model_trained_on_the_live_manifest_grades_and_drifts(tmp_path):
+    """After a retrain on a manifest the model's training data_version can equal a forecast's live one; neither
+    grading nor drift compares the two."""
+    root = live_bucket(tmp_path / "b", FIRST, LAST).root
+    live = data.read_forecast(root / "forecasts" / f"{LAST}.parquet")["data_version"].iloc[0]
+    same = model_folder(tmp_path / "same", data_version=live)
+    assert drift.drift(root, TODAY, same)[0]["share"]["reason"] is None
+    assert grade.grade(root, TODAY)[0]["data_version"] is not None
 
 
 def test_an_empty_column_is_untested_not_drifted(tmp_path, served):

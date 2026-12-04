@@ -195,19 +195,29 @@ jobs:
           ls bucket/monitoring/decisions
 
       # After the decisions, so a decision #170 wrote today becomes the retrain_decision point. A null metric
-      # is no point; forecast_freshness_hours is written whenever a forecast file exists.
+      # is no point; forecast_freshness_hours is written whenever a forecast file exists. It also runs after
+      # a failed step, once the forecasts are downloaded, and then builds forecast_freshness_hours only: a
+      # failed grade or drift must not hide a missed evening (ADR-044 decision 7). The job still fails.
       - name: Build the metric points
         id: metrics
+        if: always() && steps.download.outcome == 'success'
+        env:
+          JOB_STATUS: ${{ job.status }}
         run: |
+          set --
+          if [ "$JOB_STATUS" != "success" ]; then
+            echo "a step before this one failed: building forecast_freshness_hours only"
+            set -- --freshness-only
+          fi
           docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/bucket:/data:ro" \
             -v "$PWD/out:/out" "$IMAGE" python -m monitoring.metrics --bucket /data --today "$today" \
-              --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --work /out --out /out/timeseries.json
+              --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --work /out --out /out/timeseries.json "$@"
 
       # projects.timeSeries.create on project 1, as ci-writer (roles/monitoring.metricWriter). The token is
-      # passed in a header and never printed.
+      # passed in a header and never printed. It runs whenever the points were built, after a failure too.
       - name: Write the metrics to Cloud Monitoring
         id: publish
-        if: env.DRY_RUN != 'true'
+        if: always() && env.DRY_RUN != 'true' && steps.metrics.outcome == 'success'
         run: |
           if [ "$(jq '.timeSeries | length' out/timeseries.json)" = "0" ]; then echo "no metric point to write"; exit 0; fi
           token="$(gcloud auth print-access-token)"

@@ -10,6 +10,9 @@ checks again before it loads, as Serving/src/serving/model_store.py does:
 3. After joblib.load, the embedded threshold equals metadata.json's, and the object has predict_proba and
    the input names it was fitted on.
 
+It also reads the version's train window, `windows.train.end` in metadata.json (registry.py push): drift
+leaves the reference days the model was fitted on out of the probability test (ADR-044 decision 5).
+
 Scoring is the reload check's path (step_reload_check.py): predict_proba on a frame of the model's own
 input columns, probability = column 1.
 """
@@ -19,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -35,6 +39,16 @@ class Model:
     features: tuple[str, ...]
     threshold: float
     run_id: str
+    train_end: date
+
+
+def train_end(metadata: dict) -> date:
+    """The last day of the version's train window (metadata.json windows.train.end)."""
+    end = ((metadata.get("windows") or {}).get("train") or {}).get("end")
+    try:
+        return date.fromisoformat(str(end))
+    except ValueError:
+        raise ContractError(f"{METADATA_FILE} records no train window end (windows.train.end is {end!r})") from None
 
 
 def load(folder: Path, run_id: str) -> Model:
@@ -52,6 +66,7 @@ def load(folder: Path, run_id: str) -> Model:
         raise ContractError(f"{folder / MODEL_FILE}: {exc}") from None
     if actual != expected:
         raise ContractError(f"{MODEL_FILE} is {actual}, but {METADATA_FILE} lists {expected}")
+    last_train_day = train_end(metadata)
     if metadata.get("mlflow_run_id") != run_id:
         raise ContractError(f"the model folder is run {metadata.get('mlflow_run_id')!r}, but the forecasts were "
                             f"issued by run {run_id!r}")
@@ -69,7 +84,7 @@ def load(folder: Path, run_id: str) -> Model:
     if embedded != metadata.get("threshold"):
         raise ContractError(f"{METADATA_FILE} threshold {metadata.get('threshold')!r} differs from the model's "
                             f"embedded threshold {embedded!r}")
-    return Model(estimator, features, float(embedded), run_id)
+    return Model(estimator, features, float(embedded), run_id, last_train_day)
 
 
 def probabilities(model: Model, frame) -> np.ndarray:

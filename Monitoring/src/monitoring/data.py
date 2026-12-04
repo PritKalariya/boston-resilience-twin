@@ -6,7 +6,10 @@
 - The DVC files a manifest names (labels, features, forecast rows): the workflow downloads each from its
   `content_path` to the same path under the local bucket, and every read checks the manifest's md5 first,
   so a file is always the one the manifest names.
-- The model inputs and the poverty groups, from the committed config files (contracts.repo_file).
+- The model inputs, their catalog groups and the poverty groups, from the committed config files
+  (contracts.repo_file).
+- The live data version of a manifest: "sha256:" + the sha256 of its stored bytes (data-manifest.md), the
+  value every forecast carries.
 """
 
 from __future__ import annotations
@@ -27,6 +30,9 @@ FORECAST_COLUMNS = ["unit", "forecast_date", "as_of", "probability", "prediction
 SHARED = ["forecast_date", "as_of", "threshold", "model_version", "model_run_id", "data_version", "issued_at_utc"]
 UNITS = 24
 GROUPS = ("higher", "lower")  # the poverty groups of poverty_groups.csv; `ungrouped` is in neither
+# Catalog groups whose inputs are one value per day, the same for all 24 neighborhoods: the date, the NWS
+# alerts, the Logan weather and the Boston tide. The 311 ratios and the static descriptors vary by unit.
+DAY_LEVEL_GROUPS = ("calendar", "alerts", "weather", "tides")
 
 
 def read_forecast(path: Path) -> pd.DataFrame:
@@ -66,6 +72,12 @@ def forecast_paths(bucket: Path) -> dict[date, Path]:
     return found
 
 
+def data_version(path: Path) -> str:
+    """The live data version of a stored manifest file: "sha256:" + the sha256 of its bytes, as they are
+    (data-manifest.md: the file is stored in canonical form, so nothing is re-dumped)."""
+    return "sha256:" + hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
 def manifest_of(bucket: Path, as_of: date) -> dict | None:
     """manifests/<as_of>.json, checked against its schema; None when that evening wrote none."""
     manifest = read(Path(bucket) / MANIFESTS_DIR / f"{as_of.isoformat()}.json", "manifest")
@@ -97,8 +109,19 @@ def read_labels(bucket: Path, manifest: dict) -> pd.DataFrame:
 
 def model_inputs() -> list[str]:
     """The catalog's model inputs (use_in_model = yes), in catalog order, as training reads them."""
+    return list(input_groups())
+
+
+def input_groups() -> dict[str, str]:
+    """Each model input's catalog group, in catalog order."""
     with repo_file("feature_catalog.csv").open(encoding="utf-8", newline="") as handle:
-        return [row["feature"].strip() for row in csv.DictReader(handle) if row["use_in_model"].strip() == "yes"]
+        return {row["feature"].strip(): row["group"].strip() for row in csv.DictReader(handle)
+                if row["use_in_model"].strip() == "yes"}
+
+
+def day_level_inputs() -> list[str]:
+    """The model inputs that hold one value per day for every neighborhood (DAY_LEVEL_GROUPS)."""
+    return [name for name, group in input_groups().items() if group in DAY_LEVEL_GROUPS]
 
 
 def poverty_groups() -> dict[str, str]:

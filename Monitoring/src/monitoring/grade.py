@@ -6,7 +6,11 @@ monitoring/<date>.json (docs/contracts/monitoring-output.md) and the graded rows
    newest forecast date whose labels are final.
 2. Every stored forecast with a forecast date at or before `end` is joined to its label by unit and date.
    A row is graded only when the labels hold that neighborhood-day; each forecast is graded at its own
-   threshold, the `prediction` it was issued with.
+   threshold, the `prediction` it was issued with. The join never reads a data version: a model's training
+   data version can equal a forecast's live one (a retrain on a manifest), and nothing here compares them.
+   Each forecast's `data_version` is checked against its evening's manifest, `manifests/<as_of>.json`, when
+   the bucket has it: "sha256:" + the sha256 of the stored bytes (data.data_version), as the forecast
+   contract says and as the model workflow computes it.
 3. The 7- and 30-day windows end on `end`. Each counts positives, tp, fp and fn; F1, precision and recall
    are null with "insufficient data" under 5 positives and null with "undefined" on a zero denominator.
 4. Fairness is over the 30-day window, per poverty group (poverty_groups.csv; Harbor Islands is ungrouped):
@@ -34,7 +38,7 @@ from pathlib import Path
 import pandas as pd
 
 from monitoring import data
-from monitoring.contracts import LATEST_MANIFEST, ContractError, read
+from monitoring.contracts import LATEST_MANIFEST, MANIFESTS_DIR, ContractError, read
 
 WINDOWS = {"7d": 7, "30d": 30}
 MIN_COUNT = 5  # the contract's 5-positive (and 5-negative) rule
@@ -132,6 +136,8 @@ def grade(bucket: Path, today: date) -> tuple[dict, dict[date, pd.DataFrame]]:
     final_through = date.fromisoformat(manifest["last_final_label_date"])
     end = min(final_through, today - timedelta(days=FINAL_AFTER_DAYS))
     due = [data.read_forecast(path) for day, path in paths.items() if day <= end]
+    for frame in due:
+        check_data_version(bucket, frame)
     rows = pd.concat(due, ignore_index=True) if due else data.read_forecast(paths[max(paths)]).iloc[0:0]
     graded = join_labels(rows, data.read_labels(bucket, manifest))
     graded["labels_manifest"] = manifest["as_of"]
@@ -156,6 +162,19 @@ def grade(bucket: Path, today: date) -> tuple[dict, dict[date, pd.DataFrame]]:
     }
     by_date = {day: frame.reset_index(drop=True) for day, frame in graded.groupby("forecast_date")}
     return content, by_date
+
+
+def check_data_version(bucket: Path, forecast: pd.DataFrame) -> None:
+    """A forecast's data_version is the live data version of its evening's manifest, when that file is in the
+    bucket (forecast-file.md)."""
+    as_of = forecast["as_of"].iloc[0]
+    path = Path(bucket) / MANIFESTS_DIR / f"{as_of.isoformat()}.json"
+    if not path.is_file():
+        return
+    carried, computed = str(forecast["data_version"].iloc[0]), data.data_version(path)
+    if carried != computed:
+        raise ContractError(f"the forecast for {forecast['forecast_date'].iloc[0]} carries data_version {carried}, "
+                            f"but manifests/{as_of}.json is {computed}")
 
 
 def join_labels(rows: pd.DataFrame, labels: pd.DataFrame) -> pd.DataFrame:

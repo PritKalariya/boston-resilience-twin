@@ -62,12 +62,20 @@ def canonical(obj: dict) -> bytes:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
+@cache
+def day_level() -> frozenset[str]:
+    return frozenset(data.day_level_inputs())
+
+
 def input_values(day: date, unit: str, shift: float = 0.0) -> dict:
-    """Deterministic inputs for one neighborhood-day: the calendar columns follow the date, the rest are drawn
-    from a generator seeded by the day and unit; `shift` moves the weather inputs (to make drift)."""
-    rng = np.random.default_rng(stable(day, unit))
+    """Deterministic inputs for one neighborhood-day: the calendar columns follow the date; the other day-level
+    inputs (alerts, weather, tide) are drawn from a generator seeded by the calendar date alone, so all 24
+    units share them, as live rows do, and every year has the same climate on that date (no drift without a
+    shift); the rest from one seeded by the day and unit. `shift` moves the weather inputs (to make drift)."""
+    rng, rng_day = np.random.default_rng(stable(day, unit)), np.random.default_rng(stable(day.month, day.day))
     row = {}
     for name in inputs():
+        source = rng_day if name in day_level() else rng
         if name == "day_of_week":
             row[name] = day.weekday()
         elif name == "month":
@@ -75,11 +83,11 @@ def input_values(day: date, unit: str, shift: float = 0.0) -> dict:
         elif name == "day_of_year":
             row[name] = day.timetuple().tm_yday
         elif name in INTEGER_INPUTS:
-            row[name] = int(rng.integers(0, 3))
+            row[name] = int(source.integers(0, 3))
         elif name.startswith("wx_"):
-            row[name] = float(rng.normal(5.0 + shift, 2.0))
+            row[name] = float(source.normal(5.0 + shift, 2.0))
         else:
-            row[name] = float(rng.normal(1.0, 0.5))
+            row[name] = float(source.normal(1.0, 0.5))
     return row
 
 
@@ -187,9 +195,14 @@ def live_bucket(root: Path, first: date, last: date, label=None, outcome=None, s
     return bucket
 
 
-def model_folder(folder: Path, run_id: str = RUN_ID, threshold: float = THRESHOLD) -> Path:
+FIXED_TRAIN_END = date(2023, 12, 31)  # the fixed split's train window (ADR-003): 2015 to 2023
+
+
+def model_folder(folder: Path, run_id: str = RUN_ID, threshold: float = THRESHOLD, train_end: date = FIXED_TRAIN_END,
+                 data_version: str = "sha256:" + "c" * 64) -> Path:
     """model.joblib (FixedThresholdClassifier over a frozen LightGBM model, fitted on the model inputs) and
-    metadata.json, as deploy.py --keep writes them."""
+    metadata.json, as deploy.py --keep writes them: the sha256, threshold, MLflow run id, train window and
+    training data version."""
     import joblib
     from lightgbm import LGBMClassifier
     from sklearn.frozen import FrozenEstimator
@@ -208,6 +221,8 @@ def model_folder(folder: Path, run_id: str = RUN_ID, threshold: float = THRESHOL
     folder.mkdir(parents=True, exist_ok=True)
     joblib.dump(saved, folder / "model.joblib")
     digest = "sha256:" + hashlib.sha256((folder / "model.joblib").read_bytes()).hexdigest()
+    windows = {"train": {"start": "2015-01-01", "end": train_end.isoformat()}}
     (folder / "metadata.json").write_text(json.dumps({"files": {"model.joblib": digest}, "threshold": threshold,
-                                                      "mlflow_run_id": run_id}), encoding="utf-8")
+                                                      "mlflow_run_id": run_id, "windows": windows,
+                                                      "data_version": data_version}), encoding="utf-8")
     return folder

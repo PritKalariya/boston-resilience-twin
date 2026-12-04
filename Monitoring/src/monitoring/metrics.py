@@ -8,6 +8,10 @@ Builds the body of projects.timeSeries.create for project 1 from:
 - monitoring/decisions/<date>.json, when #170 wrote today's decision: retrain_decision, 1 or 0, labeled with
   the decision's source.
 
+With --freshness-only (the workflow passes it when a step before this one failed) only
+forecast_freshness_hours is built: a failed grade or drift must not hide a missed evening, and the other
+points would come from a run that did not finish (ADR-044 decision 7).
+
 The names, value types and label values come from the contract's metric-names.json, and a label value
 outside its allowed list is an error. A null metric writes no point. Every point is a gauge at the run's
 time, on the `global` resource of project 1. The runner posts the body (monitor.yml); this module never
@@ -95,12 +99,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--now", required=True, help="the run's time, UTC, YYYY-MM-DDTHH:MM:SSZ")
     parser.add_argument("--work", required=True, help="the folder with monitoring/<date>.json, if written")
     parser.add_argument("--out", required=True, help="the timeseries.json to write")
+    parser.add_argument("--freshness-only", action="store_true",
+                        help="build forecast_freshness_hours only (a step before this one failed)")
     args = parser.parse_args(argv)
     try:
         today = date.fromisoformat(args.today)
         now = datetime.strptime(args.now, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-        output = read(Path(args.work) / MONITORING_DIR / f"{today.isoformat()}.json", "monitoring")
-        decision = read(Path(args.bucket) / DECISIONS_DIR / f"{today.isoformat()}.json", "decision")
+        output, decision = None, None
+        if not args.freshness_only:
+            output = read(Path(args.work) / MONITORING_DIR / f"{today.isoformat()}.json", "monitoring")
+            decision = read(Path(args.bucket) / DECISIONS_DIR / f"{today.isoformat()}.json", "decision")
         points = values(output, freshness_hours(Path(args.bucket), now), decision)
         body = {"timeSeries": time_series(points, now)}
         Path(args.out).write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
@@ -108,7 +116,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"metrics failed: {exc}", file=sys.stderr)
         return 2
     names = ", ".join(f"{s['metric']['type'].rsplit('/', 1)[1]}{s['metric']['labels'] or ''}" for s in body["timeSeries"])
-    print(f"metrics: {len(body['timeSeries'])} points{': ' + names if names else ' (nothing to write yet)'}")
+    only = " (freshness only: a step before this one failed)" if args.freshness_only else ""
+    print(f"metrics: {len(body['timeSeries'])} points{only}{': ' + names if names else ' (nothing to write yet)'}")
     return 0
 
 

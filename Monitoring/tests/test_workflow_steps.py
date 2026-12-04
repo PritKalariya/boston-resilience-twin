@@ -304,6 +304,23 @@ def test_a_denied_upload_fails(monitor, runner):
     assert "HTTPError 403" in result.stderr
 
 
+def test_the_metric_build_after_a_clean_run_builds_every_point(monitor, runner):
+    result = runner.run(script_of(monitor, "metrics"), JOB_STATUS="success")
+    assert result.returncode == 0, result.stderr
+    (call,) = runner.calls("docker run")
+    assert call.endswith("--work /out --out /out/timeseries.json")
+    assert "--freshness-only" not in call
+
+
+def test_the_metric_build_after_a_failed_drift_builds_freshness_only(monitor, runner):
+    # The drift step failed (an Evidently error), so the job status is failure when this step runs.
+    result = runner.run(script_of(monitor, "metrics"), JOB_STATUS="failure")
+    assert result.returncode == 0, result.stderr
+    (call,) = runner.calls("docker run")
+    assert call.endswith("--out /out/timeseries.json --freshness-only")
+    assert "building forecast_freshness_hours only" in result.stdout
+
+
 @needs_jq
 def test_the_metrics_are_posted_to_project_1_without_printing_the_token(monitor, runner):
     body = {"timeSeries": [{"metric": {"type": "custom.googleapis.com/brt/f1"}}, {"metric": {}}]}

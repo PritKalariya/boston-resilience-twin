@@ -152,6 +152,31 @@ def test_a_changed_labels_file_fails_the_md5_check(standard, tmp_path):
     assert grade.main(["--bucket", str(copy), "--today", "2026-12-03", "--out", str(tmp_path / "out")]) == 2
 
 
+def test_each_forecast_carries_its_manifests_data_version(standard):
+    content, _ = grade.grade(standard, TODAY)
+    newest = data.read_forecast(standard / "forecasts" / "2026-11-28.parquet")
+    assert content["data_version"] == newest["data_version"].iloc[0] == \
+        data.data_version(standard / "manifests" / "2026-11-27.json")
+
+
+def test_a_forecast_whose_data_version_is_not_its_manifests_fails(standard, tmp_path):
+    import shutil
+
+    copy = tmp_path / "copy"
+    shutil.copytree(standard, copy)
+    path = copy / "manifests" / "2026-11-20.json"
+    path.write_bytes(path.read_bytes().replace(b'"as_of":"2026-11-20"', b'"as_of":"2026-11-20" '))
+    with pytest.raises(ContractError, match="the forecast for 2026-11-21 carries data_version sha256:"):
+        grade.grade(copy, TODAY)
+
+
+def test_an_evening_without_its_manifest_in_the_bucket_is_still_graded(tmp_path):
+    root = live_bucket(tmp_path, FIRST, LAST, label=surges, outcome=flagged, skip_manifests=(date(2026, 11, 20),)).root
+    content, by_date = grade.grade(root, TODAY)
+    assert len(by_date[date(2026, 11, 21)]) == 24  # no manifests/2026-11-20.json to check it against
+    assert content["graded"]["rows_without_a_label"] == 0
+
+
 def test_the_command(standard, tmp_path, capsys, bucket):
     assert grade.main(["--bucket", str(standard), "--today", "2026-12-03", "--out", str(tmp_path)]) == 0
     assert capsys.readouterr().out.startswith("grade: 672 rows graded, labels final to 2026-11-28")

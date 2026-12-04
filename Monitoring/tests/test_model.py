@@ -6,7 +6,7 @@ import json
 
 import pandas as pd
 import pytest
-from builders import RUN_ID, THRESHOLD, model_folder
+from builders import FIXED_TRAIN_END, RUN_ID, THRESHOLD, model_folder
 
 from monitoring import data, model
 from monitoring.contracts import ContractError
@@ -41,6 +41,19 @@ def test_loads_and_scores(saved):
     scores = model.probabilities(served, frame)
     assert scores.shape == (3,)
     assert ((scores >= 0) & (scores <= 1)).all()
+
+
+def test_the_train_window_end_comes_from_metadata(saved, folder):
+    assert model.load(saved, RUN_ID).train_end == FIXED_TRAIN_END
+    edit_metadata(folder, windows={"train": {"start": "2015-01-01", "end": "2025-10-24"}})
+    assert str(model.load(folder, RUN_ID).train_end) == "2025-10-24"
+
+
+@pytest.mark.parametrize("windows", [None, {}, {"train": {"start": "2015-01-01"}}, {"train": {"end": "soon"}}])
+def test_metadata_without_a_train_window_end_is_refused(folder, windows):
+    edit_metadata(folder, windows=windows)
+    with pytest.raises(ContractError, match="records no train window end"):
+        model.load(folder, RUN_ID)
 
 
 def test_a_changed_model_file_is_refused_before_loading(folder):

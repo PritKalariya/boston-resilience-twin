@@ -6,20 +6,29 @@ against its md5), with the probability its forecast file carries.
 
 The reference rows are the same calendar dates of each earlier year from 2024 on, from the latest manifest's
 features file. 2024 is the first year whose weather inputs are the day-before forecast (ADR-003), as the live
-rows' are, so a change of weather source does not read as drift (ADR in docs/decisions/, #169). February 29
-has no date in a year that lacks one and is left out of that year. The reference probabilities are the served
-model's (monitoring.model): the version that issued the newest forecast, scoring the reference rows offline.
+rows' are, so a change of weather source does not read as drift (ADR-044 decision 4). February 29 has no date
+in a year that lacks one and is left out of that year.
+
+The reference probabilities are the served model's (monitoring.model): the version that issued the newest
+forecast, scoring the reference rows offline. A reference day inside that version's train window
+(metadata.json windows.train) is left out of the probability test, since a model is sharper on the rows it
+was fitted on; the feature test keeps every reference day (ADR-044 decision 5).
 
 One Evidently report holds both tests, with Evidently's default test and threshold for each column (by its
-type and the number of rows):
-- the data drift over the catalog's model inputs. A column counts as drifted when Evidently's test for it
-  fails. A column with no value in the current or the reference rows cannot be tested and is not counted;
-  the report names it. drift.share = drifted columns / all model inputs (the contract's denominator).
-- the drift of the predicted probability.
+type and the number of values):
+- the data drift over the catalog's model inputs. An input of a day-level group (data.DAY_LEVEL_GROUPS: the
+  calendar, the alerts, the weather and the tide) has one value per day for all 24 neighborhoods, so it is
+  tested on one value per date, in the current and the reference rows alike: the other 23 copies are blanked,
+  and Evidently drops a missing value before it picks its test. Tested as 24 copies, ordinary weather would
+  read as drift on most days. A column counts as drifted when Evidently's test for it fails. A column with no
+  value in the current or the reference rows cannot be tested and is not counted; the report names it.
+  drift.share = drifted columns / all model inputs (the contract's denominator).
+- the drift of the predicted probability, one value per neighborhood-day.
 
 With no current or no reference rows, share is null with "no data", no feature drifted, and the prediction
-test did not run (score null). Any Evidently error fails the step (the contract: a tool error is a workflow
-failure, not a null).
+test did not run (score null). With no reference day after the train window, or no current probability, the
+prediction test does not run either. Any Evidently error fails the step (the contract: a tool error is a
+workflow failure, not a null).
 
 Writes `drift.json` (the block, and what it was computed on) and `drift.html` (Evidently's report).
 With no manifest or no forecast yet it writes `drift.json` with `skipped`. Exit codes: 0, or 2.
@@ -98,6 +107,18 @@ def reference_rows(bucket: Path, manifest: dict, dates: list[date], inputs: list
     return features[features["date"].isin(set(dates))].reset_index(drop=True)
 
 
+def one_value_per_date(frame: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
+    """The frame with each day-level column kept on one row per date (its first value that day) and blanked
+    on the others, so Evidently tests one value per day. Rows and the other columns are unchanged."""
+    frame = frame.sort_values(["date", "unit"]).reset_index(drop=True)
+    if not columns or frame.empty:
+        return frame
+    first = frame.groupby("date")[columns].transform("first")  # the day's first non-null value
+    copies = frame["date"].duplicated()
+    frame[columns] = first.astype("float64").mask(copies)
+    return frame
+
+
 def evidently_report(current: pd.DataFrame, reference: pd.DataFrame, columns: list[str], with_probability: bool):
     """Evidently's snapshot of the data drift over columns and, when with_probability, the probability's drift."""
     from evidently import DataDefinition, Dataset, Report
@@ -168,10 +189,18 @@ def drift(bucket: Path, today: date, model_dir: Path) -> tuple[dict, object | No
     served = model.load(model_dir, run_id)
     reference = reference.copy()
     reference[PROBABILITY] = model.probabilities(served, reference)
+    fitted = reference["date"] <= served.train_end  # the days the served model was trained on
+    reference.loc[fitted, PROBABILITY] = float("nan")
+    facts["reference"]["probability_rows"] = int((~fitted).sum())
+    facts["reference"]["probability_after"] = served.train_end.isoformat()
+
+    day_level = [name for name in data.day_level_inputs() if name in inputs]
+    current, reference = one_value_per_date(current, day_level), one_value_per_date(reference, day_level)
+    facts["day_level_features"] = day_level
 
     tested = [name for name in inputs if current[name].notna().any() and reference[name].notna().any()]
     untested = [name for name in inputs if name not in tested]
-    with_probability = bool(current[PROBABILITY].notna().any())
+    with_probability = bool(current[PROBABILITY].notna().any() and reference[PROBABILITY].notna().any())
     snapshot = evidently_report(current, reference, tested, with_probability)
     drifted, probability = read_results(snapshot, tested)
     if probability is None:
