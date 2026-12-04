@@ -63,10 +63,23 @@ def test_the_identities_and_the_provider_are_the_ones_of_project_2(steps):
     assert "#131" in WORKFLOW.read_text(encoding="utf-8") and "ADR-030" in WORKFLOW.read_text(encoding="utf-8")
 
 
-def test_the_pull_names_its_targets_and_never_pulls_everything(steps):
-    run = step(steps, "Pull the training data")["run"]
-    pulls = [line for line in run.splitlines() if line.strip().startswith("dvc pull")]
-    assert pulls == ["dvc pull Data-Pipeline/data/processed/labels.parquet Data-Pipeline/data/processed/features.parquet"]
+def test_the_pull_runs_the_script_with_the_setting_and_the_dispatched_manifest(workflow, steps):
+    pull = step(steps, "Pull the training data")
+    assert workflow["jobs"]["pipeline"]["env"]["DATA_SOURCE"] == "manifest"  # #167: the latest manifest
+    assert pull["env"] == {"MANIFEST": "${{ inputs.manifest }}"}
+    run = " ".join(pull["run"].replace("\\\n", " ").split())
+    assert ('python .github/scripts/pull_training_data.py --source "$DATA_SOURCE" --manifest "$MANIFEST" '
+            "--out artifacts/manifest.json") in run
+    assert 'echo "MANIFEST_ARGS=--manifest artifacts/manifest.json" >> "$GITHUB_ENV"' in run
+    assert "dvc pull" not in run  # the script pulls the two files, never everything
+
+
+def test_the_steps_that_record_or_read_the_data_version_get_the_pulled_manifest(steps):
+    given = {s["name"] for s in steps if "$MANIFEST_ARGS" in s.get("run", "")}
+    assert given == {"Check the data and record its version", "Train the baseline and the candidates", "Evaluate",
+                     "Re-score the champion (main only)", "Reload check"}
+    for name in given:
+        assert step(steps, name)["run"].endswith("--artifacts artifacts $MANIFEST_ARGS")
 
 
 def test_the_image_push_is_main_only_right_after_the_build_and_its_lock_check(steps):
@@ -117,7 +130,7 @@ def test_the_change_filter_covers_the_data_inputs(workflow):
     run = workflow["jobs"]["changes"]["steps"][1]["run"]
     pattern = re.search(r"grep -qE '([^']+)'", run).group(1)
     for path in ("Model-Development/scripts/train.py", ".github/workflows/model.yml", ".github/scripts/in_image.sh",
-                 "Data-Pipeline/dvc.lock", "Data-Pipeline/config/feature_catalog.csv"):
+                 ".github/scripts/pull_training_data.py", "Data-Pipeline/dvc.lock", "Data-Pipeline/config/feature_catalog.csv"):
         assert re.search(pattern, path), path
     for path in ("README.md", "Data-Pipeline/scripts/alerts.py", "Data-Pipeline/config/processing.csv"):
         assert not re.search(pattern, path), path

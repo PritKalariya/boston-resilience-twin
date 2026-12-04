@@ -2,18 +2,20 @@
 # candidates, evaluate, gate, reload-check, and on main push the image and run the registry
 # and champion steps. The steps are Model-Development/scripts/steps/step_*.py, run in the
 # training image (Model-Development/Dockerfile) through .github/scripts/in_image.sh, which
-# defines the one `docker run` prefix and its mounts. The data pull is on the runner, with
-# DVC and the CI identity from project 2 (#131, ADR-030); the image never holds data or a
-# credential. The champion re-score, the registry push and the champion step call
-# Model-Development/scripts/registry.py (#111, ADR-006); only those three main-only steps get
-# ci-writer's credentials file, mounted read-only by in_image.sh (ADR-035). The evaluate step
+# defines the one `docker run` prefix and its mounts. The data pull is on the runner
+# (.github/scripts/pull_training_data.py, #167, ADR-045), with the CI identity from project 2
+# (#131, ADR-030): the labels and features a data manifest names, or the git dvc.lock's (the
+# DATA_SOURCE setting below). The image never holds data or a credential. The champion
+# re-score, the registry push and the champion step call Model-Development/scripts/registry.py
+# (#111, ADR-006); only those three main-only steps get ci-writer's credentials file, mounted
+# read-only by in_image.sh (ADR-035). The evaluate step
 # (#110, ADR-033) ranks the candidates by validation F1, keeps the first whose ADR-026
 # fairness gate passes (the top-ranked one when none does, so gates.py blocks it), writes the
 # gates' per-group counts from that winner's validation predictions, and writes the winner's
 # validation bias report to artifacts/bias/ and to its MLflow run.
 #
 # The workflow runs on every pull request, so the check always reports. The `changes`
-# job finds out whether model files changed (Model-Development/, this file, the script it
+# job finds out whether model files changed (Model-Development/, this file, the two scripts it
 # calls, Data-Pipeline/dvc.lock and Data-Pipeline/config/feature_catalog.csv, the two
 # data inputs training reads outside Model-Development: a new data version or catalog
 # should retrain): a PR is diffed against its base, a push to main against the previous
@@ -38,7 +40,8 @@
 # A dispatch may carry `reason` and `manifest` (#163): monitor.yml sends them when it triggers a retrain,
 # and a person may too. The run is then named `Model: retrain, <reason>`, which is how monitor.yml sees that
 # a decision was already dispatched, and the first pipeline step records both in the job summary and in
-# artifacts/dispatch.json. Training does not read the manifest yet; the rolling split will.
+# artifacts/dispatch.json. A dispatch's manifest is the data the run trains on, whatever DATA_SOURCE says
+# (#167); with split_policy rolling its windows roll too (#168, ADR-043).
 
 name: Model
 
@@ -105,7 +108,7 @@ jobs:
             exit 0
           fi
           cat changed.txt
-          if grep -qE '^(Model-Development/|\.github/workflows/model\.yml$|\.github/scripts/in_image\.sh$|Data-Pipeline/dvc\.lock$|Data-Pipeline/config/feature_catalog\.csv$)' changed.txt; then
+          if grep -qE '^(Model-Development/|\.github/workflows/model\.yml$|\.github/scripts/in_image\.sh$|\.github/scripts/pull_training_data\.py$|Data-Pipeline/dvc\.lock$|Data-Pipeline/config/feature_catalog\.csv$)' changed.txt; then
             echo "model=true" >> "$GITHUB_OUTPUT"
           else
             echo "model=false" >> "$GITHUB_OUTPUT"
@@ -128,6 +131,10 @@ jobs:
       REGISTRY_IMAGE: us-east1-docker.pkg.dev/boston-resilience-twin-p2/brt-images/brt-train
       # The main-only steps: a push or a dispatch on main, never a pull request.
       MAIN_RUN: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      # Where a run without a dispatched manifest gets its data (#167, ADR-045): manifest, the latest one
+      # the evening run wrote (the git dvc.lock until the first exists), or dvc_lock, the git dvc.lock, for
+      # the reference backtest (ADR-043).
+      DATA_SOURCE: manifest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -185,15 +192,20 @@ jobs:
         id: dvc_install
         run: pip install -r Model-Development/requirements-pull.txt
 
-      # Only the two files training reads: a bare `dvc pull` is about 2.26 GB. The auth step
-      # exported the credentials file DVC's Google Cloud Storage remote picks up.
-      - name: Pull the training data (DVC)
+      # Only the two files training reads (a bare `dvc pull` is about 2.26 GB), from the dispatch's manifest
+      # or as DATA_SOURCE says, each checked against the manifest's md5 (#167). The auth step exported the
+      # credentials file gcsfs and DVC pick up. From a manifest, its exact bytes go to artifacts/manifest.json,
+      # and every step that records or reads the data version gets it as --manifest (MANIFEST_ARGS).
+      - name: Pull the training data
         id: dvc_pull
+        env:
+          MANIFEST: ${{ inputs.manifest }}
         run: |
-          dvc pull Data-Pipeline/data/processed/labels.parquet Data-Pipeline/data/processed/features.parquet
-          for f in Data-Pipeline/data/processed/labels.parquet Data-Pipeline/data/processed/features.parquet; do
-            [ -s "$f" ] || { echo "::error::$f is missing or empty after dvc pull"; exit 1; }
-          done
+          python .github/scripts/pull_training_data.py --source "$DATA_SOURCE" --manifest "$MANIFEST" \
+            --out artifacts/manifest.json
+          if [ -f artifacts/manifest.json ]; then
+            echo "MANIFEST_ARGS=--manifest artifacts/manifest.json" >> "$GITHUB_ENV"
+          fi
 
       - name: Build the training image
         id: build
@@ -240,24 +252,25 @@ jobs:
       # Every step below runs in the image through in_image.sh (the data and config mounted
       # read-only, artifacts/ and its runs, mlruns and reports folders writable, as the runner
       # user so the files are the runner's to upload). A step stops the job at its first failure.
+      # MANIFEST_ARGS is empty for a run from the git dvc.lock; unquoted, so it is two words or none.
       - name: Check the data and record its version
         id: data
-        run: bash .github/scripts/in_image.sh python Model-Development/scripts/steps/step_pull_data.py --artifacts artifacts
+        run: bash .github/scripts/in_image.sh python Model-Development/scripts/steps/step_pull_data.py --artifacts artifacts $MANIFEST_ARGS
 
       - name: Train the baseline and the candidates
         id: train
-        run: bash .github/scripts/in_image.sh python Model-Development/scripts/steps/step_train.py --artifacts artifacts
+        run: bash .github/scripts/in_image.sh python Model-Development/scripts/steps/step_train.py --artifacts artifacts $MANIFEST_ARGS
 
       - name: Evaluate
         id: evaluate
-        run: bash .github/scripts/in_image.sh python Model-Development/scripts/steps/step_evaluate.py --artifacts artifacts
+        run: bash .github/scripts/in_image.sh python Model-Development/scripts/steps/step_evaluate.py --artifacts artifacts $MANIFEST_ARGS
 
       - name: Re-score the champion (main only)
         id: rescore
         if: env.MAIN_RUN == 'true'
         env:
           MOUNT_GCP_CREDENTIALS: "1"  # ci-writer's credentials file, read-only (ADR-035)
-        run: bash .github/scripts/in_image.sh python Model-Development/scripts/steps/step_rescore_champion.py --artifacts artifacts
+        run: bash .github/scripts/in_image.sh python Model-Development/scripts/steps/step_rescore_champion.py --artifacts artifacts $MANIFEST_ARGS
 
       # gates.py exits 0 (promote or keep the champion), 1 (a gate failed) or 2 (cannot
       # evaluate). The exit code is kept as a step output for the Slack message. On a pull
@@ -285,7 +298,7 @@ jobs:
       # No side effects, so on every ref: it catches a broken model file before merge.
       - name: Reload check
         id: reload
-        run: bash .github/scripts/in_image.sh python Model-Development/scripts/steps/step_reload_check.py --artifacts artifacts
+        run: bash .github/scripts/in_image.sh python Model-Development/scripts/steps/step_reload_check.py --artifacts artifacts $MANIFEST_ARGS
 
       - name: Registry push (main only)
         id: registry
@@ -346,7 +359,7 @@ jobs:
           check "Authenticate to Google Cloud (ci-writer)" "$OUTCOME_AUTH_WRITER"
           check "Set up Python 3.12" "$OUTCOME_PYTHON"
           check "Install DVC" "$OUTCOME_DVC_INSTALL"
-          check "Pull the training data (DVC)" "$OUTCOME_DVC_PULL"
+          check "Pull the training data" "$OUTCOME_DVC_PULL"
           check "Build the training image" "$OUTCOME_BUILD"
           check "Check the image against the lock" "$OUTCOME_LOCK"
           check "Push the image" "$OUTCOME_PUSH"
