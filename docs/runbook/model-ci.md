@@ -26,22 +26,34 @@ A pull request run takes about 3 minutes (2 m 53 s on run 43782266734) and a mai
 
 The step "Pull the training data" runs `.github/scripts/pull_training_data.py` on the runner. It fetches the two files training reads and decides the run's data version:
 
-- **A dispatch with `manifest`** trains on that manifest's labels and features, whatever the setting says.
+- **A dispatch with `manifest`** trains on that manifest's labels and features, whatever the setting says. A dated file's `as_of` must be its file name's date.
 - **Otherwise `DATA_SOURCE`** in `model.yml` (the `pipeline` job's `env`) decides:
-  - `manifest`, the committed value: `gs://boston-resilience-twin-data/manifests/latest.json`, which must be byte-identical to the dated file of its `as_of`.
-  - `dvc_lock`: a `dvc pull` of the two files the git `Data-Pipeline/dvc.lock` names. This is the reference backtest (ADR-043): set it in a pull request to run that backtest, or to test a new `dvc.lock` with a new model input that no evening run has built yet, and set it back before merging.
-- **Before go-live**, while `manifests/` holds no file, `manifest` falls back to the git `dvc.lock`. Once any manifest exists, a missing `latest.json` fails the run instead.
+  - `dvc_lock`, the committed value until go-live: a `dvc pull` of the two files the git `Data-Pipeline/dvc.lock` names. This is also the reference backtest (ADR-043).
+  - `manifest`: `gs://boston-resilience-twin-data/manifests/latest.json`, which must be byte-identical to the dated file of its `as_of`. A missing `latest.json` or bucket fails the run. There is no fallback to the git lock.
 
-From a manifest, each file is downloaded from its `content_path`, which must be the md5's object in the DVC remote of `.dvc/config`. Its md5 and size are checked before it replaces the file training reads. The manifest's bytes go to `artifacts/manifest.json`, and pull data, train, evaluate, the re-score and the reload check get `--manifest artifacts/manifest.json`. The data version in `data_version.txt`, `run.json`, the gate report and the registry's `metadata.json` and labels is then `sha256:` plus the sha256 of those bytes, the same value as the live `data_version` of that evening's forecasts. From the git lock it stays the sha256 of `dvc.lock`. The job summary's "Training data" line says which, for example `the manifest gs://boston-resilience-twin-data/manifests/<as_of>.json, data version sha256:...` or `no manifest exists yet, so the git dvc.lock`.
+From a manifest, both files are downloaded to `.partial` files from their `content_path`, which must be the md5's object in the DVC remote of `.dvc/config`. Only when both have the manifest's md5 and size do they replace the files training reads, so a failure leaves the old pair. Every failure, a bucket error or a stalled read included, exits 2, and the step has a 10 minute limit (gcsfs also stops a request after 60 s). The manifest's bytes go to `artifacts/manifest.json`, and pull data, train, evaluate, the re-score and the reload check get `--manifest artifacts/manifest.json`. The data version in `data_version.txt`, `run.json`, the gate report and the registry's `metadata.json` is then `sha256:` plus the sha256 of those bytes, the same value as the live `data_version` of that evening's forecasts. The registry's `data_version` label holds the first 32 hex characters of that sha256, without `sha256:` (`_hash_label` in `registry.py`). From the git lock the version stays the sha256 of `dvc.lock`. The job summary's "Training data" lines say which, for example `the manifest gs://boston-resilience-twin-data/manifests/<as_of>.json, data version sha256:...` or `the git dvc.lock (DATA_SOURCE dvc_lock)`. A manifest built with a different `feature_catalog.csv` than the checkout's adds a warning: training reads the checkout's catalog and stops on an input the features lack.
+
+**Go-live** is one pull request, made only after the first manifest is confirmed:
+
+1. Once an evening run has written a manifest, train on it from a branch (a branch run never writes the registry):
+
+   ```bash
+   gcloud storage ls gs://boston-resilience-twin-data/manifests/
+   gh workflow run model.yml --ref <branch> -f manifest=gs://boston-resilience-twin-data/manifests/<as_of>.json
+   ```
+
+2. When that run passes "Pull the training data" and the gates, open a pull request that sets `DATA_SOURCE: manifest` in `model.yml`, citing the run id. `test_steps_workflow.py` accepts either value.
+
+After go-live, `model-ci` is a required check, so a missing, broken or mismatched `latest.json` fails every model pull request and main push. To recover, fix the evening run so it writes a valid manifest, or merge a pull request that sets `DATA_SOURCE: dvc_lock` until it does. A pull request that adds a model input to `feature_catalog.csv` before any evening run has built it can also set `dvc_lock` with its new `dvc.lock`, and sets it back before merging.
 
 Check what a run would pull, from a laptop with application default credentials:
 
 ```bash
-gcloud storage ls gs://boston-resilience-twin-data/manifests/            # "One or more URLs matched no objects" before go-live
+gcloud storage ls gs://boston-resilience-twin-data/manifests/
 gcloud storage cat gs://boston-resilience-twin-data/manifests/latest.json | jq '.as_of, .files.labels.md5, .files.features.md5'
 ```
 
-On 2026-12-04 the first printed `One or more URLs matched no objects`: no evening run had written a manifest yet, so every run still trained on the git `dvc.lock`.
+On 2026-12-04 the first printed `One or more URLs matched no objects`: no evening run had written a manifest yet.
 
 ### The `model-ci` required check
 
@@ -80,8 +92,9 @@ Slack says "pipeline failed" and names the step. Look at that step's log first. 
 
 - **Authenticate to Google Cloud** (`ci-reader` on pull requests and branches, `ci-writer` on main only): a fork pull request has no token and fails here by design. Otherwise the Workload Identity provider or the identity's grant in project 2 (#131, ADR-030) changed; do not work around it in the workflow.
 - **Pull the training data**: the `::error::` line names the cause.
-  - `... does not exist`, `latest.json is not byte-identical to ...` or `... is not the DVC remote's object for its md5`: the manifest is missing or broken. Read it with the `gcloud storage cat` line above. A broken manifest comes from the evening run (#162), so fix it there and dispatch again; never edit a manifest in the bucket.
-  - `<name>: the downloaded file has md5 ... but the manifest lists ...` or `... does not exist in the DVC remote`: the object the manifest names is not the file the evening run uploaded. Training never sees it. Do not work around it with `DATA_SOURCE` `dvc_lock` on main; tell the evening run's owner.
+  - `... does not exist (or the bucket cannot be found)`, `... is not byte-identical to ...`, `... holds the manifest of as_of ...` or `... is not the DVC remote's object for its md5`: the manifest is missing or broken. Read it with the `gcloud storage cat` line above. A broken manifest comes from the evening run (#162), so fix it there and dispatch again; never edit a manifest in the bucket.
+  - `<name>: the downloaded file has md5 ... but the manifest lists ...` or `... does not exist in the DVC remote`: the object the manifest names is not the file the evening run uploaded. Training never sees it, and the old pair of files stays. Tell the evening run's owner. If it cannot be fixed the same day, the recovery under Go-live above (a pull request setting `dvc_lock`) keeps model pull requests running; never set it only to make one run pass.
+  - `cannot read ...` or `cannot download ...` with an error type (`OSError: Forbidden`, a timeout): the bucket or the network failed. Rerun the job once; if it repeats, check the identity's read grant below.
   - An error such as `Anonymous caller does not have storage.objects.get access ... 401` means the identity cannot read the bucket in project 1.
   - `<file> is missing or empty after the pull`, or `dvc pull of the labels and features failed`, is the git lock's path. On a laptop, `dvc status -c Data-Pipeline/data/processed/labels.parquet Data-Pipeline/data/processed/features.parquet` prints `Cache and remote 'gcs' are in sync.` when the commit's data is on the remote; if not, the data was never pushed (`dvc_push.py`, [Versioned data (DVC)](dvc.md#versioned-data-dvc)).
 - **Build the training image**: the Dockerfile installs `requirements.txt` with `-c requirements.lock` (#155), so a pin in `requirements.txt` that conflicts with the lock fails `pip install`; `pip check` found an inconsistent package set; or `gates.py --validate-config` failed because `gates.csv` or `poverty_groups.csv` changed without its sha256. Reproduce on a laptop:

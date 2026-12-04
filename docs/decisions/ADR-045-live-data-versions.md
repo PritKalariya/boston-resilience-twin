@@ -4,7 +4,7 @@
 - Date: 2026-12-04
 - Owner: Srikarmk
 - Phase: deploy
-- Amends ADR-032 decision 1: the runner pulls the labels and features that a data manifest names, by md5, and DVC pulls the git `dvc.lock`'s only when no manifest applies. Only ADR-032's status line changes, to point here.
+- Amends ADR-032 decision 1: the runner pulls the labels and features that a data manifest names, by md5, and DVC pulls the git `dvc.lock`'s only when no manifest applies. Only ADR-032's status line changes, to point here. ADR-037 decision 3 gets a dated note.
 
 ## Context
 
@@ -12,7 +12,7 @@ ADR-032 decision 1 has the runner `dvc pull` the labels and features that the gi
 
 These facts shape it:
 - `ci-reader` and `ci-writer` both hold `roles/storage.objectViewer` on the whole data bucket (`ci_data_bucket_reader` in `Deployment/terraform/iam.tf`). No new grant is needed.
-- The runner installs DVC with dvc-gs (`requirements-pull.txt`), which brings gcsfs. The training image has no credentials outside the three registry steps (ADR-035).
+- The runner installs DVC with dvc-gs (`requirements-pull.txt`), which brings gcsfs. gcsfs maps every 404 to `FileNotFoundError`, a missing bucket included, and waits on a request forever by default. The training image has no credentials outside the three registry steps (ADR-035).
 - On 2026-12-04 the bucket held no manifest: `gcloud storage ls gs://boston-resilience-twin-data/manifests/` printed `One or more URLs matched no objects`.
 - `Model-Development/config` and `train.py`, `selection.py` and `training_data.py` are dependencies of the DVC stage `select`. Editing one makes `lock_check.py` fail until the stage lock is refreshed.
 
@@ -21,17 +21,20 @@ These facts shape it:
 1. **Which data a run trains on.**
    - A dispatch's `manifest` input wins: it is the data the retrain is for.
    - Otherwise `DATA_SOURCE`, an environment setting of the `pipeline` job in `model.yml`, decides:
-     - `manifest`, the committed value: `manifests/latest.json`.
-     - `dvc_lock`: the git `dvc.lock`, as ADR-032 did. This is the reference backtest (ADR-043).
+     - `dvc_lock`: the git `dvc.lock`, as ADR-032 did. It is the committed value until go-live, and the reference backtest (ADR-043).
+     - `manifest`: `manifests/latest.json`. A missing `latest.json` or bucket fails the run; there is no fallback to the git lock.
    - Push, pull request and dispatch runs all follow this rule.
-2. **Before go-live.** With `DATA_SOURCE` `manifest` and no `latest.json`, the run pulls from the git `dvc.lock` only when `manifests/` holds no file at all, and the job summary says so. A folder with dated manifests but no `latest.json` fails the run. After go-live, a lost `latest.json` cannot quietly turn runs back to the git lock.
-3. **One name per manifest.** `latest.json` must be byte-identical to `manifests/<as_of>.json` of its `as_of`, as the contract requires, or the run fails. The run names the dated file. A dispatched manifest must be a file under `gs://boston-resilience-twin-data/manifests/`.
+2. **An explicit go-live.** The first manifest is confirmed by a branch dispatch on it (`gh workflow run model.yml --ref <branch> -f manifest=<dated>`; a branch run never writes the registry). When that run passes, one pull request sets `DATA_SOURCE` to `manifest` and cites the run. Until then every run trains on the git lock, so the switch is a reviewed commit with a run behind it, and the history says which data each commit trained on. It can wait past the Expo.
+3. **One name per manifest.** `latest.json` must be byte-identical to `manifests/<as_of>.json` of its `as_of`, as the contract requires, or the run fails. The run names the dated file. A dispatched manifest must be a file under `gs://boston-resilience-twin-data/manifests/`, and a dated file's `as_of` must be its file name's date, so the summary's name and the rolled windows (ADR-043) cannot disagree.
 4. **Download by md5, checked before use.**
    - `.github/scripts/pull_training_data.py` runs on the runner. It reads the manifest's `files.labels` and `files.features`.
    - Each `content_path` must be exactly `<remote>/files/md5/<2 hex>/<30 hex>` of its md5, where `<remote>` is the DVC remote in `.dvc/config`, so a manifest cannot point the runner at another object.
-   - Each file goes to a `.partial` file. It replaces the file training reads only when its md5 and size are the manifest's.
-   - Any failure exits 2 and fails the step "Pull the training data". Slack's "pipeline failed" names that step.
-   - The script uses gcsfs, which dvc-gs installs, and the credentials file the auth step exports.
+   - Each `md5` must be 32 lowercase hex and each `size_bytes` a positive integer; `training_data.read_manifest` applies the same rule in the image.
+   - Both files go to `.partial` files first. Only when both have the manifest's md5 and size do they replace the files training reads, so any failure leaves the old pair and no `.partial`.
+   - Every failure exits 2 and fails the step "Pull the training data", a bucket, permission or network error included (exit 1 is a failed gate, ADR-028). Slack's "pipeline failed" names that step.
+   - gcsfs is pinned in `requirements-pull.txt` (2026.8.1, the version the Airflow constraints and dvc-gs 3.1.0 resolve to), and a request stops after 60 s. The step has a 10 minute limit, so a stalled read cannot hold the required check for the job's 30.
+   - A manifest whose `feature_catalog_sha256` is not the checkout's `feature_catalog.csv` (hashed with LF line endings, as the manifest is) gets a warning in the summary. Training reads the checkout's catalog: an input the features lack stops `load_table` ("features.parquet is missing columns"), and a removed input trains on fewer columns.
+   - The script uses the credentials file the auth step exports.
 5. **The data version is the manifest's sha256.**
    - The manifest's exact bytes go to `artifacts/manifest.json` (uploaded with the artifacts). Every step that records or reads the data version gets it as `--manifest`: pull data, train, evaluate, re-score and the reload check.
    - In the image, `step_pull_data` checks the mounted labels' and features' md5 and size against the manifest again. It then writes `data_version.txt` with `training_data.run_data_version`: `"sha256:"` plus the sha256 of the manifest's bytes, or, with no manifest, the git `dvc.lock`'s as before.
@@ -40,7 +43,7 @@ These facts shape it:
 7. **The change filter** adds `.github/scripts/pull_training_data.py`, so a change to how data is pulled runs the pipeline.
 
 **Evidence** (2026-12-04, on `167-live-data-versions`):
-- The pull script's tests use a fake bucket and D5's fixture manifest. They cover the latest manifest, a dispatched one, the git lock, the pre-go-live fallback, a corrupted or missing object, a `latest.json` that differs from its dated file, and a `content_path` outside the remote.
+- The pull script's tests use a fake bucket and D5's fixture manifest. They cover the latest manifest, a dispatched one, the git lock, an empty bucket and a bucket with dated files but no `latest.json` (both fail), a dated file whose `as_of` is another date, a corrupted features file (both old files stay), a read that fails partway, a 403 and any other error (exit 2 with an `::error::` line), the catalog warning, a missing object, a `latest.json` that differs from its dated file, and a `content_path` outside the remote.
 - The step tests run pull data, train and evaluate on a fixture manifest that names a synthetic repo's files. Every run, the gates input and the bias report carry the manifest's sha256. The pull step refuses a labels file whose md5 differs.
 - The registry test re-scores a champion on a manifest's data version, and the promotion rule refuses a champion re-scored on the git lock's.
 - Against the real bucket, with application default credentials, the script's download path fetched the labels and features of the current `dvc.lock` by md5 through gcsfs. They were byte-identical to what `dvc pull` fetched.
@@ -49,7 +52,8 @@ These facts shape it:
 
 | Option | Cost | Effort | Failure behavior |
 |---|---|---|---|
-| **Download by md5 on the runner with gcsfs, `DATA_SOURCE` in `model.yml` (chosen)** | $0; about 5 MB read per run | Small: one script and its tests | A missing or changed object fails "Pull the training data" by name |
+| **Download by md5 on the runner with gcsfs, `DATA_SOURCE` in `model.yml`, switched by an explicit go-live pull request (chosen)** | $0; on 2026-12-04 the labels were 1.46 MB and the features 3.94 MB | Small: one script and its tests | A missing or changed object fails "Pull the training data" by name |
+| Switch implicitly: `manifest` committed, falling back to the git lock while `manifests/` is empty | $0 | Small | The first evening run switches every pull request and main push to live data with no commit, and that is the first time the manifest path runs in CI. A missing or renamed bucket also reads as empty (gcsfs maps every 404 to `FileNotFoundError`), so it would train on old data and look healthy |
 | `dvc pull` from a `.dvc` file written from the manifest | $0 | Medium | Couples the pull to DVC's repo state on the runner; the md5 check is DVC's, not ours, and a wrong path is harder to read in the log |
 | `gcloud storage cp` on the runner | $0 | Small | Not testable with a fake bucket; another tool whose presence on the runner image is assumed |
 | The VM commits each evening's `dvc.lock` | $0 | Large | A commit on main every evening, which runs `model.yml` every evening; the VM has no push rights and must not get them |
@@ -59,12 +63,13 @@ These facts shape it:
 
 ## Consequences
 
+- The largest cost: after go-live `model-ci` is a required check, so a missing, broken or mismatched `latest.json` fails every model pull request and main push until the evening run writes a valid one. The recovery is to fix the evening run, or merge a pull request that sets `DATA_SOURCE` back to `dvc_lock` until it is fixed.
 - After go-live, model runs on pull requests train on the newest evening's data. Two runs a day apart can differ, and a gate warning on a pull request can come from the data rather than the code.
 - A pull request that adds a model input to `feature_catalog.csv` trains against a manifest built before it, so training stops on the missing column until an evening run on main builds it. Such a pull request can set `DATA_SOURCE` to `dvc_lock` with its new `dvc.lock` to test, and must set it back before merging.
 - The reference backtest that the README, ADR-026 and ADR-027 quote is the DVC stage `select` and `model.yml` with `DATA_SOURCE` `dvc_lock`. Neither changes.
 - A model trained from a manifest records that manifest's sha256 as its training data version. That is the same value as the live `data_version` of forecasts made from that evening's data. The contracts README now says when the two are equal instead of saying they never are.
 - `dvc gc -c` must never run on the remote: no git commit points at the objects the manifests name (already said in `live_manifest.py`).
-- `train.py`, `selection.py` and `training_data.py` changed, so `Model-Development/dvc.lock` was refreshed in the training image. A run with no manifest gives the same numbers as before.
+- `train.py`, `selection.py` and `training_data.py` changed, so `Model-Development/dvc.lock` was refreshed in the training image. A run with no manifest selects the same model with the same validation and test F1, precision and recall.
 
 ## Revisit when
 
