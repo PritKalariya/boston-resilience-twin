@@ -1,6 +1,6 @@
 # Serving on Cloud Run (#161)
 
-The model service runs as two Cloud Run services in project 2, region `us-east1`, from one image: `brt-model` (private, `/predict`) and `brt-web` (public, `/forecasts/{date}` and the map). What each route does is in [Serving/README.md](../../Serving/README.md); why it is built this way is in [ADR-037](../decisions/ADR-037-deployment-architecture.md) and [ADR-038](../decisions/ADR-038-serving-on-cloud-run.md). Commands marked "run on main at `df5a8d7` on 2026-11-26" ran after the services were applied and deployed, with the ids given; commands marked "run on main at `669a012` on 2026-11-30" are read-only and ran on that day, at the tip of main (the `d7-docs` branch adds only documentation to it); commands marked "run on main at `5158723` on 2026-12-03" ran after the rollout safety change (#166, ADR-042) merged, and are the ones in [#204's post-merge evidence comment](https://github.com/PritKalariya/boston-resilience-twin/pull/204#issuecomment-7392609836). The `gcloud` commands need a login with read access to project 2.
+The model service runs as two Cloud Run services in project 2, region `us-east1`, from one image: `brt-model` (private, `/predict`) and `brt-web` (public, `/forecasts/{date}` and the map). What each route does is in [Serving/README.md](../../Serving/README.md); why it is built this way is in [ADR-037](../decisions/ADR-037-deployment-architecture.md) and [ADR-038](../decisions/ADR-038-serving-on-cloud-run.md). Commands marked "run on main at `df5a8d7` on 2026-11-26" ran after the services were applied and deployed, with the ids given; commands marked "run on main at `669a012` on 2026-11-30" are read-only and ran on that day, at the tip of main (the `d7-docs` branch adds only documentation to it); commands marked "run on main at `5158723` on 2026-12-03" ran with main at that commit on that day, and the marker means only that. [#204's post-merge evidence comment](https://github.com/PritKalariya/boston-resilience-twin/pull/204#issuecomment-7392609836) is the source of its parts 1, 6, 7 and 8 only; every other command with this marker names its own source where it appears. The `gcloud` commands need a login with read access to project 2.
 
 ## Access
 
@@ -81,9 +81,9 @@ The first run, run `45904597092` (event `workflow_dispatch`, branch `main`, comm
 
 The three triggers, each run on main at `5158723` on 2026-12-03 ([#204's evidence comment](https://github.com/PritKalariya/boston-resilience-twin/pull/204#issuecomment-7392609836), §1 and §8):
 
-- **Push:** the merge of #204 started run `47200042944`. It failed its smoke test with a 401, because the Terraform apply came after the merge. Promote was skipped, abort ran, and `brt-model` stayed on the revision it served before. No push-started run has passed yet.
+- **Push:** the merge of #204 started run `47200042944`. It failed its smoke test with a 401, because the Terraform apply came after the merge. Promote was skipped, abort ran, and `brt-model` stayed on the revision it served before. As of 2026-12-03, no push-started run had passed.
 - **By hand:** run `47201639272` (`workflow_dispatch`) passed, and so did run `47204015366` (`workflow_dispatch` with a version, over an existing champion). The second moved both services and the alias to the version it was given; that version's `model.joblib` had the same sha256 as the serving one's, so it proves the path, not a change of model.
-- **After Set champion:** `model.yml` run `47200042936` ran "Dispatch the deploy of a new champion". The gates said `keep_champion`, so there was no `champion.json` and it dispatched nothing. A dispatch after a real Set champion has not run live yet.
+- **After Set champion:** `model.yml` run `47200042936` ran "Dispatch the deploy of a new champion". The gates said `keep_champion`, so there was no `champion.json` and it dispatched nothing. As of 2026-12-03, a dispatch after a real Set champion had not run live.
 
 ## Check a deploy
 
@@ -138,7 +138,7 @@ After a deploy, from the repo root:
 
 ## Roll back
 
-After every rollout, pass or fail, the registry's `production` alias equals the `model-version` label of the `brt-model` revision that holds 100 percent of its traffic (ADR-042, decision 1). `promote`, `abort` and `rollback` each finish by enforcing it, so use them and do not move the alias or the traffic by hand: nothing watches the rule between rollouts. The commands in this section run from the repo root, with the venv from "Deploy" (`~/brt-deploy-venv/bin/python` in place of `python`) and Application Default Credentials (`gcloud auth application-default login`, human only), by a person in `project_admins` ("Access").
+After every rollout, pass or fail, the registry's `production` alias equals the `model-version` label of the `brt-model` revision that holds 100 percent of its traffic (ADR-042, decision 1). `promote`, `abort` and `rollback` each finish by enforcing it, so use them and do not move the alias or the traffic by hand: nothing watches the rule between rollouts. The commands in this section run from the repo root, with the venv from "Deploy" (`~/brt-deploy-venv/bin/python` in place of `python`) and Application Default Credentials (`gcloud auth application-default login`, human only), by a person in `project_admins` ("Access"). `rollout.py smoke` needs more than ADC: a gcloud user login (`gcloud auth login`) or `BRT_ID_TOKEN` set, because its ID token comes from `BRT_ID_TOKEN` or `gcloud auth print-identity-token`. With ADC alone it stops at `rollout failed at step token`.
 
 - **A bad model that was promoted.** Use `rollout.py rollback` ("Roll back a rollout" below). It moves traffic and the alias together, which `registry.py rollback` alone would not: Cloud Run would keep serving the bad revision.
 - **A rollout that failed.** The traffic did not move. See "What a failed run leaves" below, and run `rollout.py abort` if the report's Registry line says to.
@@ -154,7 +154,7 @@ python Serving/scripts/rollout.py rollback
 
 Each service goes back to the revision that served before the current one, read from the `previous-revision` label of the `brt-model` revision that serves now; `brt-web` goes to its newest revision with the same `model-version` and `git-commit` labels as that `brt-model` target. `brt-model` moves first. Then `production` goes to that version. It prints one `rolled back <service>: <from revision> -> <to revision>` line per service and ends `production is version <version> (was <version>)`; in that run it went from the revisions of the rolled-out version back to the earlier version's, and ended `production is version 1 (was 18)`.
 
-To go back to a revision that is not the previous one, name it. Run on main at `5158723` on 2026-12-03, after Deploy run `47215790725` (`workflow_dispatch`, version 18) had put version 18 on top of that revision:
+To go back to a revision that is not the previous one, name it. Run by hand on main at `5158723` on 2026-12-03, after Deploy run `47215790725` (`workflow_dispatch`, version 18) had put version 18 on top of that revision:
 
 ```bash
 python Serving/scripts/rollout.py rollback --to-revision brt-model-v1-5158723-1796331590
@@ -174,7 +174,7 @@ The command goes back one step at a time along the `previous-revision` labels an
 
 ### Check what serves and where production points
 
-Run on main at `5158723` on 2026-12-03, beside the rollout commands in this section:
+Run by hand on main at `5158723` on 2026-12-03, after the `rollback --to-revision` run above:
 
 ```bash
 python Model-Development/scripts/registry.py status
@@ -185,7 +185,7 @@ The first prints one line per registry version, newest first: the version, its a
 
 ### A failing rollout by hand
 
-This rehearses what `deploy.yml` does when a candidate fails its smoke test: the alias is on a version that is not serving, a candidate is deployed with no traffic, the smoke test fails on a 1 ms p95 limit, and `abort` puts the alias back. It moves the alias and adds a revision at 0 percent, never traffic. It needs a clean checkout of the tip of `main` (`deploy.py` refuses otherwise, "Deploy only from main"), and Docker for step 3. Run by hand on main at `5158723` on 2026-12-03 ([#204's evidence comment](https://github.com/PritKalariya/boston-resilience-twin/pull/204#issuecomment-7392609836), §6), in this order:
+This rehearses what `deploy.yml` does when a candidate fails its smoke test: the alias is on a version that is not serving, a candidate is deployed with no traffic, the smoke test fails on a 1 ms p95 limit, and `abort` puts the alias back. It moves the alias and adds a revision at 0 percent, never traffic. It needs a clean checkout of the tip of `main` (`deploy.py` refuses otherwise, "Deploy only from main"), and Docker for steps 2 and 3. Run by hand on main at `5158723` on 2026-12-03, in this order. [#204's evidence comment](https://github.com/PritKalariya/boston-resilience-twin/pull/204#issuecomment-7392609836), §6, gives the steps and what they printed; the commands below are the full ones as run, since the comment leaves out `rollout.py expected` and `--expected`:
 
 ```bash
 python Model-Development/scripts/registry.py rollback --to <version>
@@ -200,7 +200,7 @@ Change `<version>` to a registry version that is not the one serving. The 2026-1
 1. **Put the alias on that version.** This is the state Set champion leaves after a promotion: the registry names a model that Cloud Run is not serving.
 2. **Deploy it with no traffic.** Each service gets one PATCH that adds a revision at 0 percent with the tag `candidate` and keeps all traffic on what serves now. `--keep` writes the model files that step 3 reads.
 3. **Score the fixture.** The version's own training image, run with no network, writes the expected probabilities to the `--out` file.
-4. **Smoke test with a limit that cannot pass.** The checks run in order and stop at the first failure. In the run, `/health` and the fixture request to `/predict` passed, then the p95 check failed with `warm_p95: FAIL: warm p95 <ms> ms over 20 calls, limit 1.0 ms`. The command exits 1 and writes the `--out` file with `passed` false, which `promote` would refuse.
+4. **Smoke test with a limit that cannot pass.** The checks run in order and stop at the first failure. In the run, `/health` and the fixture request to `/predict` passed, then the p95 check failed with `warm_p95: FAIL: warm p95 <ms> ms over 20 calls, limit 1.0 ms`. The command exits 1 and writes the `--out` file with `passed` false, which `promote` would refuse. This step needs a gcloud user login (`gcloud auth login`) or `BRT_ID_TOKEN` set, not ADC alone: `rollout.py` takes its ID token from `BRT_ID_TOKEN`, else from `gcloud auth print-identity-token`, and with ADC alone it stops at `rollout failed at step token`.
 5. **Abort.** It leaves the traffic and moves `production` back to the version that serves. It printed `traffic untouched; production moved back to version <version>` (the full line starts `abort:` and ends with the serving `brt-model` revision).
 
 After it, the two commands in "Check what serves and where production points" show `brt-model` at 100 percent on the revision that served before step 2, and `production` on that version. In the run, on 2026-12-03, `gcloud run services describe brt-model` showed `brt-model-v1-5158723-1796331590` at 100 percent and `brt-model-v18-5158723-1796332575` at 0 percent with the tag `candidate`, and `production` was back on version 1.
@@ -214,7 +214,7 @@ After it, the two commands in "Check what serves and where production points" sh
   - `the registry and serving disagree: production is on <version> but brt-model serves <version>: run python Serving/scripts/rollout.py abort`: run abort.
   - `the alias could not be read: run python Serving/scripts/rollout.py abort once access works`: run abort once you have access.
 
-  The workflow runs abort itself after a failure from the install step onward (a failure of the authentication or Python step skips it), so after such a failure a line that tells you to run it means the abort step failed too (the report then says "the abort step failed too") or could not read the registry. The command is the one in "A failing rollout by hand", step 5:
+  The workflow runs abort itself after a failure in any step after the install (a failure of the authentication, Python or install step skips it), so after such a failure a line that tells you to run it means the abort step failed too (the report then says "the abort step failed too") or could not read the registry. The command is the one in "A failing rollout by hand", step 5:
 
   ```bash
   python Serving/scripts/rollout.py abort
