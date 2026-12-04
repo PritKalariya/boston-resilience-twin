@@ -5,9 +5,12 @@ The guard is Serving/tests/conftest.py's (and .github/component-template's): Uni
 allowed. The tests run in the image (WORKDIR /app, tests at /app/tests) and in a checkout (Agents/tests), so
 every path is found from either layout.
 
-FakeBucket holds the contract's fixtures at the paths the bucket has them: the forecast for 2026-11-26, the
-manifest of 2026-11-25 (whose sha256 is the forecast's data_version) and the forecast rows file at the
-manifest's content path. A test adds monitoring files as it needs them.
+FakeBucket holds one consistent evening built from the contract's fixtures, at the paths the bucket has them:
+the forecast for 2026-11-26, the manifest of 2026-11-25 (whose sha256 is the forecast's data_version) and the
+forecast rows file at the manifest's content_path. The fixture manifest gives the rows file an md5 and a size
+that the fixture's bytes do not have, and the agent refuses such a file, so the evening stores the rows file
+under its own md5, rewrites the manifest's forecast_rows entry to name it, and sets the forecast's data_version
+to the new manifest's sha256. A test adds monitoring files as it needs them.
 
 contract_failures() checks a brief by the contract's rules, written here from docs/contracts/agent-brief.md
 and docs/contracts/tests/test_contracts.py, apart from the agent's code: the tests show that what the agent
@@ -16,6 +19,7 @@ publishes passes v1, whatever the D20 critic adds.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import re
@@ -24,6 +28,7 @@ from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
@@ -53,12 +58,49 @@ REQUIREMENTS = find(HERE.parent / "Agents" / "requirements.txt", HERE.parent / "
 BUCKET = "boston-resilience-twin-data"
 PROJECT = "brt-project-two"
 DAY = date(2026, 11, 26)
-DATA_VERSION = "sha256:7ea796239d5557bf9a541595d7950b1e8d5bd5d1ae2b1cd07c2ed3e8c5a1faa4"
 MODEL_VERSION = "1"
 FORECAST = "forecasts/2026-11-26.parquet"
 MANIFEST = "manifests/2026-11-25.json"
-ROWS = "dvc/files/md5/9c/2e5a1d7b3f48e6a0d4c8b2f1e97a35"
+
+
+def md5_of(data: bytes) -> str:
+    return hashlib.md5(data, usedforsecurity=False).hexdigest()
+
+
+def dvc_path(md5: str) -> str:
+    """The path of an md5's object in the DVC remote (docs/contracts/data-manifest.md)."""
+    return f"dvc/files/md5/{md5[:2]}/{md5[2:]}"
+
+
+def manifest_naming(rows: bytes) -> bytes:
+    """The fixture manifest with files.forecast_rows naming these bytes: their object, md5 and size. Compact JSON
+    with sorted keys, as the fixture is written."""
+    document = json.loads((FIXTURES / "manifests" / "2026-11-25.json").read_bytes())
+    md5 = md5_of(rows)
+    document["files"]["forecast_rows"] = {"content_path": f"gs://{BUCKET}/{dvc_path(md5)}", "md5": md5,
+                                          "size_bytes": len(rows)}
+    return json.dumps(document, sort_keys=True, separators=(",", ":")).encode()
+
+
+def with_data_version(forecast: bytes, data_version: str) -> bytes:
+    """The forecast file with every row's data_version replaced, its key-value metadata kept."""
+    table = pq.read_table(io.BytesIO(forecast))
+    index = table.schema.get_field_index("data_version")
+    field = table.schema.field(index)
+    changed = table.set_column(index, field, pa.array([data_version] * table.num_rows, type=field.type))
+    sink = io.BytesIO()
+    pq.write_table(changed.replace_schema_metadata(table.schema.metadata), sink)
+    return sink.getvalue()
+
+
+# The consistent evening (the module docstring says why the manifest and the forecast are rewritten).
+ROWS_BYTES = (FIXTURES / "forecast-rows" / "2026-11-25" / "features.parquet").read_bytes()
+ROWS_MD5 = md5_of(ROWS_BYTES)
+ROWS = dvc_path(ROWS_MD5)
 ROWS_URI = f"gs://{BUCKET}/{ROWS}"
+MANIFEST_BYTES = manifest_naming(ROWS_BYTES)
+DATA_VERSION = "sha256:" + hashlib.sha256(MANIFEST_BYTES).hexdigest()
+FORECAST_BYTES = with_data_version((FIXTURES / "forecasts" / "2026-11-26.parquet").read_bytes(), DATA_VERSION)
 
 
 class NetworkBlocked(RuntimeError):
@@ -124,11 +166,8 @@ class FakeBucket:
 
 
 def fixture_files() -> dict[str, bytes]:
-    return {
-        FORECAST: (FIXTURES / "forecasts" / "2026-11-26.parquet").read_bytes(),
-        MANIFEST: (FIXTURES / "manifests" / "2026-11-25.json").read_bytes(),
-        ROWS: (FIXTURES / "forecast-rows" / "2026-11-25" / "features.parquet").read_bytes(),
-    }
+    """The consistent evening's three files, at the paths the bucket has them."""
+    return {FORECAST: FORECAST_BYTES, MANIFEST: MANIFEST_BYTES, ROWS: ROWS_BYTES}
 
 
 def monitoring_file(name: str) -> bytes:

@@ -47,7 +47,7 @@ The 200 body is `{"status", "forecast_date", "brief_uri", "text", "failures", "m
 | `rejected` | No text passed within the calls allowed, or the loop stopped early: a Gemini error that a retry cannot fix, or a critic that crashed. `failures` holds the last reasons | nothing |
 | `stale` | The forecast file's `data_version` or `model_version` is not the request's, or the manifest's sha256 is not the forecast's `data_version` | nothing |
 | `missing_input` | The forecast file, the manifest or the forecast rows file is not in the bucket | nothing |
-| `bad_input` | An input breaks its contract (for example a flagged neighborhood with no row in the forecast rows file), or the fields built from the inputs break the brief's schema; Gemini is not called | nothing |
+| `bad_input` | An input breaks its contract (for example a flagged neighborhood with no row in the forecast rows file, or a forecast rows file whose path, md5 or size is not what the manifest gives), or the fields built from the inputs break the brief's schema; Gemini is not called | nothing |
 | `no_critic` | The critic is not installed; Gemini is not called | nothing |
 | `dry_run` | A dry run's text passed the agent's checks and the schema | nothing |
 
@@ -55,7 +55,7 @@ The 200 body is `{"status", "forecast_date", "brief_uri", "text", "failures", "m
 
 ## How a brief is made
 
-1. **Read the inputs** (`src/agents/inputs.py`). The forecast file must be a `forecast/v1` file for the requested date. Its flagged neighborhoods are the rows with `prediction` 1, most probable first. The forecast rows file is found through the manifest whose bytes hash to the forecast's `data_version`. With no monitoring file yet, the three health metrics are `{"value": null, "reason": "no data"}`, as the contract says.
+1. **Read the inputs** (`src/agents/inputs.py`). The forecast file must be a `forecast/v1` file for the requested date. Its flagged neighborhoods are the rows with `prediction` 1, most probable first. The forecast rows file is found through the manifest whose bytes hash to the forecast's `data_version`. Its `content_path` must be the object of the manifest's own `md5` in the DVC remote, and its bytes must have that `md5` and `size_bytes` before they are parsed, so the associations quote the file the manifest describes. With no monitoring file yet, the three health metrics are `{"value": null, "reason": "no data"}`, as the contract says.
 2. **Build the fields** (`src/agents/brief.py`). For each flagged neighborhood the associations are, from its row of the forecast rows file:
    - its highest 311 request ratio to its own usual level, when it shows above 1.0;
    - every National Weather Service alert count of 1 or more;
@@ -126,7 +126,7 @@ Expected:
 
 ## Tests
 
-The tests run in the `test` stage of the image, on the packages that ship, with no network, exactly as the Agents job of [`component-ci.yml`](../.github/workflows/component-ci.yml) runs them (the job is `agents` in [`ci.yml`](../.github/workflows/ci.yml)). They use the contract's fixtures, a fake bucket, a fake Gemini and a fake critic, and check each brief they publish against the schema and the contract's critic rules.
+The tests run in the `test` stage of the image, on the packages that ship, with no network, exactly as the Agents job of [`component-ci.yml`](../.github/workflows/component-ci.yml) runs them (the job is `agents` in [`ci.yml`](../.github/workflows/ci.yml)). They use the contract's fixtures, a fake bucket, a fake Gemini and a fake critic, and check each brief they publish against the schema and the contract's critic rules. The fake bucket holds the fixtures as one consistent evening: the fixture manifest gives the forecast rows file an md5 and a size its bytes do not have, so the tests store that file under its own md5 and rewrite the manifest's entry and the forecast's `data_version` to match.
 
 The offline eval set (`tests/scenarios.py`, run by `tests/test_scenarios.py`) builds five evenings in memory from the fixtures, by rewriting the forecast's threshold and picking a monitoring file:
 

@@ -10,7 +10,9 @@ For the forecast day D (as_of + 1):
   forecast's data_version, which proves it is the manifest the forecast was built from. It names the
   forecast rows file.
 - the forecast rows file at the manifest's files.forecast_rows.content_path: each neighborhood's model inputs
-  for D, which the associations quote (docs/contracts/predict.md).
+  for D, which the associations quote (docs/contracts/predict.md). content_path must be the object of the
+  manifest's own md5, and the bytes read must have that md5 and size_bytes (docs/contracts/data-manifest.md),
+  so the associations, and the critic that checks them, read the file the manifest describes.
 - the newest monitoring/<date>.json dated on or before D (docs/contracts/monitoring-output.md, monitoring/v1),
   or none before the first is written. The listing's delimiter leaves out monitoring/decisions/.
 
@@ -38,6 +40,7 @@ MONITORING_CONTRACT = "monitoring/v1"
 FORECAST_COLUMNS = ("unit", "forecast_date", "as_of", "probability", "prediction", "threshold", "model_version",
                     "data_version")
 MONITORING_NAME = re.compile(r"monitoring/([0-9]{4}-[0-9]{2}-[0-9]{2})\.json")
+DVC_MD5 = re.compile(r"[0-9a-f]{32}")
 
 
 class MissingInput(Exception):
@@ -72,6 +75,14 @@ class Forecast:
 class Monitoring:
     uri: str
     document: dict
+
+
+@dataclass(frozen=True)
+class RowsFile:
+    """The forecast rows file a manifest names: its URI, and the md5 and size its bytes must have."""
+    uri: str
+    md5: str
+    size_bytes: int
 
 
 @dataclass(frozen=True)
@@ -143,8 +154,10 @@ def read_forecast(bucket: Bucket, forecast_date: date) -> Forecast:
                     rows=tuple({key: row[key] for key in ("unit", "probability", "prediction")} for row in rows))
 
 
-def read_rows_uri(bucket: Bucket, forecast: Forecast) -> str:
-    """The forecast rows file's URI, from the manifest the forecast was built from."""
+def read_rows_file(bucket: Bucket, forecast: Forecast) -> RowsFile:
+    """The forecast rows file, from the manifest the forecast was built from. Its content_path must be the object
+    of its own md5, which the contract computes it from (data-manifest.md), not just any object of the DVC remote:
+    a path and an md5 that disagree would have the associations quote another file."""
     path = f"manifests/{forecast.as_of.isoformat()}.json"
     data = _read(bucket, path, "data manifest")
     if "sha256:" + hashlib.sha256(data).hexdigest() != forecast.data_version:
@@ -153,24 +166,37 @@ def read_rows_uri(bucket: Bucket, forecast: Forecast) -> str:
     try:
         manifest = json.loads(data)
         contract, as_of = manifest["contract"], manifest["as_of"]
-        content_path = manifest["files"]["forecast_rows"]["content_path"]
+        entry = manifest["files"]["forecast_rows"]
+        content_path, md5, size_bytes = entry["content_path"], entry["md5"], entry["size_bytes"]
     except (ValueError, KeyError, TypeError):
-        raise BadInput(f"{bucket.uri(path)} is not a data manifest with files.forecast_rows.content_path") from None
+        raise BadInput(f"{bucket.uri(path)} is not a data manifest with files.forecast_rows content_path, md5 and "
+                       "size_bytes") from None
     if contract != MANIFEST_CONTRACT or as_of != forecast.as_of.isoformat():
         raise BadInput(f"{bucket.uri(path)} is not the {MANIFEST_CONTRACT} manifest of {forecast.as_of}")
-    pattern = rf"gs://{re.escape(bucket.name)}/dvc/files/md5/[0-9a-f]{{2}}/[0-9a-f]{{30}}"
-    if not isinstance(content_path, str) or not re.fullmatch(pattern, content_path):
-        raise BadInput(f"{bucket.uri(path)} names the forecast rows file {content_path!r}, not an object of the DVC "
-                       f"remote in gs://{bucket.name}")
-    return content_path
+    if not isinstance(md5, str) or not DVC_MD5.fullmatch(md5):
+        raise BadInput(f"{bucket.uri(path)} gives the forecast rows file the md5 {md5!r}, not 32 lowercase hex digits")
+    if not isinstance(size_bytes, int) or isinstance(size_bytes, bool) or size_bytes <= 0:
+        raise BadInput(f"{bucket.uri(path)} gives the forecast rows file the size_bytes {size_bytes!r}, not a "
+                       "positive integer")
+    expected = f"gs://{bucket.name}/dvc/files/md5/{md5[:2]}/{md5[2:]}"
+    if content_path != expected:
+        raise BadInput(f"{bucket.uri(path)} names the forecast rows file {content_path!r}, not {expected}, the "
+                       "object of its md5 in the DVC remote")
+    return RowsFile(uri=expected, md5=md5, size_bytes=size_bytes)
 
 
-def read_rows(bucket: Bucket, uri: str, forecast_date: date, units: set[str]) -> dict[str, dict]:
-    """Each unit's row for forecast_date in the forecast rows file."""
+def read_rows(bucket: Bucket, rows_file: RowsFile, forecast_date: date, units: set[str]) -> dict[str, dict]:
+    """Each unit's row for forecast_date in the forecast rows file, parsed only once its bytes have the
+    manifest's md5 and size_bytes."""
+    uri = rows_file.uri
     try:
         data = bucket.read_uri(uri)
     except NotFound:
         raise MissingInput(f"no forecast rows file: {uri} does not exist") from None
+    md5 = hashlib.md5(data, usedforsecurity=False).hexdigest()
+    if (len(data), md5) != (rows_file.size_bytes, rows_file.md5):
+        raise BadInput(f"{uri} is {len(data)} bytes with md5 {md5}, not the {rows_file.size_bytes} bytes with md5 "
+                       f"{rows_file.md5} its manifest gives")
     table = _table(data, uri)
     if not {"unit", "forecast_date"} <= set(table.column_names):
         raise BadInput(f"{uri} has no unit or forecast_date column")
@@ -217,8 +243,8 @@ def load(bucket: Bucket, forecast_date: date, data_version: str, model_version: 
     if (forecast.data_version, forecast.model_version) != (data_version, model_version):
         raise Stale(f"{forecast.uri} is data_version {forecast.data_version} and model_version {forecast.model_version}, "
                     f"not the request's {data_version} and {model_version}: it was rewritten after the request")
-    rows_uri = read_rows_uri(bucket, forecast)
+    rows_file = read_rows_file(bucket, forecast)
     units = {row["unit"] for row in forecast.flagged()}
-    rows = read_rows(bucket, rows_uri, forecast_date, units) if units else {}
-    return Inputs(forecast=forecast, rows_uri=rows_uri, rows=rows,
+    rows = read_rows(bucket, rows_file, forecast_date, units) if units else {}
+    return Inputs(forecast=forecast, rows_uri=rows_file.uri, rows=rows,
                   monitoring=newest_monitoring(bucket, forecast_date))

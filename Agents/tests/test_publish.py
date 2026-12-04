@@ -5,7 +5,7 @@ import re
 from datetime import date, datetime, timezone
 
 import pytest
-from conftest import (BUCKET, DATA_VERSION, DAY, FORECAST, MODEL_VERSION, ROWS_URI, SCHEMAS, FakeGemini,
+from conftest import (BUCKET, DATA_VERSION, DAY, FORECAST, MODEL_VERSION, ROWS, ROWS_URI, SCHEMAS, FakeGemini,
                       contract_failures, monitoring_file, passing_text, with_settings)
 
 from agents.bucket import StorageError
@@ -136,15 +136,16 @@ def test_a_dry_run_calls_gemini_and_checks_but_writes_nothing(bucket, settings):
     assert publish(bucket, settings, FakeGemini("no digits, no keys"), None, request(1, dry_run=True)).status == "rejected"
 
 
-@pytest.mark.parametrize("change,status", [
-    (lambda files: files.pop("manifests/2026-11-25.json"), "missing_input"),
-    (lambda files: files.update({FORECAST: b"not parquet"}), "bad_input"),
+@pytest.mark.parametrize("change,status,failure", [
+    (lambda files: files.pop("manifests/2026-11-25.json"), "missing_input", "no data manifest"),
+    (lambda files: files.update({FORECAST: b"not parquet"}), "bad_input", "is not readable parquet"),
+    (lambda files: files.update({ROWS: files[ROWS] + b"\0"}), "bad_input", "its manifest gives"),
 ])
-def test_input_failures_are_statuses_and_spend_no_call(bucket, settings, change, status):
+def test_input_failures_are_statuses_and_spend_no_call(bucket, settings, change, status, failure):
     change(bucket.files)
     outcome = publish(bucket, settings, FakeGemini(), Critic())
     assert (outcome.status, outcome.model_calls, bucket.writes) == (status, 0, [])
-    assert len(outcome.failures) == 1
+    assert len(outcome.failures) == 1 and failure in outcome.failures[0]
 
 
 def test_a_stale_request_spends_no_call(bucket, settings):

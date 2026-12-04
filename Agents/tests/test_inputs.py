@@ -3,25 +3,28 @@
 import hashlib
 import io
 import json
+import re
 from datetime import date
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from conftest import (BUCKET, DATA_VERSION, DAY, FIXTURES, FORECAST, MANIFEST, MODEL_VERSION, ROWS, ROWS_URI,
-                      monitoring_file)
+from conftest import (BUCKET, DATA_VERSION, DAY, FORECAST, FORECAST_BYTES, MANIFEST, MANIFEST_BYTES, MODEL_VERSION,
+                      ROWS, ROWS_BYTES, ROWS_MD5, ROWS_URI, dvc_path, manifest_naming, md5_of, monitoring_file)
 
 from agents import inputs
 from agents.bucket import StorageError
 from agents.inputs import BadInput, MissingInput, Stale
 
+ROWS_SIZE = len(ROWS_BYTES)
+
 
 def forecast_table() -> pa.Table:
-    return pq.read_table(FIXTURES / "forecasts" / "2026-11-26.parquet")
+    return pq.read_table(io.BytesIO(FORECAST_BYTES))
 
 
 def rows_table() -> pa.Table:
-    return pq.read_table(FIXTURES / "forecast-rows" / "2026-11-25" / "features.parquet")
+    return pq.read_table(io.BytesIO(ROWS_BYTES))
 
 
 def parquet_bytes(table: pa.Table) -> bytes:
@@ -131,20 +134,39 @@ def with_manifest(bucket, data: bytes) -> str:
 
 
 def manifest(**changes) -> bytes:
-    document = json.loads((FIXTURES / "manifests" / "2026-11-25.json").read_bytes())
+    """The evening's manifest with top-level keys changed."""
+    document = json.loads(MANIFEST_BYTES)
     document.update(changes)
     return json.dumps(document).encode()
 
 
+def manifest_entry(**changes) -> bytes:
+    """The evening's manifest with keys of its forecast_rows entry changed."""
+    document = json.loads(MANIFEST_BYTES)
+    document["files"]["forecast_rows"].update(changes)
+    return json.dumps(document).encode()
+
+
 @pytest.mark.parametrize("data,message", [
-    (b"{", "is not a data manifest"),
-    (manifest(files={}), "is not a data manifest"),
-    (manifest(contract="manifest/v2"), "is not the manifest/v1 manifest of 2026-11-25"),
-    (manifest(as_of="2026-11-24"), "is not the manifest/v1 manifest of 2026-11-25"),
-    (manifest(files={"forecast_rows": {"content_path": "gs://another-bucket/dvc/files/md5/9c/2e5a1d7b3f48e6a0d4c8b2f1e97a35"}}),
-     "not an object of the DVC remote"),
-    (manifest(files={"forecast_rows": {"content_path": f"gs://{BUCKET}/forecast/2026-11-25/features.parquet"}}),
-     "not an object of the DVC remote"),
+    pytest.param(b"{", "is not a data manifest", id="not JSON"),
+    pytest.param(manifest(files={}), "is not a data manifest", id="no forecast_rows"),
+    pytest.param(manifest(files={"forecast_rows": {"content_path": ROWS_URI, "size_bytes": ROWS_SIZE}}),
+                 "is not a data manifest with files.forecast_rows content_path, md5 and size_bytes", id="no md5"),
+    pytest.param(manifest(contract="manifest/v2"), "is not the manifest/v1 manifest of 2026-11-25",
+                 id="another contract"),
+    pytest.param(manifest(as_of="2026-11-24"), "is not the manifest/v1 manifest of 2026-11-25", id="another day"),
+    pytest.param(manifest_entry(md5=ROWS_MD5.upper()), "not 32 lowercase hex digits", id="md5 in capitals"),
+    pytest.param(manifest_entry(md5=ROWS_MD5[:31]), "not 32 lowercase hex digits", id="md5 too short"),
+    pytest.param(manifest_entry(md5=None), "not 32 lowercase hex digits", id="md5 null"),
+    pytest.param(manifest_entry(size_bytes=0), "not a positive integer", id="size 0"),
+    pytest.param(manifest_entry(size_bytes=-ROWS_SIZE), "not a positive integer", id="size below 0"),
+    pytest.param(manifest_entry(size_bytes=str(ROWS_SIZE)), "not a positive integer", id="size a string"),
+    pytest.param(manifest_entry(size_bytes=float(ROWS_SIZE)), "not a positive integer", id="size a float"),
+    pytest.param(manifest_entry(size_bytes=True), "not a positive integer", id="size a boolean"),
+    pytest.param(manifest_entry(content_path=f"gs://another-bucket/{ROWS}"), "the object of its md5",
+                 id="another bucket"),
+    pytest.param(manifest_entry(content_path=f"gs://{BUCKET}/forecast/2026-11-25/features.parquet"),
+                 "the object of its md5", id="outside the DVC remote"),
 ])
 def test_a_manifest_that_breaks_its_contract_is_refused(bucket, data, message):
     version = with_manifest(bucket, data)
@@ -152,22 +174,66 @@ def test_a_manifest_that_breaks_its_contract_is_refused(bucket, data, message):
         load(bucket, data_version=version)
 
 
+def other_rows() -> bytes:
+    """Another forecast rows file that would load: every flagged neighborhood has its row, but Dorchester's
+    tree_rel7 is 9.99, not the evening's 2.37."""
+    table = rows_table()
+    values = [9.99 if unit == "Dorchester" else value
+              for unit, value in zip(column(table, "unit"), column(table, "tree_rel7"))]
+    return parquet_bytes(with_column(table, "tree_rel7", values))
+
+
+def with_rows(bucket, data: bytes) -> str:
+    """Another forecast rows file stored under its own md5, and the manifest and forecast rewritten to name it."""
+    bucket.files[dvc_path(md5_of(data))] = data
+    return with_manifest(bucket, manifest_naming(data))
+
+
+def test_the_rows_file_a_manifest_names_by_its_md5_is_read(bucket):
+    version = with_rows(bucket, other_rows())
+    assert load(bucket, data_version=version).rows["Dorchester"]["tree_rel7"] == 9.99
+
+
+def test_a_content_path_to_another_md5s_object_is_refused(bucket):
+    """The manifest gives the evening's md5 and size, but the path of another object that the remote holds."""
+    data = other_rows()
+    path = dvc_path(md5_of(data))
+    bucket.files[path] = data
+    version = with_manifest(bucket, manifest_entry(content_path=bucket.uri(path)))
+    with pytest.raises(BadInput, match=re.escape(f"'{bucket.uri(path)}', not {ROWS_URI}, the object of its md5")):
+        load(bucket, data_version=version)
+
+
+def test_rows_whose_bytes_are_not_the_manifests_are_refused(bucket):
+    """Checked before the bytes are parsed: other bytes at the md5's object, readable or not, and then the right
+    bytes against another size."""
+    for data in (other_rows(), b"not parquet"):
+        bucket.files[ROWS] = data
+        with pytest.raises(BadInput, match=f"is {len(data)} bytes with md5 {md5_of(data)}, not the {ROWS_SIZE} "
+                                           f"bytes with md5 {ROWS_MD5} its manifest gives"):
+            load(bucket)
+    bucket.files[ROWS] = ROWS_BYTES
+    version = with_manifest(bucket, manifest_entry(size_bytes=ROWS_SIZE + 1))
+    with pytest.raises(BadInput, match=f"is {ROWS_SIZE} bytes with md5 {ROWS_MD5}, not the {ROWS_SIZE + 1} bytes"):
+        load(bucket, data_version=version)
+
+
 def test_rows_that_break_their_contract_are_refused(bucket):
     table = rows_table()
-    bucket.files[ROWS] = b"not parquet"
+    version = with_rows(bucket, b"not parquet")
     with pytest.raises(BadInput, match="is not readable parquet"):
-        load(bucket)
-    bucket.files[ROWS] = parquet_bytes(table.drop_columns(["forecast_date"]))
+        load(bucket, data_version=version)
+    version = with_rows(bucket, parquet_bytes(table.drop_columns(["forecast_date"])))
     with pytest.raises(BadInput, match="no unit or forecast_date column"):
-        load(bucket)
+        load(bucket, data_version=version)
     keep = [unit != "Dorchester" for unit in column(table, "unit")]
-    bucket.files[ROWS] = parquet_bytes(table.filter(pa.array(keep)))
+    version = with_rows(bucket, parquet_bytes(table.filter(pa.array(keep))))
     with pytest.raises(BadInput, match="has no row for Dorchester on 2026-11-26"):
-        load(bucket)
+        load(bucket, data_version=version)
     twice = [unit == "Roxbury" for unit in column(table, "unit")]
-    bucket.files[ROWS] = parquet_bytes(pa.concat_tables([table, table.filter(pa.array(twice))]))
+    version = with_rows(bucket, parquet_bytes(pa.concat_tables([table, table.filter(pa.array(twice))])))
     with pytest.raises(BadInput, match="two rows for Roxbury"):
-        load(bucket)
+        load(bucket, data_version=version)
 
 
 def test_with_nothing_flagged_the_rows_are_not_read(bucket):
