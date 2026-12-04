@@ -142,6 +142,26 @@ def test_a_bad_config_is_refused_before_anything_runs(tmp_path, capsys):
     assert not (tmp_path / "runs").exists()
 
 
+def test_a_run_given_a_manifest_trains_on_its_rolling_windows_and_says_so(tmp_path, capsys):
+    config, manifest = H.write_repo(tmp_path), H.write_manifest(tmp_path)  # last final label day 2026-09-28
+    assert train.main(["--model", "seasonal", "--config", str(config), "--manifest", str(manifest),
+                       "--run-id", "r1"]) == 0
+    assert "windows (rolling, from the manifest of 2026-10-01 (last final label day 2026-09-28)): train " \
+           "2015-01-01 to 2025-08-29;" in capsys.readouterr().out
+    run = json.loads((tmp_path / "runs" / "r1" / "run.json").read_text(encoding="utf-8"))
+    assert run["settings"]["splits"]["test"] == ["2026-08-30", "2026-09-28"]
+    assert run["settings"]["split_policy"] == "rolling" and run["rows"]["outside every split dropped"] == 4
+    scores = json.loads((tmp_path / "runs" / "r1" / "metrics.json").read_text(encoding="utf-8"))
+    assert scores["test"]["rows"] == 2 * 30 and scores["validation"]["rows"] == 2 * 365
+
+
+def test_a_bad_manifest_is_refused_before_anything_runs(tmp_path, capsys):
+    config, manifest = H.write_repo(tmp_path), H.write_manifest(tmp_path, contract="manifest/v0")
+    assert train.main(["--model", "seasonal", "--config", str(config), "--manifest", str(manifest)]) == 2
+    assert "is not a manifest/v1 data manifest" in capsys.readouterr().err
+    assert not (tmp_path / "runs").exists()
+
+
 @pytest.mark.parametrize("model", ["xgboost", "lightgbm"])
 def test_a_tree_model_run_records_the_trees_it_chose_on_the_inner_folds(tmp_path, capsys, model):
     config = H.write_repo(tmp_path, label_frame=H.make_labels(first="2016-01-01"))

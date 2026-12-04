@@ -36,3 +36,4 @@ ADR-015 gives every member roles/compute.osLogin (SSH without sudo) and says ope
 - Project 2 gets compute that needs operators.
 
 Note (2026-11-06): any compute.instanceAdmin.v1 holder can set a root startup-script, so this sudo limit is not a hard boundary. Accepted: root on the VM only reaches what the VM service account reaches, which teammates already hold (ADR-015). A custom role without setMetadata is a Deployment planning item.
+Note (2026-12-03): the second condition happened. D8's part 3 (#162) needs Punith to pause and unpause the DAGs, run the memory sampler and read the code-sync journal on the VM, so he was added to `vm_admins` and applied from main (1 added). The decision stands: sudo stays limited to named admins, now three.
