@@ -55,7 +55,7 @@ ingest_legacy_311 -> ingest_new_311     ingest_static_layers     ingest_noaa_log
               evening_summary  ->  Slack
 ```
 
-`forecast_rows` follows `feature_table`. The last three tasks publish the evening's forecast, only in the full build's evening run on airflow-vm (#162, ADR-041); everywhere else they skip. They wait for neither the push nor the two reports.
+`forecast_rows` follows `feature_table`. The last three tasks publish the evening's forecast, only in the full build's evening run on airflow-vm, and only when that run started before midnight Boston (#162, ADR-041); everywhere else they skip. They wait for neither the push nor the two reports.
 
 - **Two 311 systems.** The city is moving from the legacy system (yearly files since 2015) to a new one (one export, starting in 2025), category by category. `combine_311` maps both onto one set of categories with `docs/data/category-map.csv`, records each category's switch date in `docs/data/change-points.csv`, and drops legacy cases that were resubmitted in the new system. New-system times carry a `+00` suffix but are Boston local (ADR-020).
 - **Placement.** `spatial_join` puts every request in a 2020 Census tract and its neighborhood by coordinates. The modeling unit is one of 24 tract-built neighborhoods (ADR-004). Requests with no coordinates, at the City Hall placeholder point, or outside Boston are kept and labeled, not dropped.
