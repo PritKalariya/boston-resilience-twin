@@ -71,6 +71,15 @@ resource "google_storage_bucket_iam_member" "ci_writer_monitoring" {
   }
 }
 
+# #169, ADR-037 decision 8: the monitor workflow writes the custom metrics of docs/contracts/metric-names.md
+# (custom.googleapis.com/brt/*) to project 1 as ci-writer. metricWriter only writes time series (and creates a
+# custom metric's descriptor on its first write); it reads nothing and changes no alert policy or dashboard.
+resource "google_project_iam_member" "ci_writer_metric_writer" {
+  project = var.project_id
+  role    = "roles/monitoring.metricWriter"
+  member  = "serviceAccount:${local.ci_writer_email}"
+}
+
 # --- Model service runtime account (#161, ADR-038) ---------------------------
 
 # brt-serving (project 2) reads forecasts for the map. Objects under forecasts/ only: the service reads

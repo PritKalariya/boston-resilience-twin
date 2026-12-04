@@ -1,4 +1,5 @@
-"""The grade, drift and decide stubs (#163): they read D5's contract files, check them, and write nothing."""
+"""The decide stub (#163): it reads D5's contract files, checks them, and writes nothing. #169 replaced the
+grade and drift stubs (test_grade.py, test_drift.py)."""
 
 from __future__ import annotations
 
@@ -25,36 +26,32 @@ def full_bucket(bucket):
     return bucket
 
 
-def test_each_stub_reads_the_contract_files_and_writes_nothing(full_bucket):
+def test_the_stub_reads_the_contract_files_and_writes_nothing(full_bucket):
     before = files(full_bucket)
-    assert stubs.grade(full_bucket, TODAY) == (
-        "grade stub (#169 replaces it): manifest 2026-11-25, labels final to 2026-11-22; will grade the 7- and "
-        "30-day windows into monitoring/2026-12-03.json; writes nothing")
-    assert stubs.drift(full_bucket, TODAY).startswith(
-        "drift stub (#169 replaces it): forecast rows of 2026-11-25 (gs://boston-resilience-twin-data/dvc/files/md5/")
     assert stubs.decide(full_bucket, TODAY) == (
         "decide stub (#170 replaces it): monitoring output 2026-12-03, latest decision 2026-12-03; will write "
         "monitoring/decisions/2026-12-03.json and latest.json; writes nothing")
     assert files(full_bucket) == before
 
 
-def test_the_stubs_on_an_empty_bucket(bucket):
-    assert "no manifest yet" in stubs.grade(bucket, TODAY)
-    assert "no manifest yet" in stubs.drift(bucket, TODAY)
+def test_the_stub_on_an_empty_bucket(bucket):
     assert "no monitoring output for today, no decision file yet" in stubs.decide(bucket, TODAY)
     assert files(bucket) == []
 
 
-@pytest.mark.parametrize("step", ["grade", "drift", "decide"])
-def test_the_command_runs_each_step(bucket, capsys, step):
-    assert stubs.main([step, "--bucket", str(bucket), "--today", "2026-12-03"]) == 0
-    assert capsys.readouterr().out.startswith(f"{step} stub (#")
+def test_only_decide_is_left():
+    assert sorted(stubs.STEPS) == ["decide"]
+
+
+def test_the_command_runs_the_step(bucket, capsys):
+    assert stubs.main(["decide", "--bucket", str(bucket), "--today", "2026-12-03"]) == 0
+    assert capsys.readouterr().out.startswith("decide stub (#170")
 
 
 def test_a_broken_contract_file_fails_the_step(bucket, capsys):
-    (bucket / "manifests" / "latest.json").write_text(json.dumps({"contract": "manifest/v1"}), encoding="utf-8")
-    assert stubs.main(["grade", "--bucket", str(bucket), "--today", "2026-12-03"]) == 2
-    assert "data-manifest.schema.json" in capsys.readouterr().err
+    (bucket / "monitoring" / "decisions" / "latest.json").write_text(json.dumps({"contract": "x"}), encoding="utf-8")
+    assert stubs.main(["decide", "--bucket", str(bucket), "--today", "2026-12-03"]) == 2
+    assert "retrain-decision.schema.json" in capsys.readouterr().err
 
 
 def test_a_bad_date_fails_the_step(bucket, capsys):

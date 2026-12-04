@@ -1,4 +1,4 @@
-# Monitoring (#163, ADR-037)
+# Monitoring (#163, #169, ADR-037, ADR-044)
 
 The code of the monitor workflow, `.github/workflows/monitor.yml`. Each evening at 20:30 Boston (01:30 UTC) the workflow grades the forecasts, checks drift, decides whether to retrain and, when the decision says so, dispatches a retrain of `model.yml`. This component holds the part that makes the call; the workflow does the downloads, the GitHub calls and the Slack post around it. The operating steps are in [docs/runbook/monitoring.md](../docs/runbook/monitoring.md#monitor-workflow-163).
 
@@ -6,13 +6,16 @@ The code of the monitor workflow, `.github/workflows/monitor.yml`. Each evening 
 
 | Step | Module | Now | Replaced by |
 |---|---|---|---|
-| Grade | `monitoring.stubs grade` | reads `manifests/latest.json`, says what it will grade, writes nothing | #169: graded rows and `monitoring/<date>.json` |
-| Drift | `monitoring.stubs drift` | reads `manifests/latest.json`, says which forecast rows it will compare, writes nothing | #169: Evidently drift in `monitoring/<date>.json` |
+| Inputs | `monitoring.inputs` | lists the DVC files grading and drift read and the model version that issued the newest forecast | stays |
+| Grade | `monitoring.grade` | grades every stored forecast against the latest manifest's final labels: the 7- and 30-day windows, the poverty-group fairness, `graded/<forecast_date>.parquet` | stays |
+| Drift | `monitoring.drift` | Evidently drift of the last 14 forecast dates against the same dates from 2024 on, and of the probability (the served model scores the reference); `drift.html` | stays |
+| Output | `monitoring.output` | `monitoring/<date>.json` (monitoring/v1), checked against its schema and rules | stays |
+| Metrics | `monitoring.metrics` | the Cloud Monitoring points of metric-names/v1, which the workflow posts to project 1 | stays |
 | Decide | `monitoring.stubs decide` | reads today's `monitoring/<date>.json` and `monitoring/decisions/latest.json`, writes nothing | #170: `monitoring/decisions/<date>.json` and `latest.json` |
 | Plan the dispatch | `monitoring.dispatch` | dispatch or not, and why (below) | stays |
 | Slack | `monitoring.notify` | "Retraining triggered" on a dispatch, nothing on a quiet day, the failed step on a failure | stays |
 
-The plan and the stubs read a local copy of the data bucket's layout (`docs/contracts/README.md`, "Where files live") and check each contract file they read against its JSON Schema in `docs/contracts/schemas/`. They call no service, so the image runs them with no network. The one exception is `monitoring.notify`: it runs on the runner, not in the image, reads only the plan, and posts to Slack. The stubs write nothing, so the workflow never puts a made-up monitoring output or decision in the bucket.
+Every module but `notify` reads a local copy of the data bucket's layout (`docs/contracts/README.md`, "Where files live") and checks each contract file it reads against its JSON Schema in `docs/contracts/schemas/`. They call no service, so the image runs them with no network; the workflow does the downloads, the uploads and the metric write on the runner. `monitoring.notify` runs on the runner, not in the image, reads only the plan, and posts to Slack. The decide stub writes nothing, so the workflow never puts a made-up decision in the bucket. The choices behind grading and drift are in [ADR-044](../docs/decisions/ADR-044-live-grading-and-drift.md); #188 documents the steps.
 
 ## The dispatch rule
 
@@ -39,13 +42,17 @@ Exit codes: 0 the plan was written, 2 a contract file that does not match its sc
 ## Layout
 
 ```
-Dockerfile                runtime stage (ships: packages, schemas, src/) and test stage (adds jq, fixtures, the two workflow files, tests/)
+Dockerfile                runtime stage (ships: packages, schemas, metric-names.json, the feature catalog and poverty groups, src/)
+                          and test stage (adds jq, fixtures, the three workflow files, tests/)
 Dockerfile.dockerignore   the build context is the repo root, minus what the Dockerfile does not copy
-requirements.txt          jsonschema and what it needs, pinned
+requirements.txt          Evidently, Fairlearn, scikit-learn, LightGBM, jsonschema and what they need, pinned; installed
+                          with -c Model-Development/requirements.lock
 requirements-test.txt     pytest, pytest-cov, PyYAML
-src/monitoring/           contracts.py, dispatch.py, stubs.py, notify.py
-tests/                    the rule, the stubs, the Slack message, checks on monitor.yml and model.yml, and
-                          monitor.yml's step scripts run against a fake gcloud and gh (test_workflow_steps.py)
+src/monitoring/           contracts.py, data.py, inputs.py, grade.py, model.py, drift.py, output.py, metrics.py,
+                          dispatch.py, stubs.py, notify.py
+tests/                    each module (builders.py makes a synthetic bucket and model), checks on monitor.yml and
+                          model.yml, and monitor.yml's step scripts run against a fake gcloud, gh and curl
+                          (test_workflow_steps.py)
 ```
 
 `notify.py` imports the standard library only: the workflow runs it on the runner, where the webhook is.

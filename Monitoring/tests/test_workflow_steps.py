@@ -4,8 +4,11 @@ These steps decide between a quiet day, a failure and a dispatch, so their scrip
 monitor.yml as they are, against a fake gcloud, gh, docker, sleep and date on PATH. Nothing reaches Google
 Cloud or GitHub. The fakes:
 
-- gcloud: `storage cp SRC DEST` copies what SRC matches under FAKE_BUCKET; with no match it fails with
-  gcloud's "matched no objects" message, or with a 403 when FAKE_GCLOUD_DENY is set.
+- gcloud: logs every call to FAKE_LOG. `storage cp SRC... DEST` downloads what a gs:// SRC matches under
+  FAKE_BUCKET (no match: gcloud's "matched no objects" message) or uploads local files to a gs:// DEST
+  there; with FAKE_GCLOUD_DENY set every copy fails with a 403. `auth print-access-token` prints a fake token.
+- curl logs its arguments and the body it would post, and exits FAKE_CURL_EXIT (0 by default).
+- python (deploy.py's interpreter on the runner) logs its arguments.
 - gh: logs every call to FAKE_LOG. `workflow run` exits FAKE_GH_DISPATCH_EXIT (0 by default); `run list`
   prints FAKE_GH_RUNS, or fails when FAKE_GH_LIST_FAIL is set.
 - docker logs its arguments; sleep does nothing; date (the build step's only) prints its TZ and arguments.
@@ -40,12 +43,23 @@ IN_IMAGE = WORKFLOWS == HERE.parent / ".github" / "workflows"
 MODEL_URL = "https://github.com/o/r/actions/runs/77"
 
 FAKE_GCLOUD = r"""#!/bin/bash
-src="$3"; dest="$4"; rel="${src#gs://boston-resilience-twin-data/}"
+printf 'gcloud %s\n' "$*" >> "$FAKE_LOG"
+if [ "$1 $2" = "auth print-access-token" ]; then echo "fake-token-123"; exit 0; fi
+if [ -n "$FAKE_GCLOUD_DENY" ]; then
+  echo "ERROR: (gcloud.storage.cp) HTTPError 403: ci-writer does not have storage.objects access" >&2; exit 1
+fi
+sources=("${@:3:$#-3}"); dest="${!#}"; prefix="gs://boston-resilience-twin-data/"
+if [[ "$dest" == gs://* ]]; then
+  rel="${dest#$prefix}"
+  for f in "${sources[@]}"; do
+    if [[ "$rel" == */ ]]; then target="$FAKE_BUCKET/$rel$(basename "$f")"; else target="$FAKE_BUCKET/$rel"; fi
+    mkdir -p "$(dirname "$target")"; cp "$f" "$target"
+  done
+  exit 0
+fi
+src="${sources[0]}"; rel="${src#$prefix}"
 matches=(); for f in $FAKE_BUCKET/$rel; do [ -e "$f" ] && matches+=("$f"); done
 if [ ${#matches[@]} -eq 0 ]; then
-  if [ -n "$FAKE_GCLOUD_DENY" ]; then
-    echo "ERROR: (gcloud.storage.cp) HTTPError 403: ci-writer does not have storage.objects.get access" >&2; exit 1
-  fi
   echo "ERROR: (gcloud.storage.cp) The following URLs matched no objects or files:" >&2; echo "$src" >&2; exit 1
 fi
 cp "${matches[@]}" "$dest"
@@ -62,6 +76,15 @@ FAKE_DOCKER = """#!/bin/bash
 printf 'docker %s\\n' "$*" >> "$FAKE_LOG"
 """
 FAKE_SLEEP = "#!/bin/bash\nexit 0\n"
+FAKE_CURL = r"""#!/bin/bash
+printf 'curl %s\n' "$*" >> "$FAKE_LOG"
+for arg in "$@"; do if [[ "$arg" == @* ]]; then cp "${arg#@}" "$FAKE_LOG.body"; fi; done
+if [ "${FAKE_CURL_EXIT:-0}" != "0" ]; then echo '{"error": {"code": 403}}'; exit "$FAKE_CURL_EXIT"; fi
+echo "{}"
+"""
+FAKE_PYTHON = """#!/bin/bash
+printf 'python %s\\n' "$*" >> "$FAKE_LOG"
+"""
 FAKE_DATE = '#!/bin/bash\nprintf "TZ=%s %s" "${TZ:-unset}" "$*"\n'
 
 needs_jq = pytest.mark.skipif(shutil.which("jq") is None and not IN_IMAGE, reason="jq is not installed here")
@@ -88,10 +111,12 @@ class Runner:
         self.log = root / "calls.log"
         self.output = root / "github_output"
         self.github_env = root / "github_env"
-        for folder in (self.work / "bucket" / "manifests", self.work / "bucket" / "monitoring" / "decisions",
-                       self.work / "out", self.bin, self.bucket, root / "tmp"):
+        for folder in (self.work / "bucket" / "manifests", self.work / "bucket" / "forecasts",
+                       self.work / "bucket" / "monitoring" / "decisions", self.work / "model", self.work / "out",
+                       self.bin, self.bucket, root / "tmp"):
             folder.mkdir(parents=True, exist_ok=True)
-        for name, body in [("gcloud", FAKE_GCLOUD), ("gh", FAKE_GH), ("docker", FAKE_DOCKER), ("sleep", FAKE_SLEEP)]:
+        for name, body in [("gcloud", FAKE_GCLOUD), ("gh", FAKE_GH), ("docker", FAKE_DOCKER), ("sleep", FAKE_SLEEP),
+                           ("curl", FAKE_CURL)]:
             self.fake(name, body)
         self.log.touch()
         self.output.touch()
@@ -100,6 +125,7 @@ class Runner:
             "PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
             "HOME": str(root),
             "BUCKET": BUCKET,
+            "PROJECT_1": "boston-resilience-twin",
             "IMAGE": "brt-monitor:ci",
             "GITHUB_REPOSITORY": REPO,
             "GITHUB_OUTPUT": str(self.output),
@@ -119,6 +145,12 @@ class Runner:
         path = self.bucket / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
+
+    def out(self, relative: str, text: str = "{}") -> Path:
+        path = self.work / "out" / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
 
     def plan(self, plan: dict) -> None:
         (self.work / "out" / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
@@ -164,17 +196,20 @@ def test_the_build_step_sets_today_from_the_boston_clock(monitor, runner):
 def test_the_first_evenings_have_nothing_to_download(monitor, runner):
     result = runner.run(script_of(monitor, "download"))
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == [f"not in the bucket yet: {BUCKET}/manifests/latest.json",
-                                          f"not in the bucket yet: {BUCKET}/monitoring/2026-12-03.json"]
+    assert result.stdout.splitlines() == [f"not in the bucket yet: {BUCKET}/manifests/*.json",
+                                          f"not in the bucket yet: {BUCKET}/forecasts/*.parquet"]
 
 
-def test_the_manifest_and_todays_output_are_downloaded(monitor, runner):
+def test_every_manifest_and_forecast_is_downloaded(monitor, runner):
     runner.put("manifests/latest.json", '{"as_of": "2026-12-02"}')
-    runner.put("monitoring/2026-12-03.json")
-    runner.put("monitoring/2026-12-02.json")
+    runner.put("manifests/2026-12-02.json", '{"as_of": "2026-12-02"}')
+    runner.put("forecasts/2026-12-03.parquet", "rows")
+    runner.put("monitoring/2026-12-02.json")  # not read by the download
     assert runner.run(script_of(monitor, "download")).returncode == 0
     assert (runner.work / "bucket/manifests/latest.json").read_text() == '{"as_of": "2026-12-02"}'
-    assert sorted(p.name for p in (runner.work / "bucket/monitoring").glob("*.json")) == ["2026-12-03.json"]
+    assert sorted(p.name for p in (runner.work / "bucket/manifests").iterdir()) == ["2026-12-02.json", "latest.json"]
+    assert [p.name for p in (runner.work / "bucket/forecasts").iterdir()] == ["2026-12-03.parquet"]
+    assert not (runner.work / "bucket/monitoring/2026-12-02.json").exists()
 
 
 @pytest.mark.parametrize("step_id", ["download", "decisions"])
@@ -182,6 +217,122 @@ def test_a_gcloud_error_that_is_not_a_missing_file_fails(monitor, runner, step_i
     result = runner.run(script_of(monitor, step_id), FAKE_GCLOUD_DENY="1")
     assert result.returncode == 1
     assert "HTTPError 403" in result.stdout
+
+
+# --- Fetch: the DVC files to their paths, and the served model through deploy.py's dry run -------------------
+
+
+@needs_jq
+def test_the_fetch_puts_each_file_at_its_path_and_downloads_the_model(monitor, runner):
+    runner.fake("python", FAKE_PYTHON)
+    files = [{"uri": f"{BUCKET}/dvc/files/md5/ab/{'c' * 30}", "path": f"dvc/files/md5/ab/{'c' * 30}"},
+             {"uri": f"{BUCKET}/dvc/files/md5/de/{'f' * 30}", "path": f"dvc/files/md5/de/{'f' * 30}"}]
+    for entry in files:
+        runner.put(entry["path"], entry["path"])
+    runner.out("inputs.json", json.dumps({"files": files, "model_version": "3", "model_run_id": "r", "why": "w"}))
+    result = runner.run(script_of(monitor, "fetch"))
+    assert result.returncode == 0, result.stderr
+    for entry in files:
+        assert (runner.work / "bucket" / entry["path"]).read_text() == entry["path"]
+    assert runner.calls("python") == ["python Serving/scripts/deploy.py --dry-run --version 3 --keep model"]
+
+
+@needs_jq
+def test_no_forecast_yet_fetches_no_model(monitor, runner):
+    runner.fake("python", FAKE_PYTHON)
+    runner.out("inputs.json", json.dumps({"files": [], "model_version": None, "model_run_id": None, "why": "w"}))
+    result = runner.run(script_of(monitor, "fetch"))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "no forecast yet, so no model to download"
+    assert runner.calls("python") == [] and runner.calls("gcloud") == []
+
+
+@needs_jq
+def test_a_file_that_cannot_be_fetched_fails(monitor, runner):
+    runner.fake("python", FAKE_PYTHON)
+    missing = {"uri": f"{BUCKET}/dvc/files/md5/ab/{'0' * 30}", "path": f"dvc/files/md5/ab/{'0' * 30}"}
+    runner.out("inputs.json", json.dumps({"files": [missing], "model_version": "3", "model_run_id": "r", "why": "w"}))
+    assert runner.run(script_of(monitor, "fetch")).returncode == 1
+    assert runner.calls("python") == []
+
+
+# --- The monitoring output, its upload and the metric write ---------------------------------------------------
+
+
+def test_the_output_is_put_in_the_bucket_copy_for_decide(monitor, runner):
+    runner.out("monitoring/2026-12-03.json", '{"date": "2026-12-03"}')
+    assert runner.run(script_of(monitor, "output")).returncode == 0
+    assert (runner.work / "bucket/monitoring/2026-12-03.json").read_text() == '{"date": "2026-12-03"}'
+    assert "python -m monitoring.output --today 2026-12-03 --work /out" in runner.calls("docker run")[0]
+
+
+def test_no_output_puts_nothing_in_the_copy(monitor, runner):
+    assert runner.run(script_of(monitor, "output")).returncode == 0
+    assert not (runner.work / "bucket/monitoring/2026-12-03.json").exists()
+
+
+def test_the_upload_writes_under_monitoring_only(monitor, runner):
+    runner.out("monitoring/2026-12-03.json", '{"date": "2026-12-03"}')
+    runner.out("graded/2026-11-30.parquet", "a")
+    runner.out("graded/2026-12-01.parquet", "b")
+    runner.out("drift.html", "<html>")
+    result = runner.run(script_of(monitor, "upload"))
+    assert result.returncode == 0, result.stderr
+    written = sorted(p.relative_to(runner.bucket).as_posix() for p in runner.bucket.rglob("*") if p.is_file())
+    assert written == ["monitoring/2026-12-03.json", "monitoring/drift/2026-12-03.html",
+                       "monitoring/graded/2026-11-30.parquet", "monitoring/graded/2026-12-01.parquet"]
+    assert all(f"{BUCKET}/monitoring/" in call for call in runner.calls("gcloud storage cp"))
+
+
+def test_no_output_uploads_nothing(monitor, runner):
+    result = runner.run(script_of(monitor, "upload"))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "no monitoring output to upload"
+    assert runner.calls("gcloud") == []
+
+
+def test_output_without_graded_rows_or_report_uploads_the_file(monitor, runner):
+    runner.out("monitoring/2026-12-03.json")
+    assert runner.run(script_of(monitor, "upload")).returncode == 0
+    assert [p.name for p in runner.bucket.rglob("*") if p.is_file()] == ["2026-12-03.json"]
+
+
+def test_a_denied_upload_fails(monitor, runner):
+    runner.out("monitoring/2026-12-03.json")
+    result = runner.run(script_of(monitor, "upload"), FAKE_GCLOUD_DENY="1")
+    assert result.returncode == 1
+    assert "HTTPError 403" in result.stderr
+
+
+@needs_jq
+def test_the_metrics_are_posted_to_project_1_without_printing_the_token(monitor, runner):
+    body = {"timeSeries": [{"metric": {"type": "custom.googleapis.com/brt/f1"}}, {"metric": {}}]}
+    runner.out("timeseries.json", json.dumps(body))
+    result = runner.run(script_of(monitor, "publish"))
+    assert result.returncode == 0, result.stderr
+    (call,) = runner.calls("curl")
+    assert call.endswith("https://monitoring.googleapis.com/v3/projects/boston-resilience-twin/timeSeries")
+    assert "-H Authorization: Bearer fake-token-123" in call and "--data @out/timeseries.json" in call
+    assert json.loads(Path(f"{runner.log}.body").read_text()) == body
+    assert "fake-token-123" not in result.stdout + result.stderr
+    assert result.stdout.splitlines()[-1] == "wrote 2 metric points to project boston-resilience-twin"
+
+
+@needs_jq
+def test_no_point_posts_nothing(monitor, runner):
+    runner.out("timeseries.json", '{"timeSeries": []}')
+    result = runner.run(script_of(monitor, "publish"))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "no metric point to write"
+    assert runner.calls("curl") == [] and runner.calls("gcloud") == []
+
+
+@needs_jq
+def test_a_refused_metric_write_fails(monitor, runner):
+    runner.out("timeseries.json", '{"timeSeries": [{}]}')
+    result = runner.run(script_of(monitor, "publish"), FAKE_CURL_EXIT="22")
+    assert result.returncode == 22
+    assert "wrote" not in result.stdout
 
 
 def test_no_decision_in_the_bucket_yet(monitor, runner):

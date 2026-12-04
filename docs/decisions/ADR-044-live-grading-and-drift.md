@@ -1,0 +1,89 @@
+# ADR-044: Live grading, fairness and drift: graded against the latest final labels, drift against the same weeks from 2024 on, scored with the served model
+
+- Status: proposed
+- Date: 2026-12-03
+- Owner: alekhyabulusu
+- Phase: deploy
+- Amends ADR-008: the drift reference is the same calendar weeks of the forecast-weather years (decision 4), not the training data, and the live fairness gap is the gap between the two poverty groups of `poverty_groups.csv` (decision 3), counted with Fairlearn, not a worst-group gap over the 24 neighborhoods. Only ADR-008's status line changes, to point here.
+
+## Context
+
+#169 (D15) fills the grade and drift steps of the monitor workflow (#163, `.github/workflows/monitor.yml`). It writes `monitoring/<date>.json` ([monitoring-output.md](../contracts/monitoring-output.md)) and the custom metrics ([metric-names.md](../contracts/metric-names.md)), which #170's retrain rule, #171's dashboards and alert policies and #173's brief read. The contracts fix the windows, the 5-positive rule and every field. This ADR records the choices they leave open:
+- which labels grade a forecast;
+- where the graded rows go;
+- how the groups are counted;
+- what the drift is measured against;
+- how the run reaches the served model;
+- how the metrics are written.
+
+These facts shape it:
+- The monitor runs in GitHub Actions as `ci-writer`, in `Monitoring/`'s own image, with no network inside the container (ADR-037 decision 4). `ci-writer` reads the whole data bucket, writes only under `monitoring/`, and reads project 2's registry as `deploy.yml` does.
+- Live rows take their weather from the day-before forecast. The training years 2015 to 2023 use observed weather, and 2024 is the first forecast-weather year (ADR-003). The 311 system switch, `docs/data/change-points.csv`, falls in 2025 and 2026.
+- The registry keeps each version's `model.joblib` and `metadata.json` (ADR-006), not the probabilities it gave on past days. `model.joblib` is a scikit-learn `FixedThresholdClassifier` over LightGBM, which loads with scikit-learn and LightGBM only (`Serving/src/serving/model_store.py`).
+- `Serving/scripts/deploy.py --dry-run --version <id> --keep <dir>` already resolves a registry version, downloads its files, checks each sha256 against `metadata.json` and stops before any build (#161).
+
+## Decision
+
+1. **Grading uses the latest manifest's labels.**
+   - The labels are the file named by the latest manifest's `files.labels`, checked against its md5. A label is final through the manifest's `last_final_label_date`, so the windows end on `min(last_final_label_date, date - 2 days)`.
+   - Every stored forecast up to that day is graded at its own threshold, using the `prediction` it was issued with. A forecast row whose neighborhood-day has no label is not graded, and `grade.json` counts it.
+   - Each run grades again from the current labels. The output is a snapshot of what was final on its date, as the contract says.
+2. **The graded rows go in `monitoring/graded/<forecast_date>.parquet`, one file per forecast date.**
+   - Each file holds the forecast file's columns plus `label`, `outcome` (`tp`, `fp`, `fn` or `tn`) and `labels_manifest`, the as-of date of the labels used.
+   - A rerun replaces the file. No other issue reads it yet, so it is not a contract. A reader that needs it later gets one in `docs/contracts/` first.
+3. **The fairness counts come from Fairlearn's `MetricFrame`** (ADR-008).
+   - The groups are `poverty_groups.csv`'s `higher` and `lower`, the gate's groups (ADR-033), over the 30-day window. Harbor Islands is ungrouped.
+   - The counts are positives, tp, fp and negatives per group. A unit with no poverty group row fails the step. The contract gives the recall, the false-positive rate, the gaps and their nulls.
+4. **Drift is measured on the last 14 forecast dates against the same calendar dates of each year from 2024 on.**
+   - The current rows are the forecast rows sent to `/predict`: the `files.forecast_rows` of each evening's manifest, checked against its md5, with the forecast's probability.
+   - The reference rows come from the latest manifest's features file.
+   - 2024 is the start because it is the first year with the same weather source as the live rows. Starting in 2015 would flag the five weather inputs every day for the source change alone.
+   - February 29 is left out of a year without one.
+   - With no current or no reference rows, `drift.share` is null with `no data` and the probability test does not run.
+5. **The reference probabilities come from the served model, scored offline.**
+   - The runner downloads the version that issued the newest forecast with `deploy.py --dry-run --version <id> --keep model`.
+   - In the image, `monitoring.model` checks it again before it loads: the sha256 of `model.joblib`, `metadata.json`'s `mlflow_run_id` against the forecasts' `model_run_id`, and the embedded threshold. Unpickling runs code, so nothing loads before these checks pass.
+   - It then scores the reference rows on the model's own inputs.
+   - The image installs scikit-learn and LightGBM at the training lock's versions (`-c Model-Development/requirements.lock`), as Serving does.
+6. **Drift uses Evidently's own tests.**
+   - One report runs `DataDriftPreset` over the catalog's model inputs and `ValueDrift` on the probability, with Evidently's default test and threshold for each column, by its type and size.
+   - A column counts as drifted when Evidently's per-column test fails, and that count is checked against Evidently's `DriftedColumnsCount`.
+   - A column with no value in the current or the reference rows cannot be tested (Evidently refuses an empty column). It is listed in `drift.json` and not counted.
+   - `drift.share` is the drifted count over all model inputs, the contract's denominator.
+   - `prediction_drift.method` names Evidently's test, and `score` is its statistic.
+   - The thresholds that turn a share into an alert or a retrain stay with #170.
+7. **The monitor writes the metrics as a REST call from the runner.**
+   - `monitoring.metrics` builds the `projects.timeSeries.create` body in the image, from the contract's `metric-names.json`: names, value types and allowed label values. It is one gauge point per metric at the run's time, on the `global` resource of project 1.
+   - The runner posts the body with `ci-writer`'s access token, which is passed in a header and never printed.
+   - A null metric writes no point. `forecast_freshness_hours` is written on every run once a forecast file exists. `retrain_decision` is written when today's decision file exists (#170).
+   - `ci-writer` gets `roles/monitoring.metricWriter` on project 1 (`Deployment/terraform/iam.tf`, ADR-037 decision 8).
+8. **Nothing is written before the first forecast.** With no manifest or no forecast file there is no version to name, so no monitoring file and no point are written. The run still succeeds.
+9. **A dry run writes nothing.** `dry_run` skips the uploads and the metric write, as it already skips the dispatch and Slack.
+
+## Alternatives considered
+
+| Option | Cost | Effort | Failure behavior |
+|---|---|---|---|
+| **Reference probabilities from the served model, scored offline in the image (chosen)** | $0; a larger image | Medium: the model packages and the checks | A version the registry no longer has fails the drift step, which names it |
+| Score the reference rows through `/predict` | $0; about 140 requests a run | Low: no new packages | Load on the live service each evening. Each request must carry a live `data_version` the rows were not built from |
+| Compare with earlier live forecasts' probabilities | $0 | Low | Null most days in a two-week live run: there is nothing earlier to compare |
+| Feature drift against the training years 2015 to 2023 | $0 | Low | The five weather inputs drift every day from the change of source alone, so `drift.share` stops meaning anything |
+| Every earlier year as the reference | $0 | Low | Mixes the two weather sources, so the weather inputs drift for the same reason |
+| Write the metrics with the Cloud Monitoring client library in the image | $0 | Low | Needs network in the container and credentials mounted into it, which the image's design avoids |
+| Graded rows in one growing file | $0 | Low | Each run rewrites the whole history; a partial write loses it |
+
+## Consequences
+
+- The Monitoring image now holds Evidently, Fairlearn, scikit-learn, LightGBM and their packages, pinned in `Monitoring/requirements.txt`. The build takes a few minutes, and the workflow's timeout is 30 minutes.
+- The monitor reads project 2's registry through `deploy.py`, whose dry run warns, rather than stops, when the checkout is not the tip of main.
+- The bucket gains `monitoring/graded/` and `monitoring/drift/`, under the prefix `ci-writer` may write.
+- Prit applies `ci_writer_metric_writer`. It costs nothing, and removing the resource takes the grant away. Until it is applied, the metric write fails with a 403 and the run fails at "Write the metrics to Cloud Monitoring".
+- #188 (D15-docs) writes the README section and the runbook steps.
+
+## Revisit when
+
+- the weather source of the live rows or of 2024 onward changes;
+- the 311 change points make request features drift for a reason other than demand;
+- #170's calibration finds Evidently's default per-column tests too loose or too strict for its thresholds;
+- a reader needs the graded rows (give them a contract), or the forecast history makes downloading every forecast file slow;
+- the served model is no longer a scikit-learn and LightGBM object that loads without the training code.
