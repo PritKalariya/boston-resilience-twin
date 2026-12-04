@@ -81,6 +81,62 @@ Six values: `ci_reader_email`, `ci_writer_email`, `image_repository`
 (`projects/570429679915/locations/global/workloadIdentityPools/github/providers/github-oidc`).
 They are public identifiers: `.github/workflows/model.yml` writes the provider and both emails in its
 two auth steps. If one changes (a recreated pool or account), change `model.yml` in the same PR.
+The model service adds `serving_runtime_email` and `serving_service_urls` (#161), and the agent
+service `agent_runtime_email` and `agent_service_url` (#173, below).
+
+### The agent service (#173)
+
+Part 2 of #173 adds the agent service of ADR-044: `agent.tf` in this config, and two grants in
+`Deployment/terraform/iam.tf` (project 1).
+
+| Project | Resource | For |
+|---|---|---|
+| 2 | Service account `brt-agent` | The service's runtime identity |
+| 2 | Custom role `geminiCaller` (`aiplatform.endpoints.predict` only), bound to `brt-agent` | Its Gemini calls (ADR-044 decision 10) |
+| 2 | Cloud Run service `brt-agent` | Private; 0 to 1 instance, one request at a time, 1 vCPU and 512Mi, a 300 s timeout, `GEMINI_PROJECT` set. It starts on the placeholder image |
+| 2 | `roles/run.invoker` on `brt-agent` for `airflow-vm-sa` | The evening run's `POST /brief` (part 3 of #173) |
+| 2 | `roles/iam.serviceAccountUser` on the `brt-agent` account for `ci-writer` | Deploying a revision that runs as `brt-agent` |
+| 1 | `roles/storage.objectViewer` on the data bucket for `brt-agent` | Reading the forecast, the manifest, the forecast rows file and the monitoring files |
+| 1 | `roles/storage.objectUser` for `brt-agent`, conditioned to `forecasts/*.brief.json` | Writing and replacing the brief |
+
+**Apply project 2 first** ("Apply (human only)" above), then project 1
+([Project 1 infrastructure, Apply](project-1-terraform.md#apply)): the project 1 grants name the
+account project 2 creates. Each plan adds only its project's rows above and changes nothing else.
+
+**Check** (needs read access to project 2):
+
+```bash
+gcloud run services describe brt-agent --region=us-east1 --project=boston-resilience-twin-p2 --format='value(status.url)'
+gcloud run services get-iam-policy brt-agent --region=us-east1 --project=boston-resilience-twin-p2
+```
+
+The first prints the service's URL, `agent_service_url` in the outputs. The second has one binding:
+`roles/run.invoker` for `serviceAccount:airflow-vm-sa@boston-resilience-twin.iam.gserviceaccount.com`.
+Until a deploy puts the agent's image on it, the service runs the placeholder image and nothing calls it.
+
+**Cost** (ADR-044, "Consequences"):
+
+- **Idle:** $0. The service scales to zero and bills CPU only while a request is served; the account,
+  the role and the grants are free.
+- **Per evening,** once the evening run calls it (part 3): one request. Gemini costs about 1.3 cents at
+  the 2027 price, and at most about 35 cents if every call the daily cap allows is used. Cloud Run's
+  share stays inside its free tier.
+- **Per deploy:** one image of about 110 MB compressed in `brt-images`, about 1 cent a month while it
+  is kept (the repository's rate is in "Cost before you apply").
+
+**Tear down only the agent (human only).** Project 1 first, so no grant is left naming a deleted account:
+
+```bash
+cd Deployment/terraform
+terraform destroy -var-file=terraform.tfvars -target=google_storage_bucket_iam_member.agent_brief_writer -target=google_storage_bucket_iam_member.agent_reader
+cd ../terraform-project2
+terraform destroy -var-file=terraform.tfvars -target=google_cloud_run_v2_service.agent -target=google_project_iam_member.agent_gemini -target=google_project_iam_custom_role.gemini_caller -target=google_service_account.brt_agent
+```
+
+Destroying the service and the account also destroys the grants on them (the invoker and `ci-writer`'s
+actAs). Then remove `agent.tf` and the two project 1 grants in a reviewed PR, or the next apply creates
+them again. A deleted custom role's id is held, as for `modelRegistrar` in "Tear down (human only)":
+`geminiCaller` can be undeleted for 7 days and cannot be reused for 37.
 
 ### Check the CI identities
 
