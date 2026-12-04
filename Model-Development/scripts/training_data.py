@@ -7,6 +7,14 @@ train, validation or test. Days in none of them, the live days after the test wi
 and counted; so are unlabeled days (ADR-005: no label without 20 history days). Train rows in the
 down-weighted years (2020 and 2021, ADR-003) get a smaller sample weight; every other row weighs 1.
 
+The windows are training.csv's dates, the reference backtest, unless a run is given a data manifest
+(D13, #167) and split_policy is rolling (#168). Then they roll with the manifest's
+last_final_label_date, the newest day with final labels: test is the last rolling_test_days days up
+to it, validation the rolling_validation_days days before, and train every day from train_start
+before that. The newer days, whose labels are still provisional, fall in no split. A rolling run
+whose labels end before the manifest's last final label day fails, since test would end early. A run
+from the git dvc.lock always keeps the fixed dates.
+
 Validation and test take their weather from the day-before forecast (ADR-003). A day of theirs with
 no forecast, one missing any of forecast_inputs, cannot be forecast live either, so its rows are not
 scored (scored = False): no model is scored on them and no threshold is picked on them. They stay in
@@ -21,6 +29,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import json
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -40,9 +49,15 @@ SETTINGS_HEADER = ["setting", "value"]
 PATH_SETTINGS = ("labels", "features", "feature_catalog", "dvc_lock", "runs_dir", "model_params", "tuned_params",
                  "mlflow_store", "reports_dir", "slices")
 DATE_SETTINGS = tuple(f"{split}_{end}" for split in SPLITS for end in ("start", "end"))
-SETTING_NAMES = (*PATH_SETTINGS, *DATE_SETTINGS, "down_weight_years", "down_weight", "inner_fold_years",
+SPLIT_POLICIES = ("fixed", "rolling")
+SETTING_NAMES = (*PATH_SETTINGS, *DATE_SETTINGS, "split_policy", "rolling_test_days", "rolling_validation_days",
+                 "down_weight_years", "down_weight", "inner_fold_years",
                  "forecast_inputs", "missing_gap_max_points", "threshold_rule", "seasonal_years",
                  "seasonal_half_width_days", "seasonal_min_days", "mlflow_experiment", "candidates", "bootstrap_resamples", "bootstrap_seed")
+# The data manifest (docs/contracts/data-manifest.md): its contract name, and its rule that the newest
+# day with final labels is at least this many days before the evening the data was built for.
+MANIFEST_CONTRACT = "manifest/v1"
+MANIFEST_FINAL_AT_LEAST_DAYS = 2
 
 
 class SettingsError(ValueError):
@@ -60,6 +75,8 @@ class Settings:
     tuned_params: Path  # M6's tuned values over them, used only when the file exists (model_params.py)
     mlflow_store: Path  # mlflow_runs.py: the local MLflow store when MLFLOW_TRACKING_URI is unset
     splits: dict[str, tuple[pd.Timestamp, pd.Timestamp]]  # split -> (first day, last day), both inclusive
+    split_policy: str  # the policy splits follow: fixed (training.csv's dates) or rolling (the manifest's, #168)
+    manifest: dict | None  # the data manifest the run was given: as_of, last_final_label_date, sha256; or None
     down_weight_years: tuple[int, ...]
     down_weight: float
     inner_fold_years: tuple[int, ...]  # inner_folds.py: the train years a candidate picks its own settings on
@@ -125,12 +142,55 @@ def _train_years(name: str, value: str, train: tuple[pd.Timestamp, pd.Timestamp]
     return tuple(years)
 
 
-def load_settings(path: str | Path = DEFAULT_CONFIG, root: str | Path = ROOT) -> Settings:
+def read_manifest(path: str | Path) -> dict:
+    """What a data manifest (docs/contracts/data-manifest.md) says about the windows: as_of and
+    last_final_label_date, checked by the contract's rules, and the sha256 of its bytes for the record.
+    Only the dates are read: D13 (#167) pulls the files it names, checks their md5 and sets the data version.
+    Fails, naming the problem, on a file that is not a manifest/v1 manifest or a date that breaks the rules."""
+    path = Path(path)
+    try:
+        raw = path.read_bytes()
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError) as exc:  # UnicodeDecodeError and JSONDecodeError are ValueErrors
+        raise SettingsError(f"cannot read the data manifest {path}: {exc}") from None
+    if not isinstance(data, dict) or data.get("contract") != MANIFEST_CONTRACT:
+        raise SettingsError(f"{path.name} is not a {MANIFEST_CONTRACT} data manifest")
+    as_of = _day(f"{path.name} as_of", str(data.get("as_of", "")))
+    last_final = _day(f"{path.name} last_final_label_date", str(data.get("last_final_label_date", "")))
+    if last_final > as_of - pd.Timedelta(days=MANIFEST_FINAL_AT_LEAST_DAYS):
+        raise SettingsError(f"{path.name}: last_final_label_date {last_final.date()} must be at least "
+                            f"{MANIFEST_FINAL_AT_LEAST_DAYS} days before as_of {as_of.date()}")
+    return {"as_of": as_of.date().isoformat(), "last_final_label_date": last_final.date().isoformat(),
+            "sha256": "sha256:" + hashlib.sha256(raw).hexdigest()}
+
+
+def rolling_windows(train_start: pd.Timestamp, last_final: pd.Timestamp, test_days: int,
+                    validation_days: int) -> dict[str, tuple[pd.Timestamp, pd.Timestamp]]:
+    """The rolling split (#168): test is the test_days days ending on last_final, the newest day with
+    final labels; validation the validation_days days just before; train every day from train_start up
+    to the day before validation. Days after last_final are in no split. Fails if no train day is left."""
+    day = pd.Timedelta(days=1)
+    test_first = last_final - (test_days - 1) * day
+    validation_first = test_first - validation_days * day
+    if validation_first - day < train_start:
+        raise SettingsError(f"the rolling windows leave no train day: validation would start on "
+                            f"{validation_first.date()}, but train_start is {train_start.date()}")
+    return {"train": (train_start, validation_first - day), "validation": (validation_first, test_first - day),
+            "test": (test_first, last_final)}
+
+
+def load_settings(path: str | Path = DEFAULT_CONFIG, root: str | Path = ROOT,
+                  manifest: str | Path | None = None) -> Settings:
     """Load and check training.csv. Relative paths are read from the repo root (root).
 
+    With manifest, a data manifest file (a path from the current folder), and split_policy rolling,
+    the windows roll with its last_final_label_date (rolling_windows, #168); otherwise they are
+    training.csv's dates, which are checked either way.
+
     Fails, naming the setting, on a missing, unknown or duplicate setting, a bad value, split windows
-    out of order or overlapping, a down-weighted year outside the train window, or inner fold years
-    that are missing, out of order, outside the train window, down-weighted or with no train day before.
+    out of order or overlapping, a bad manifest, a down-weighted year outside the train window, or inner
+    fold years that are missing, out of order, outside the train window or cut by its end, down-weighted
+    or with no train day before.
     """
     path, root = Path(path), Path(root)
     pairs = _read_pairs(path)
@@ -158,6 +218,18 @@ def load_settings(path: str | Path = DEFAULT_CONFIG, root: str | Path = ROOT) ->
             raise SettingsError(f"{after}_start {splits[after][0].date()} must come after {before}_end "
                                 f"{splits[before][1].date()}: a day belongs to one split only (ADR-003)")
 
+    policy = pairs["split_policy"]
+    if policy not in SPLIT_POLICIES:
+        raise SettingsError(f"split_policy must be one of {list(SPLIT_POLICIES)}, got {policy!r}")
+    test_days = _whole("rolling_test_days", pairs["rolling_test_days"], 1)
+    validation_days = _whole("rolling_validation_days", pairs["rolling_validation_days"], 1)
+    source = None if manifest is None else read_manifest(manifest)
+    applied = "fixed"  # a run from the git dvc.lock, or split_policy fixed: training.csv's dates
+    if source is not None and policy == "rolling":
+        splits = rolling_windows(splits["train"][0], pd.Timestamp(source["last_final_label_date"]),
+                                 test_days, validation_days)
+        applied = "rolling"
+
     years = _train_years("down_weight_years", pairs["down_weight_years"], splits["train"])
     try:
         weight = float(pairs["down_weight"])
@@ -177,6 +249,10 @@ def load_settings(path: str | Path = DEFAULT_CONFIG, root: str | Path = ROOT) ->
     if down:
         raise SettingsError(f"inner_fold_years: {down[0]} is down-weighted; "
                             "such a year is only fit on, never checked on")
+    cut = [year for year in fold_years if pd.Timestamp(year=year, month=12, day=31) > splits["train"][1]]
+    if cut:  # a fold checks on a whole calendar year (inner_folds.py), so the train window must hold all of it
+        raise SettingsError(f"inner_fold_years: {cut[0]} is not a whole year inside the train window, "
+                            f"which ends on {splits['train'][1].date()}")
     forecast = tuple(name.strip() for name in pairs["forecast_inputs"].split(";") if name.strip())
     if len(set(forecast)) != len(forecast):
         raise SettingsError(f"forecast_inputs names an input twice: {pairs['forecast_inputs']!r}")
@@ -209,10 +285,34 @@ def load_settings(path: str | Path = DEFAULT_CONFIG, root: str | Path = ROOT) ->
     resamples = _whole("bootstrap_resamples", pairs["bootstrap_resamples"], 100)
     seed = _whole("bootstrap_seed", pairs["bootstrap_seed"], 0)
 
-    return Settings(splits=splits, down_weight_years=years, down_weight=weight, inner_fold_years=fold_years,
+    return Settings(splits=splits, split_policy=applied, manifest=source, down_weight_years=years,
+                    down_weight=weight, inner_fold_years=fold_years,
                     forecast_inputs=forecast, missing_gap_max_points=max_gap, threshold_rule=rule,
                     seasonal_years=seasonal_years, seasonal_half_width_days=half_width, seasonal_min_days=min_days, mlflow_experiment=experiment,
                     candidates=candidates, bootstrap_resamples=resamples, bootstrap_seed=seed, **paths)
+
+
+def windows_note(settings: Settings) -> str:
+    """One line naming the run's windows and where they came from, for the command lines' output."""
+    spans = "; ".join(f"{split} {first.date()} to {last.date()}" for split, (first, last) in settings.splits.items())
+    if settings.split_policy == "rolling":
+        source = (f"rolling, from the manifest of {settings.manifest['as_of']} "
+                  f"(last final label day {settings.manifest['last_final_label_date']})")
+    elif settings.manifest:
+        source = f"fixed, training.csv's dates: split_policy is fixed, so the manifest of {settings.manifest['as_of']} sets none"
+    else:
+        source = "fixed, training.csv's dates"
+    return f"windows ({source}): {spans}"
+
+
+def check_run_windows(settings: Settings, run: dict) -> None:
+    """Fails unless settings has the windows a run was trained on (its run.json settings.splits). A step or
+    report that reads a trained run must load the same windows, so it is given the same --manifest (#168)."""
+    recorded = (run.get("settings") or {}).get("splits")
+    loaded = {split: [first.date().isoformat(), last.date().isoformat()] for split, (first, last) in settings.splits.items()}
+    if recorded != loaded:
+        raise ValueError(f"the run {run.get('run_id')!r} was trained on the windows {recorded}, not these {loaded} "
+                         f"({settings.split_policy}): pass the --manifest it was trained with, or none")
 
 
 def split_of(dates: pd.Series, splits: dict[str, tuple[pd.Timestamp, pd.Timestamp]]) -> pd.Series:
@@ -307,6 +407,12 @@ def load_table(settings: Settings) -> tuple[pd.DataFrame, dict]:
     joined = joined.drop(columns="_merge")
 
     labeled = joined["surge"].notna()
+    if settings.split_policy == "rolling":  # the manifest set the windows, so its labels must reach test's last day
+        newest, last_final = joined.loc[labeled, "date"].max(), settings.splits["test"][1]
+        if newest < last_final:
+            raise ValueError(f"the labels' newest labeled day is {newest.date()}, before {last_final.date()}, the last "
+                             f"final label day of the manifest of {settings.manifest['as_of']}: test would end early. "
+                             "Pull the labels that manifest names, or pass the manifest these labels came with")
     joined = joined[labeled].copy()
     joined["split"] = split_of(joined["date"], settings.splits)
     in_split = joined["split"] != ""

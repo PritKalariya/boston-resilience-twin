@@ -1,7 +1,8 @@
-"""Tests for the training table and its splits (#106, ADR-003, ADR-027)."""
+"""Tests for the training table and its splits (#106, ADR-003, ADR-027) and the split policy (#168)."""
 
 from __future__ import annotations
 
+import hashlib
 import sys
 from pathlib import Path
 
@@ -56,6 +57,13 @@ def test_the_committed_settings_load_with_the_adr_003_splits():
     ({"inner_fold_years": "2019;2020"}, "inner_fold_years: 2020 is down-weighted"),
     ({"inner_fold_years": "2023;2019"}, "inner_fold_years must increase with no year twice"),
     ({"inner_fold_years": "2019;2019"}, "inner_fold_years must increase with no year twice"),
+    ({"train_end": "2023-06-30", "validation_start": "2023-07-01"},
+     "inner_fold_years: 2023 is not a whole year inside the train window, which ends on 2023-06-30"),
+    ({"split_policy": "sliding"}, "split_policy must be one of"),
+    ({"split_policy": ""}, "split_policy must be one of"),
+    ({"rolling_test_days": "0"}, "rolling_test_days must be a whole number of 1 or more"),
+    ({"rolling_validation_days": "a year"}, "rolling_validation_days must be a whole number of 1 or more"),
+    ({"split_policy": None}, "missing setting(s)"),
     ({"forecast_inputs": "wx_tmin_c;wx_tmin_c"}, "forecast_inputs names an input twice"),
     ({"missing_gap_max_points": "-1"}, "missing_gap_max_points must be a number from 0 to 100"),
     ({"missing_gap_max_points": "101"}, "missing_gap_max_points must be a number from 0 to 100"),
@@ -94,6 +102,128 @@ def test_a_bad_header_or_a_repeated_setting_is_refused(tmp_path):
     config.write_text("setting,value\nlabels,a\nlabels,b\n", encoding="utf-8")
     with pytest.raises(D.SettingsError, match="duplicated"):
         D.load_settings(config)
+
+
+# --- the split policy (#168) -------------------------------------------------
+
+
+def _days(splits):
+    return {split: (first.date().isoformat(), last.date().isoformat()) for split, (first, last) in splits.items()}
+
+
+FIXED = {"train": ("2015-01-01", "2023-12-31"), "validation": ("2024-01-01", "2024-12-31"),
+         "test": ("2025-01-01", "2026-06-30")}
+
+
+def test_a_run_from_the_git_dvc_lock_keeps_the_fixed_windows():
+    committed = H.committed_settings()
+    assert (committed["split_policy"], committed["rolling_test_days"], committed["rolling_validation_days"]) == (
+        "rolling", "30", "365")
+    settings = D.load_settings()  # no manifest: the reference backtest
+    assert _days(settings.splits) == FIXED
+    assert settings.split_policy == "fixed" and settings.manifest is None
+
+
+def test_a_run_given_the_d5_manifest_rolls_its_windows_from_the_last_final_label_date():
+    settings = D.load_settings(manifest=H.FIXTURE_MANIFEST)  # as_of 2026-11-25, last final label day 2026-11-22
+    assert _days(settings.splits) == {"train": ("2015-01-01", "2025-10-23"),
+                                      "validation": ("2025-10-24", "2026-10-23"),
+                                      "test": ("2026-10-24", "2026-11-22")}
+    (test_first, test_last), (validation_first, validation_last) = settings.splits["test"], settings.splits["validation"]
+    assert (test_last - test_first).days + 1 == 30 and (validation_last - validation_first).days + 1 == 365
+    assert settings.split_policy == "rolling"
+    assert settings.manifest == {"as_of": "2026-11-25", "last_final_label_date": "2026-11-22",
+                                 "sha256": "sha256:" + hashlib.sha256(H.FIXTURE_MANIFEST.read_bytes()).hexdigest()}
+    assert settings.inner_fold_years == (2019, 2022, 2023) and settings.down_weight_years == (2020, 2021)
+
+
+def test_split_policy_fixed_keeps_training_csv_dates_even_with_a_manifest(tmp_path):
+    settings = D.load_settings(H.write_repo(tmp_path, split_policy="fixed"), manifest=H.write_manifest(tmp_path))
+    assert _days(settings.splits) == FIXED
+    assert settings.split_policy == "fixed" and settings.manifest["last_final_label_date"] == "2026-09-28"
+
+
+@pytest.mark.parametrize("fields, message", [
+    ({"contract": "manifest/v2"}, "manifest.json is not a manifest/v1 data manifest"),
+    ({"contract": None}, "manifest.json is not a manifest/v1 data manifest"),
+    ({"as_of": "2026-13-01"}, "manifest.json as_of must be a date as YYYY-MM-DD"),
+    ({"last_final_label_date": None}, "manifest.json last_final_label_date must be a date as YYYY-MM-DD"),
+    ({"last_final_label_date": "2026-09-30"}, "last_final_label_date 2026-09-30 must be at least 2 days before "
+                                              "as_of 2026-10-01"),
+])
+def test_a_manifest_that_breaks_the_contract_is_refused(tmp_path, fields, message):
+    with pytest.raises(D.SettingsError, match=message):
+        D.load_settings(manifest=H.write_manifest(tmp_path, **fields))
+
+
+def test_a_file_that_is_not_a_manifest_is_refused(tmp_path):
+    for text, message in [("not json", "cannot read the data manifest"),
+                          ("[1, 2]", "is not a manifest/v1 data manifest")]:
+        path = tmp_path / "manifest.json"
+        path.write_text(text, encoding="utf-8")
+        with pytest.raises(D.SettingsError, match=message):
+            D.load_settings(manifest=path)
+    with pytest.raises(D.SettingsError, match="cannot read the data manifest"):
+        D.load_settings(manifest=tmp_path / "missing.json")
+
+
+@pytest.mark.parametrize("validation_days, message", [
+    ("1000", "inner_fold_years: 2023 is not a whole year inside the train window, which ends on 2023-12-03"),
+    ("2200", "down_weight_years: 2021 is outside the train window"),
+    ("5000", "the rolling windows leave no train day"),
+])
+def test_rolling_windows_that_cut_the_fold_or_down_weighted_years_are_refused(tmp_path, validation_days, message):
+    config = H.write_repo(tmp_path, rolling_validation_days=validation_days)
+    with pytest.raises(D.SettingsError, match=message):
+        D.load_settings(config, manifest=H.write_manifest(tmp_path))  # test 2026-08-30 to 09-28
+
+
+def test_a_rolling_table_leaves_out_the_provisional_days_and_fills_every_split(tmp_path):
+    settings = D.load_settings(H.write_repo(tmp_path), manifest=H.write_manifest(tmp_path))
+    assert _days(settings.splits) == {"train": ("2015-01-01", "2025-08-29"),
+                                      "validation": ("2025-08-30", "2026-08-29"),
+                                      "test": ("2026-08-30", "2026-09-28")}
+    table, counts = D.load_table(settings)  # load_table runs check_splits on the rolling windows
+    assert table["date"].max() == pd.Timestamp("2026-09-28")  # 09-29 and 09-30 are provisional
+    assert counts["outside every split dropped"] == 2 * 2  # two units, two provisional days
+    for split, days in (("train", None), ("validation", 365), ("test", 30)):
+        rows = table[table["split"] == split]
+        assert len(rows) > 0 and counts[f"{split} rows"] == len(rows)
+        if days:
+            assert rows["date"].nunique() == days
+    train = table[table["split"] == "train"]
+    assert train["date"].max() == pd.Timestamp("2025-08-29") and train["date"].dt.year.isin([2024, 2025]).any()
+
+
+def test_a_rolling_run_whose_labels_end_before_the_manifests_last_final_day_fails(tmp_path):
+    labels = H.make_labels(last="2026-11-19")  # three days before D5's last final label day, 2026-11-22
+    settings = D.load_settings(H.write_repo(tmp_path, label_frame=labels), manifest=H.FIXTURE_MANIFEST)
+    with pytest.raises(ValueError, match="the labels' newest labeled day is 2026-11-19, before 2026-11-22, the last "
+                                         "final label day of the manifest of 2026-11-25: test would end early"):
+        D.load_table(settings)  # without the guard, test would hold 27 of its 30 days and nothing would say so
+    fixed = D.load_settings(H.write_repo(tmp_path, label_frame=labels, split_policy="fixed"),
+                            manifest=H.FIXTURE_MANIFEST)
+    assert D.load_table(fixed)[0]["date"].max() == pd.Timestamp("2026-06-30")  # the fixed dates need no manifest day
+
+
+def test_a_rolling_run_whose_labels_reach_the_manifests_last_final_day_keeps_all_30_test_days(tmp_path):
+    labels = H.make_labels(last="2026-11-22")  # D5's last final label day, the boundary
+    table, _ = D.load_table(D.load_settings(H.write_repo(tmp_path, label_frame=labels), manifest=H.FIXTURE_MANIFEST))
+    test = table[table["split"] == "test"]
+    assert (test["date"].min(), test["date"].max()) == (pd.Timestamp("2026-10-24"), pd.Timestamp("2026-11-22"))
+    assert test["date"].nunique() == 30
+
+
+def test_the_windows_note_says_where_the_windows_came_from(tmp_path):
+    assert D.windows_note(D.load_settings()) == (
+        "windows (fixed, training.csv's dates): train 2015-01-01 to 2023-12-31; validation 2024-01-01 to "
+        "2024-12-31; test 2025-01-01 to 2026-06-30")
+    rolling = D.windows_note(D.load_settings(manifest=H.FIXTURE_MANIFEST))
+    assert rolling.startswith("windows (rolling, from the manifest of 2026-11-25 (last final label day 2026-11-22)): "
+                              "train 2015-01-01 to 2025-10-23;")
+    fixed = D.windows_note(D.load_settings(H.write_repo(tmp_path, split_policy="fixed"),
+                                           manifest=H.write_manifest(tmp_path)))
+    assert "split_policy is fixed, so the manifest of 2026-10-01 sets none" in fixed
 
 
 # --- splits ----------------------------------------------------------------
