@@ -131,10 +131,11 @@ jobs:
       REGISTRY_IMAGE: us-east1-docker.pkg.dev/boston-resilience-twin-p2/brt-images/brt-train
       # The main-only steps: a push or a dispatch on main, never a pull request.
       MAIN_RUN: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
-      # Where a run without a dispatched manifest gets its data (#167, ADR-045): manifest, the latest one
-      # the evening run wrote (the git dvc.lock until the first exists), or dvc_lock, the git dvc.lock, for
-      # the reference backtest (ADR-043).
-      DATA_SOURCE: manifest
+      # Where a run without a dispatched manifest gets its data (#167, ADR-045): dvc_lock, the git dvc.lock,
+      # until go-live, and for the reference backtest (ADR-043); manifest, the latest one the evening run
+      # wrote. Go-live is one pull request that sets manifest after a branch dispatch on the first manifest
+      # passed (docs/runbook/model-ci.md "Training data: a manifest or the git dvc.lock").
+      DATA_SOURCE: dvc_lock
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -198,6 +199,7 @@ jobs:
       # and every step that records or reads the data version gets it as --manifest (MANIFEST_ARGS).
       - name: Pull the training data
         id: dvc_pull
+        timeout-minutes: 10  # two files of 5.4 MB on 2026-12-04; a stalled read must not hold the required check
         env:
           MANIFEST: ${{ inputs.manifest }}
         run: |

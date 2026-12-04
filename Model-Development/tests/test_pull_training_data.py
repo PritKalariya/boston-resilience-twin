@@ -1,13 +1,14 @@
 """The model workflow's data pull (.github/scripts/pull_training_data.py, #167), against a fake bucket.
 
-The compose test service mounts .github and .dvc/config read-only, so these run in CI's required job.
-No test reaches Google Cloud Storage or runs DVC: the bucket is a dict and `dvc pull` a recorder.
+The compose test service mounts .github, .dvc/config and Data-Pipeline read-only, so these run in CI's
+required job. No test reaches Google Cloud Storage or runs DVC: the bucket is a dict and `dvc pull` a recorder.
 """
 
 from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import json
 import shutil
 from pathlib import Path
@@ -26,26 +27,43 @@ spec.loader.exec_module(P)
 REMOTE = "gs://boston-resilience-twin-data/dvc"
 LATEST = f"{P.MANIFESTS}/latest.json"
 LABELS, FEATURES = b"PAR1 the labels", b"PAR1 the features, a little longer"
+OLD = b"PAR1 an older version"
 
 
 class FakeBucket:
-    """The data bucket as a dict of URI -> bytes, with the three calls the script makes."""
+    """The data bucket as a dict of URI -> bytes, with the two calls the script makes. broken maps a URI to
+    the exception reading it raises; cut_after maps a content path to how many bytes it gives before failing."""
 
     def __init__(self, objects: dict[str, bytes] | None = None):
         self.objects = dict(objects or {})
+        self.broken: dict[str, Exception] = {}
+        self.cut_after: dict[str, int] = {}
 
     def read(self, uri):
+        if uri in self.broken:
+            raise self.broken[uri]
         return self.objects.get(uri)
 
-    def any_under(self, prefix):
-        return any(uri.startswith(prefix.rstrip("/") + "/") for uri in self.objects)
-
     def open(self, uri):
-        import io
-
         if uri not in self.objects:
             raise FileNotFoundError(uri)
+        if uri in self.cut_after:
+            return Cut(self.objects[uri], self.cut_after[uri])
         return io.BytesIO(self.objects[uri])
+
+
+class Cut(io.BytesIO):
+    """A download that fails partway, as a dropped connection does."""
+
+    def __init__(self, content: bytes, after: int):
+        super().__init__(content)
+        self.after = after
+
+    def read(self, size=-1):
+        left = self.after - self.tell()
+        if left <= 0:
+            raise ConnectionResetError("the connection dropped")
+        return super().read(min(size, left) if size > 0 else left)
 
 
 def canonical(data: dict) -> bytes:
@@ -57,10 +75,12 @@ def entry(content: bytes) -> dict:
     return {"md5": md5, "size_bytes": len(content), "content_path": f"{REMOTE}/files/md5/{md5[:2]}/{md5[2:]}"}
 
 
-def manifest(as_of="2026-12-03", **files) -> bytes:
-    """D5's fixture with as_of and the labels and features entries of the given contents."""
+def manifest(as_of="2026-12-03", catalog: str | None = None, **files) -> bytes:
+    """D5's fixture with as_of, the checkout's catalog sha256 (or catalog) and the labels and features
+    entries of the given contents."""
     data = json.loads(FIXTURE.read_text(encoding="utf-8"))
     data["as_of"] = as_of
+    data["feature_catalog_sha256"] = catalog or P.catalog_sha256(ROOT)
     data["files"]["labels"] = entry(files.get("labels", LABELS))
     data["files"]["features"] = entry(files.get("features", FEATURES))
     return canonical(data)
@@ -77,13 +97,20 @@ def live_bucket(raw: bytes | None = None, as_of="2026-12-03") -> FakeBucket:
 
 @pytest.fixture
 def repo(tmp_path):
-    """A checkout with .dvc/config and old copies of the two files."""
-    (tmp_path / ".dvc").mkdir()
-    shutil.copy(ROOT / ".dvc" / "config", tmp_path / ".dvc" / "config")
+    """A checkout with .dvc/config, the feature catalog and old copies of the two files."""
+    for path in (Path(".dvc/config"), P.CATALOG):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / path, tmp_path / path)
     for path in P.FILES.values():
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / path).write_bytes(b"PAR1 an older version")
+        (tmp_path / path).write_bytes(OLD)
     return tmp_path
+
+
+def old_pair_kept(repo: Path) -> bool:
+    """Both files are still the old ones and no .partial file is left."""
+    return (all((repo / path).read_bytes() == OLD for path in P.FILES.values())
+            and not list(repo.rglob("*.partial")))
 
 
 class DvcRecorder:
@@ -98,12 +125,12 @@ class DvcRecorder:
 def test_the_latest_manifest_s_files_replace_the_old_ones_and_its_bytes_are_kept(repo):
     raw, dvc = manifest(), DvcRecorder()
     out = repo / "artifacts" / "manifest.json"
-    line = P.pull("manifest", None, out, repo, live_bucket(raw), dvc)
+    lines = P.pull("manifest", None, out, repo, live_bucket(raw), dvc)
     assert (repo / P.FILES["labels"]).read_bytes() == LABELS
     assert (repo / P.FILES["features"]).read_bytes() == FEATURES
     assert out.read_bytes() == raw  # the exact bytes: their sha256 is the data version
-    assert line == (f"data: the manifest {P.MANIFESTS}/2026-12-03.json, data version "
-                    f"sha256:{hashlib.sha256(raw).hexdigest()}")
+    assert lines == [f"data: the manifest {P.MANIFESTS}/2026-12-03.json, data version "
+                     f"sha256:{hashlib.sha256(raw).hexdigest()}"]
     assert dvc.calls == [] and not list(repo.rglob("*.partial"))
 
 
@@ -113,31 +140,44 @@ def test_a_dispatched_manifest_wins_over_the_setting_and_over_latest(repo):
     bucket.objects[f"{P.MANIFESTS}/2026-12-01.json"] = older
     bucket.objects[entry(b"PAR1 the labels of 12-01")["content_path"]] = b"PAR1 the labels of 12-01"
     out = repo / "manifest.json"
-    line = P.pull("dvc_lock", f"{P.MANIFESTS}/2026-12-01.json", out, repo, bucket, DvcRecorder())
+    lines = P.pull("dvc_lock", f"{P.MANIFESTS}/2026-12-01.json", out, repo, bucket, DvcRecorder())
     assert out.read_bytes() == older and (repo / P.FILES["labels"]).read_bytes() == b"PAR1 the labels of 12-01"
-    assert "2026-12-01.json" in line
+    assert "2026-12-01.json" in lines[0]
+
+
+def test_a_dispatched_dated_manifest_must_hold_its_file_names_as_of(repo):
+    bucket = live_bucket()
+    bucket.objects[f"{P.MANIFESTS}/2026-12-01.json"] = manifest("2026-12-03")
+    with pytest.raises(P.PullError, match="2026-12-01.json holds the manifest of as_of '2026-12-03', not of its "
+                                          "file name's date"):
+        P.pull("manifest", f"{P.MANIFESTS}/2026-12-01.json", repo / "m.json", repo, bucket, DvcRecorder())
+    assert old_pair_kept(repo)
 
 
 def test_a_dispatched_latest_json_is_recorded_by_its_dated_name(repo):
-    line = P.pull("manifest", LATEST, repo / "m.json", repo, live_bucket(), DvcRecorder())
-    assert f"{P.MANIFESTS}/2026-12-03.json" in line
+    lines = P.pull("manifest", LATEST, repo / "m.json", repo, live_bucket(), DvcRecorder())
+    assert f"{P.MANIFESTS}/2026-12-03.json" in lines[0]
 
 
 def test_dvc_lock_pulls_exactly_the_two_files_and_writes_no_manifest(repo):
     out = repo / "manifest.json"
     out.write_bytes(b"left from an earlier run")
     dvc = DvcRecorder()
-    line = P.pull("dvc_lock", None, out, repo, FakeBucket(), dvc)
+    lines = P.pull("dvc_lock", None, out, repo, FakeBucket(), dvc)
     assert dvc.calls == [(["dvc", "pull", "Data-Pipeline/data/processed/labels.parquet",
                            "Data-Pipeline/data/processed/features.parquet"], repo)]
-    assert not out.exists() and "reference backtest" in line
+    assert not out.exists() and lines == ["data: the git dvc.lock (DATA_SOURCE dvc_lock)"]
 
 
-def test_before_go_live_the_manifest_setting_pulls_the_git_dvc_lock(repo):
+@pytest.mark.parametrize("objects", [{}, {f"{P.MANIFESTS}/2026-12-03.json": manifest()}],
+                         ids=["no manifest or no bucket", "dated files but no latest.json"])
+def test_the_manifest_setting_without_latest_json_fails_and_never_falls_back(repo, objects):
+    """A missing or renamed bucket reads as missing objects (gcsfs maps every 404 to FileNotFoundError), so
+    there is no fallback that could hide it: DATA_SOURCE manifest needs latest.json (ADR-045)."""
     dvc = DvcRecorder()
-    line = P.pull("manifest", None, repo / "manifest.json", repo, FakeBucket(), dvc)
-    assert len(dvc.calls) == 1 and line == "data: no manifest exists yet, so the git dvc.lock"
-    assert not (repo / "manifest.json").exists()
+    with pytest.raises(P.PullError, match="latest.json does not exist"):
+        P.pull("manifest", None, repo / "m.json", repo, FakeBucket(objects), dvc)
+    assert dvc.calls == [] and old_pair_kept(repo)
 
 
 def test_a_failed_dvc_pull_or_an_empty_file_fails(repo):
@@ -148,14 +188,21 @@ def test_a_failed_dvc_pull_or_an_empty_file_fails(repo):
         P.pull("dvc_lock", None, repo / "m.json", repo, FakeBucket(), DvcRecorder())
 
 
-def test_a_corrupted_download_fails_and_leaves_the_old_file(repo):
+def test_a_corrupted_features_download_leaves_both_old_files(repo):
     bucket = live_bucket()
     bucket.objects[entry(FEATURES)["content_path"]] = b"PAR1 not the features the manifest names"
     with pytest.raises(P.PullError, match=r"features: the downloaded file has md5 [0-9a-f]{32} and 40 bytes, "
                                           rf"but the manifest lists md5 {entry(FEATURES)['md5']} and 34 bytes"):
         P.pull("manifest", None, repo / "m.json", repo, bucket, DvcRecorder())
-    assert (repo / P.FILES["features"]).read_bytes() == b"PAR1 an older version"
-    assert not list(repo.rglob("*.partial")) and not (repo / "m.json").exists()
+    assert old_pair_kept(repo) and not (repo / "m.json").exists()  # the verified labels did not go in alone
+
+
+def test_a_download_that_fails_partway_leaves_no_partial_and_both_old_files(repo):
+    bucket = live_bucket()
+    bucket.cut_after[entry(FEATURES)["content_path"]] = 10
+    with pytest.raises(P.PullError, match="features: cannot download .*: ConnectionResetError: the connection dropped"):
+        P.pull("manifest", None, repo / "m.json", repo, bucket, DvcRecorder())
+    assert old_pair_kept(repo)
 
 
 def test_a_file_missing_from_the_remote_fails(repo):
@@ -163,14 +210,31 @@ def test_a_file_missing_from_the_remote_fails(repo):
     del bucket.objects[entry(LABELS)["content_path"]]
     with pytest.raises(P.PullError, match="labels: .* does not exist in the DVC remote"):
         P.pull("manifest", None, repo / "m.json", repo, bucket, DvcRecorder())
+    assert old_pair_kept(repo)
+
+
+def test_a_refused_read_exits_2_naming_the_uri(repo, monkeypatch, capsys):
+    bucket = live_bucket()
+    bucket.broken[LATEST] = OSError("Forbidden")
+    monkeypatch.setattr(P, "ROOT", repo)
+    monkeypatch.setattr(P, "Bucket", lambda: bucket)
+    assert P.main(["--source", "manifest", "--out", str(repo / "m.json")]) == 2
+    assert capsys.readouterr().err == f"::error::cannot read {LATEST}: OSError: Forbidden\n"
+
+
+def test_any_other_failure_still_exits_2_never_1(monkeypatch, capsys):
+    def breaks(source, uri, out):
+        raise RuntimeError("something unforeseen")
+    monkeypatch.setattr(P, "pull", breaks)
+    assert P.main(["--source", "manifest", "--out", "m.json"]) == 2
+    assert capsys.readouterr().err == "::error::pull failed: RuntimeError: something unforeseen\n"
 
 
 @pytest.mark.parametrize("change, message", [
-    (lambda b: b.objects.pop(LATEST), "latest.json does not exist, but .* holds manifests"),
     (lambda b: b.objects.update({LATEST: manifest(labels=b"PAR1 other")}), "latest.json is not byte-identical to"),
     (lambda b: b.objects.update({LATEST: b"[]"}), "latest.json is not a JSON object"),
 ])
-def test_latest_json_must_exist_and_match_its_dated_file(repo, change, message):
+def test_latest_json_must_match_its_dated_file(repo, change, message):
     bucket = live_bucket()
     change(bucket)
     with pytest.raises(P.PullError, match=message):
@@ -185,6 +249,19 @@ def test_latest_json_must_exist_and_match_its_dated_file(repo, change, message):
 def test_a_dispatched_manifest_must_be_one_of_ours_and_exist(repo, uri, message):
     with pytest.raises(P.PullError, match=message):
         P.pull("manifest", uri, repo / "m.json", repo, live_bucket(), DvcRecorder())
+
+
+def test_a_manifest_built_with_another_catalog_warns(repo):
+    lines = P.pull("manifest", None, repo / "m.json", repo, live_bucket(manifest(catalog="ab" * 32)), DvcRecorder())
+    assert len(lines) == 2 and lines[1].startswith("::warning::the manifest of 2026-12-03 was built with feature "
+                                                   "catalog abababababab, not this checkout's")
+    assert "stops on an input the features lack" in lines[1]
+
+
+def test_the_catalog_hash_ignores_line_endings(tmp_path):
+    (tmp_path / P.CATALOG).parent.mkdir(parents=True)
+    (tmp_path / P.CATALOG).write_bytes(b"feature,group\r\nunit,key\r\n")
+    assert P.catalog_sha256(tmp_path) == hashlib.sha256(b"feature,group\nunit,key\n").hexdigest()
 
 
 def _with(field, value):
@@ -237,13 +314,13 @@ def test_an_unknown_source_fails(repo):
         P.pull("latest", None, repo / "m.json", repo, FakeBucket(), DvcRecorder())
 
 
-def test_main_prints_the_line_and_writes_the_summary(repo, monkeypatch, tmp_path, capsys):
+def test_main_prints_the_lines_and_writes_the_summary(monkeypatch, tmp_path, capsys):
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
-    monkeypatch.setattr(P, "pull", lambda source, uri, out: f"data: {source} {uri} {out}")
+    monkeypatch.setattr(P, "pull", lambda source, uri, out: [f"data: {source} {uri} {out}", "::warning::w"])
     assert P.main(["--source", "manifest", "--manifest", " ", "--out", "a/m.json"]) == 0
-    assert capsys.readouterr().out == "data: manifest None a/m.json\n"
-    assert summary.read_text(encoding="utf-8") == "### Training data\n- manifest None a/m.json\n"
+    assert capsys.readouterr().out == "data: manifest None a/m.json\n::warning::w\n"
+    assert summary.read_text(encoding="utf-8") == "### Training data\n- manifest None a/m.json\n- ::warning::w\n"
 
 
 def test_main_exits_2_with_the_reason(monkeypatch, capsys):

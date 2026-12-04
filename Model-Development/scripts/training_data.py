@@ -31,6 +31,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -60,6 +61,7 @@ SETTING_NAMES = (*PATH_SETTINGS, *DATE_SETTINGS, "split_policy", "rolling_test_d
 MANIFEST_CONTRACT = "manifest/v1"
 MANIFEST_FINAL_AT_LEAST_DAYS = 2
 MANIFEST_FILES = ("labels", "features")  # the entries a run trains on, the settings of the same names
+MANIFEST_MD5 = re.compile(r"[0-9a-f]{32}")  # DVC's md5, the rule .github/scripts/pull_training_data.py applies too
 
 
 class SettingsError(ValueError):
@@ -167,8 +169,10 @@ def read_manifest(path: str | Path) -> dict:
     for name in MANIFEST_FILES:
         entry = (data.get("files") or {}).get(name) or {}
         md5, size = entry.get("md5"), entry.get("size_bytes")
-        if not isinstance(md5, str) or len(md5) != 32 or not isinstance(size, int) or isinstance(size, bool):
-            raise SettingsError(f"{path.name}: files.{name} needs an md5 and a size_bytes")
+        if (not isinstance(md5, str) or not MANIFEST_MD5.fullmatch(md5) or not isinstance(size, int)
+                or isinstance(size, bool) or size <= 0):
+            raise SettingsError(f"{path.name}: files.{name} needs an md5 of 32 lowercase hex and a positive "
+                                f"size_bytes, got {md5!r} and {size!r}")
         files[name] = {"md5": md5, "size_bytes": size}
     return {"as_of": as_of.date().isoformat(), "last_final_label_date": last_final.date().isoformat(),
             "sha256": "sha256:" + hashlib.sha256(raw).hexdigest(), "files": files}

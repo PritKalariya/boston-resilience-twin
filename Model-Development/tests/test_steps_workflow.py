@@ -65,8 +65,11 @@ def test_the_identities_and_the_provider_are_the_ones_of_project_2(steps):
 
 def test_the_pull_runs_the_script_with_the_setting_and_the_dispatched_manifest(workflow, steps):
     pull = step(steps, "Pull the training data")
-    assert workflow["jobs"]["pipeline"]["env"]["DATA_SOURCE"] == "manifest"  # #167: the latest manifest
+    # #167, ADR-045: dvc_lock until the go-live pull request sets manifest; either is a valid value, so a pull
+    # request may set dvc_lock for the reference backtest. The script rejects anything else.
+    assert workflow["jobs"]["pipeline"]["env"]["DATA_SOURCE"] in ("dvc_lock", "manifest")
     assert pull["env"] == {"MANIFEST": "${{ inputs.manifest }}"}
+    assert pull["timeout-minutes"] <= 10  # a stalled read must not hold the required check
     run = " ".join(pull["run"].replace("\\\n", " ").split())
     assert ('python .github/scripts/pull_training_data.py --source "$DATA_SOURCE" --manifest "$MANIFEST" '
             "--out artifacts/manifest.json") in run

@@ -4,3 +4,6 @@
 # if a package in both files has different pins.
 dvc==3.67.1
 dvc-gs==3.1.0
+# .github/scripts/pull_training_data.py imports gcsfs itself (#167, ADR-045), so it is pinned
+# here rather than left to dvc-gs's floor: the version the Airflow image's constraints install.
+gcsfs==2026.8.1

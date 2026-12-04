@@ -160,15 +160,19 @@ def test_a_manifest_that_breaks_the_contract_is_refused(tmp_path, fields, messag
         D.load_settings(manifest=H.write_manifest(tmp_path, **fields))
 
 
-@pytest.mark.parametrize("entry", [None, {"md5": "e5d138e757d082a0702353761a4d4a3a"},
-                                   {"md5": "short", "size_bytes": 1}, {"md5": "e5d138e757d082a0702353761a4d4a3a",
-                                                                       "size_bytes": True}])
+MD5 = "e5d138e757d082a0702353761a4d4a3a"
+
+
+@pytest.mark.parametrize("entry", [None, {"md5": MD5}, {"md5": "short", "size_bytes": 1},
+                                   {"md5": MD5.upper(), "size_bytes": 1}, {"md5": MD5, "size_bytes": True},
+                                   {"md5": MD5, "size_bytes": 0}, {"md5": MD5, "size_bytes": -5},
+                                   {"md5": MD5, "size_bytes": 1.5}])
 def test_a_manifest_whose_training_files_lack_an_md5_or_a_size_is_refused(tmp_path, entry):
     files = json.loads(H.FIXTURE_MANIFEST.read_text(encoding="utf-8"))["files"]
     files["labels"] = entry
     if entry is None:
         del files["labels"]
-    with pytest.raises(D.SettingsError, match="files.labels needs an md5 and a size_bytes"):
+    with pytest.raises(D.SettingsError, match="files.labels needs an md5 of 32 lowercase hex and a positive size_bytes"):
         D.load_settings(manifest=H.write_manifest(tmp_path, files=files))
 
 

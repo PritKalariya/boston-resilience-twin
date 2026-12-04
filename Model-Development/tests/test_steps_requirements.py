@@ -71,8 +71,8 @@ def test_the_image_file_has_no_constraints_or_includes():
 
 
 def test_the_pull_file_is_dvc_and_its_google_remote_only():
-    assert sorted(pins(PULL_FILE)) == ["dvc", "dvc-gs"]
-    assert not {"dvc", "dvc-gs"} & set(pins(IMAGE_FILE))  # the image has no DVC and no credentials
+    assert sorted(pins(PULL_FILE)) == ["dvc", "dvc-gs", "gcsfs"]  # gcsfs: pull_training_data.py imports it (#167)
+    assert not {"dvc", "dvc-gs", "gcsfs"} & set(pins(IMAGE_FILE))  # the image has no DVC and no credentials
 
 
 def test_every_third_party_import_of_the_scripts_is_in_the_image_file():
