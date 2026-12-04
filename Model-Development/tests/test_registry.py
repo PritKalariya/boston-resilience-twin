@@ -729,6 +729,42 @@ def test_cli_push_and_promote_skip_without_access(monkeypatch, training, tmp_pat
     assert R.main(["status"]) == 2  # a person runs status and rollback: no access is an error
 
 
+def test_a_winner_equal_to_the_champion_is_not_registered(settings, training):
+    """#175: the winner's model.joblib has the sha256 the champion's metadata.json records."""
+    client = FakeRegistry(settings)
+    version = champion_in_bucket(settings, client, model_bytes=b"a saved model")
+    before = (dict(client.objects), copy.deepcopy(client.versions))
+    record = R.push(settings, training, client, gate("keep_champion", champion=version))
+    assert record["unchanged"] == version and record["alias"] == "production"
+    assert record["model_sha256"] == "sha256:" + hashlib.sha256(b"a saved model").hexdigest()
+    assert "version_id" not in record and "nothing registered" in record["reason"]
+    assert (client.objects, client.versions) == before  # no upload, no version, no alias moved
+    assert "upload_file" not in client.calls and "upload_version" not in client.calls
+
+
+def test_a_winner_other_than_the_champion_is_registered(settings, training):
+    client = FakeRegistry(settings)
+    version = champion_in_bucket(settings, client, model_bytes=b"the champion's model")
+    record = R.push(settings, training, client, gate("promote", champion=version))
+    assert "unchanged" not in record and record["version_id"] == str(int(version) + 1)
+    assert client.aliases() == {version: ["production"], record["version_id"]: ["candidate"]}
+
+
+def test_cli_an_unchanged_push_keeps_the_champion(cli, settings, tmp_path, capsys):
+    version = champion_in_bucket(settings, cli, model_bytes=b"a saved model")
+    gate_file = write_json(tmp_path / "gate.json", gate("keep_champion", champion=version))
+    record = tmp_path / "push.json"
+    assert R.main(["push", "--gate-report", str(gate_file), "--out", str(record), "--require-access"]) == 0
+    assert "registry push skipped: model.joblib equals the champion's" in capsys.readouterr().out
+    promo = tmp_path / "promo.json"
+    assert R.main(["promote", "--push-record", str(record), "--gate-report", str(gate_file),
+                   "--out", str(promo), "--require-access"]) == 0
+    assert "kept the champion, version " + version in capsys.readouterr().out
+    out = json.loads(promo.read_text())
+    assert out["decision"] == "keep_champion" and out["champion"] == version and out["unchanged"] is True
+    assert cli.aliases() == {version: ["production"]}
+
+
 def test_cli_bad_input_exits_2(cli, tmp_path, capsys):
     assert R.main(["push", "--gate-report", str(write_json(tmp_path / "g.json", gate("blocked")))]) == 2
     assert "the gates decided 'blocked'" in capsys.readouterr().err

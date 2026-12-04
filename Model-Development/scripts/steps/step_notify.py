@@ -11,8 +11,11 @@ Airflow pipeline uses (Data-Pipeline/scripts/alerts.py). Routing:
   success on a PR, or cancelled  -> no message
 
 A "gate failed" or "pipeline failed" message names the failed step and says "not pushed":
-the model was not registered and the champion is unchanged (ADR-032). The workflow passes the
-step's name in --failed-step. The message carries validation numbers only, never a test
+the model was not registered and the champion is unchanged (ADR-032). When the registry push
+step had already registered the version (registry.json says `pushed` with a `model_version`),
+as after a failed Set champion, it says the version was registered instead, and points at
+`registry.py status` for the aliases (#175). The workflow passes the step's name in
+--failed-step. The message carries validation numbers only, never a test
 metric: the gate report holds none (Xu 2024).
 
 With the variable empty (also a fork PR, which gets no secrets) it prints a
@@ -75,6 +78,15 @@ def _escape(text: str) -> str:
 
 
 NOT_PUSHED = "Model not pushed: the registry and the champion are unchanged"
+REGISTERED = ("Model registered as {version} with the candidate alias; check the production and previous "
+              "aliases with registry.py status")
+
+
+def registered_version(artifacts: Path) -> str | None:
+    """The version the registry push step registered in this run, or None when it registered none."""
+    record = _read_json(artifacts / "registry.json")
+    version = record.get("model_version")
+    return version if record.get("pushed") is True and isinstance(version, str) and version else None
 
 
 def build_message(kind: str, artifacts: Path, repo: str, ref: str, run_url: str, failed_step: str = "") -> str:
@@ -98,7 +110,8 @@ def build_message(kind: str, artifacts: Path, repo: str, ref: str, run_url: str,
     ]
     if kind in (GATE_FAILED, PIPELINE_FAILED):
         lines.insert(1, f"Failed step: {failed_step.strip() or 'unknown'}")
-        lines.insert(2, NOT_PUSHED)
+        version = registered_version(artifacts)
+        lines.insert(2, REGISTERED.format(version=version) if version else NOT_PUSHED)
     return _escape("\n".join(lines))
 
 

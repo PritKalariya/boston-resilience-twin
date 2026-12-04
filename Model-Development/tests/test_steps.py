@@ -785,6 +785,17 @@ def test_two_main_runs_push_promote_and_rescore_the_champion(copy, vertex, monke
     decision = read(copy.art / "gate_report.json")["decision"]
     assert (code, decision) in ((0, "promote"), (0, "keep_champion"))
     assert s_registry.main(copy.args()) == 0
+    if read(copy.art / "registry.json")["model"]["sha256"] == registry["model"]["sha256"]:
+        # #175: the retrain saved the champion's model file again, so nothing is registered or moved
+        assert decision == "keep_champion"  # the same model scores the same: a tie keeps the champion
+        assert read(copy.art / "push.json")["unchanged"] == "1" and set(vertex.versions) == {"1"}
+        again = read(copy.art / "registry.json")
+        assert (again["pushed"], again["model_version"], again["unchanged"]) == (False, None, "1")
+        capsys.readouterr()
+        assert s_champion.main(copy.args(config=False)) == 0
+        assert vertex.aliases() == {"1": ["candidate", "production"]}
+        assert not (copy.art / "champion.json").exists() and "keep champion" in capsys.readouterr().out
+        return
     assert read(copy.art / "push.json")["version_id"] == "2"  # a new folder: the MLflow run id differs
     assert s_champion.main(copy.args(config=False)) == 0
     if decision == "promote":
@@ -866,6 +877,8 @@ def test_set_champion_keep_changes_nothing(copy, vertex, monkeypatch, capsys):
     data = read(run / "run.json")
     data["mlflow"]["run_id"] = "f" * 32  # another training run of the same model: a new bucket folder
     (run / "run.json").write_text(json.dumps(data))
+    with (run / "model.joblib").open("ab") as saved:  # and another model file, or the push skips it (#175)
+        saved.write(b"\0")
     report = read(copy.art / "gate_report.json")
     champion = {"model_version": "1", "data_version": report["data_version"], "tp": 1, "fp": 0, "fn": 0, "f1": 0.5}
     (copy.art / "gate_report.json").write_text(json.dumps({**report, "decision": "keep_champion", "champion": champion}))
@@ -972,6 +985,31 @@ def test_a_failure_message_names_the_failed_step_and_says_not_pushed(gate_art, k
     text = notify.build_message(kind, gate_art, **RUN, failed_step="Reload check")
     assert "Failed step: Reload check" in text and "not pushed" in text
     assert notify.build_message(kind, gate_art, **RUN).count("Failed step: unknown") == 1
+
+
+def test_a_failed_set_champion_after_a_registered_push_does_not_say_not_pushed(gate_art, monkeypatch):
+    """#175: Set champion failed, but the registry push step had registered the version."""
+    record = {"pushed": True, "model_version": "projects/p/locations/r/models/m@18"}
+    (gate_art / "registry.json").write_text(json.dumps(record))
+    sent = []
+    monkeypatch.setenv(notify.WEBHOOK_ENV, "https://example.invalid/hook")
+    monkeypatch.setattr(notify, "post", lambda url, payload: sent.append(payload))
+    assert notify.main(notify_args(gate_art, "failure", "0", main=True, failed="Set champion")) == 0
+    text = sent[0]["text"]
+    assert "Failed step: Set champion" in text and "not pushed" not in text
+    assert "registered as projects/p/locations/r/models/m@18" in text and "registry.py status" in text
+
+
+@pytest.mark.parametrize("record", [
+    {"pushed": False, "model_version": None, "skipped": "no project 2 access"},
+    {"pushed": True, "model_version": None},
+    {"pushed": "true", "model_version": "m@1"},
+    ["not", "an", "object"],
+])
+def test_a_registry_record_without_a_registered_version_still_says_not_pushed(gate_art, record):
+    (gate_art / "registry.json").write_text(json.dumps(record))
+    text = notify.build_message(notify.PIPELINE_FAILED, gate_art, **RUN, failed_step="Set champion")
+    assert "not pushed" in text and "registered as" not in text
 
 
 def test_the_message_never_carries_a_test_metric(gate_art):
