@@ -1,0 +1,17 @@
+# Packages that ship in the agent service image (#173, ADR-037): the direct dependencies, each pinned
+# exactly. Installed with -c Model-Development/requirements.lock (see the Dockerfile), so a package the
+# lock pins has the lock's version, as in the model service image (Serving/requirements.txt).
+fastapi==0.163.1
+uvicorn==0.54.0
+# Reads the forecast file and the forecast rows file.
+pyarrow==25.0.1
+# The Cloud Storage JSON API and Vertex AI's generateContent, through an authorized session (no client
+# libraries).
+google-auth==2.58.0
+requests==2.34.2
+# The brief's JSON Schema (draft 2020-12). jsonschema and the three packages after it are not in the lock;
+# they are Serving's pins, each the newest release at least two weeks old on 2026-11-25.
+jsonschema==4.26.0
+referencing==0.37.0
+rpds-py==2026.9.1
+jsonschema-specifications==2025.9.1

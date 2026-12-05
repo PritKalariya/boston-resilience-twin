@@ -1,0 +1,10 @@
+# Test-only packages, installed in the `test` stage on top of requirements.txt, also with
+# -c Model-Development/requirements.lock. pytest and pytest-cov are the versions in the Airflow test image,
+# as in .github/component-template and Serving.
+pytest==9.1.1
+pytest-cov==7.1.0
+# starlette's TestClient (1.10 deprecates httpx for httpx2) and what it pulls in that the lock does not pin:
+# Serving's pins, each the newest release at least two weeks old on 2026-11-25.
+httpx2==2.16.0
+httpcore2==2.16.0
+truststore==0.10.5
