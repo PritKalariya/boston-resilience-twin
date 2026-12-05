@@ -169,7 +169,7 @@ The trade-off: raw lags tie on F1 (LightGBM +0.004 with raw, XGBoost +0.007 with
 
 | Item | Where |
 |---|---|
-| 7.1 Training on every model change | [`.github/workflows/model.yml`](../.github/workflows/model.yml): a pull request or push that touches `Model-Development/`, the workflow, [`in_image.sh`](../.github/scripts/in_image.sh), [`Data-Pipeline/dvc.lock`](../Data-Pipeline/dvc.lock) or the feature catalog trains in the image on GitHub Actions. [M9](#model-cicd-pipeline-and-training-image) |
+| 7.1 Training on every model change | [`.github/workflows/model.yml`](../.github/workflows/model.yml): a pull request or push that touches `Model-Development/` (other than its Markdown files, #175), the workflow, [`in_image.sh`](../.github/scripts/in_image.sh), [`Data-Pipeline/dvc.lock`](../Data-Pipeline/dvc.lock) or the feature catalog trains in the image on GitHub Actions. [M9](#model-cicd-pipeline-and-training-image) |
 | 7.2 Automated validation with a threshold | [`scripts/gates.py`](scripts/gates.py): validation F1 at least the baseline's plus 0.05 ([`config/gates.csv`](config/gates.csv), ADR-026); a failure blocks the push on main |
 | 7.3 Automated bias detection | [`scripts/steps/step_evaluate.py`](scripts/steps/step_evaluate.py) runs the bias check on every candidate and the fairness gate (recall gap at most 0.15) blocks on main; the report is uploaded with the run's artifacts |
 | 7.4 Registry push | [`scripts/steps/step_registry_push.py`](scripts/steps/step_registry_push.py) on main, after the gates and the reload check; runs [43749795990](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/43749795990) and [43758289814](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/43758289814) |

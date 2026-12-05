@@ -139,6 +139,70 @@ def test_the_change_filter_covers_the_data_inputs(workflow):
         assert not re.search(pattern, path), path
 
 
+@pytest.fixture
+def change_step(workflow, tmp_path):
+    """The real `Did model files change?` script, run by bash with GitHub's default flags, with a git that
+    prints the given files as the diff (or fails), on the event given. Returns the `model` output."""
+    import os
+    import shutil
+    import subprocess
+
+    if shutil.which("bash") is None:
+        pytest.skip("bash is not installed")
+    script = tmp_path / "step.sh"
+    script.write_text(workflow["jobs"]["changes"]["steps"][1]["run"], encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    listing = tmp_path / "diff.txt"
+    git = bin_dir / "git"
+    git.write_text(f'#!/bin/sh\n[ -f "{listing}" ] || exit 128\ncat "{listing}"\n', encoding="utf-8")
+    git.chmod(0o755)
+
+    def run(files: list[str] | None, event: str = "pull_request") -> str:
+        listing.unlink(missing_ok=True)
+        if files is not None:
+            listing.write_text("".join(f"{f}\n" for f in files), encoding="utf-8")
+        output = tmp_path / "github_output"
+        output.write_text("", encoding="utf-8")
+        env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "EVENT": event,
+               "PR_BASE": "base", "PUSH_BEFORE": "before", "GITHUB_OUTPUT": str(output)}
+        done = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)], cwd=tmp_path,
+                              env=env, capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0, done.stderr
+        (line,) = output.read_text(encoding="utf-8").splitlines()
+        return line.removeprefix("model=")
+
+    return run
+
+
+@pytest.mark.parametrize("files", [
+    ["Model-Development/README.md"],
+    ["Model-Development/README.md", "Model-Development/docs/notes.md", "README.md", "docs/runbook/model-ci.md"],
+    [],
+])
+def test_markdown_alone_under_model_development_skips_the_pipeline(change_step, files):
+    assert change_step(files) == "false"
+    assert change_step(files, event="push") == "false"
+
+
+@pytest.mark.parametrize("files", [
+    ["Model-Development/README.md", "Model-Development/scripts/train.py"],
+    ["Model-Development/README.md", ".github/workflows/model.yml"],
+    ["Model-Development/README.md", "Data-Pipeline/dvc.lock"],
+    ["Model-Development/config/gates.csv"],
+    ["Model-Development/README.md.bak"],
+    ["Model-Development/scripts/md_helpers.py"],
+])
+def test_any_other_model_file_still_runs_the_pipeline(change_step, files):
+    assert change_step(files) == "true"
+    assert change_step(files, event="push") == "true"
+
+
+def test_a_dispatch_or_a_diff_that_fails_runs_the_pipeline(change_step):
+    assert change_step(["Model-Development/README.md"], event="workflow_dispatch") == "true"
+    assert change_step(None) == "true"
+
+
 def test_the_aggregate_check_logic_is_unchanged(workflow):
     run = workflow["jobs"]["model-ci"]["steps"][0]["run"]
     for text in ('[ "$CHANGES" != "success" ]', '[ "$PIPELINE" = "success" ]', '[ "$PIPELINE" = "skipped" ]'):

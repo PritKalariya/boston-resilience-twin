@@ -18,7 +18,8 @@
 # job finds out whether model files changed (Model-Development/, this file, the two scripts it
 # calls, Data-Pipeline/dvc.lock and Data-Pipeline/config/feature_catalog.csv, the two
 # data inputs training reads outside Model-Development: a new data version or catalog
-# should retrain): a PR is diffed against its base, a push to main against the previous
+# should retrain), leaving out Markdown under Model-Development/, which no step reads (#175):
+# a PR is diffed against its base, a push to main against the previous
 # head (github.event.before), and a diff that cannot be computed, such as after a force
 # push, runs the pipeline anyway. A dispatch always runs. `pipeline` runs only when
 # `changes` says so, and `model-ci` (always runs) is the one required status check: a
@@ -108,7 +109,11 @@ jobs:
             exit 0
           fi
           cat changed.txt
-          if grep -qE '^(Model-Development/|\.github/workflows/model\.yml$|\.github/scripts/in_image\.sh$|\.github/scripts/pull_training_data\.py$|Data-Pipeline/dvc\.lock$|Data-Pipeline/config/feature_catalog\.csv$)' changed.txt; then
+          # Markdown under Model-Development/ is documentation: no step reads it, so it alone
+          # never runs the pipeline (#175). A file, not a pipe into the grep below: with
+          # pipefail, grep -q closing the pipe early could fail the pipe and hide a match.
+          grep -vE '^Model-Development/.*\.md$' changed.txt > model_files.txt || true
+          if grep -qE '^(Model-Development/|\.github/workflows/model\.yml$|\.github/scripts/in_image\.sh$|\.github/scripts/pull_training_data\.py$|Data-Pipeline/dvc\.lock$|Data-Pipeline/config/feature_catalog\.csv$)' model_files.txt; then
             echo "model=true" >> "$GITHUB_OUTPUT"
           else
             echo "model=false" >> "$GITHUB_OUTPUT"
