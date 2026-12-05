@@ -1,4 +1,4 @@
-# ADR-044: Live grading, fairness and drift: graded against the latest final labels, drift against the same weeks from 2024 on, scored with the served model
+# ADR-045: Live grading, fairness and drift: graded against the latest final labels, drift against the same weeks from 2024 on, scored with the served model
 
 - Status: proposed
 - Date: 2026-12-03 (decisions 4 to 7 revised 2026-12-04 after #212's review)
@@ -28,7 +28,7 @@ These facts shape it:
    - The labels are the file named by the latest manifest's `files.labels`, checked against its md5. A label is final through the manifest's `last_final_label_date`, so the windows end on `min(last_final_label_date, date - 2 days)`.
    - Every stored forecast up to that day is graded at its own threshold, using the `prediction` it was issued with. A forecast row whose neighborhood-day has no label is not graded, and `grade.json` counts it.
    - A forecast joins its labels by unit and date, never by a data version. A model's training data version can equal a forecast's live one (a retrain on a manifest, #167), so nothing compares the two.
-   - Each forecast's `data_version` must be its evening's manifest's: `"sha256:"` plus the sha256 of the stored bytes of `manifests/<as_of>.json`, as `.github/scripts/pull_training_data.py` computes it (#167). A mismatch fails the step. The shared fixture manifest, `docs/contracts/fixtures/manifests/2026-11-25.json`, tests both sides against `data_version.txt`.
+   - Each forecast's `data_version` must be its evening's manifest's: `"sha256:"` plus the sha256 of the stored bytes of `manifests/<as_of>.json`, as `.github/scripts/pull_training_data.py` computes it (#167). A mismatch fails the step and names the fix. Only the forecasts inside the 30-day window are checked, since no output reads an older one. A rerun of an evening that did not rewrite its forecast (data-manifest.md, "A rerun for the same `as_of`") is found only once that forecast is due, after the evening can be rerun, so it stops failing the step once the forecast leaves the window, 32 days after its date at the earliest (#212 review). The shared fixture manifest, `docs/contracts/fixtures/manifests/2026-11-25.json`, tests both sides against `data_version.txt`.
    - Each run grades again from the current labels. The output is a snapshot of what was final on its date, as the contract says.
 2. **The graded rows go in `monitoring/graded/<forecast_date>.parquet`, one file per forecast date.**
    - Each file holds the forecast file's columns plus `label`, `outcome` (`tp`, `fp`, `fn` or `tn`) and `labels_manifest`, the as-of date of the labels used.

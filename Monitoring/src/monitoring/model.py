@@ -11,7 +11,7 @@ checks again before it loads, as Serving/src/serving/model_store.py does:
    the input names it was fitted on.
 
 It also reads the version's train window, `windows.train.end` in metadata.json (registry.py push): drift
-leaves the reference days the model was fitted on out of the probability test (ADR-044 decision 5).
+leaves the reference days the model was fitted on out of the probability test (ADR-045 decision 5).
 
 Scoring is the reload check's path (step_reload_check.py): predict_proba on a frame of the model's own
 input columns, probability = column 1.

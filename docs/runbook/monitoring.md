@@ -4,7 +4,7 @@
 
 `.github/workflows/monitor.yml` (ADR-037, decisions 4 and 5) runs each evening at 01:30 UTC, which is 20:30 in Boston through the winter: after the 18:05 evening run and the 20:00 missing-forecast check, on the same Boston date. It grades, checks drift, decides, and dispatches a retrain of `model.yml` when the decision says so. Its code is the `Monitoring/` component (`Monitoring/README.md`). It runs as `ci-writer` on main only (ADR-030), so it cannot run on a pull request. Until it runs on main, `Monitoring/tests/test_monitor_workflow.py` holds its shape and `Monitoring/tests/test_workflow_steps.py` runs the scripts of its download, fetch, upload, metric-write, runs-list and dispatch steps against a fake `gcloud`, `gh` and `curl`.
 
-**The steps.** Build the Monitoring image (before the Google auth, which writes a credentials file into the build context); authenticate as `ci-writer`; download every manifest and forecast file; list and download the DVC files grading and drift read, and the served model with `Serving/scripts/deploy.py --dry-run --keep model`; grade, drift and write `monitoring/<date>.json` (#169, ADR-044); upload it with the graded rows and the drift report under `monitoring/`; decide (a stub until #170, which writes nothing); download the decisions under `monitoring/decisions/`; build the metric points and write them to Cloud Monitoring in project 1 (these two also run after a failed step, once the forecasts are downloaded, and then write `forecast_freshness_hours` only, so a missed evening still shows; the run still fails); list `model.yml`'s recent runs on main; plan the dispatch; dispatch; write the job summary; upload the plan as the artifact `monitor-plan`; post to Slack. A file not in the bucket yet is fine (gcloud says `matched no objects`, which the step logs and passes); any other gcloud error fails the step. Before the first manifest and forecast file the monitor writes no output and no metric point; until #170 writes decisions, every run is a quiet day. A `dry_run` uploads nothing, writes no metric and dispatches nothing.
+**The steps.** Build the Monitoring image (before the Google auth, which writes a credentials file into the build context); authenticate as `ci-writer`; download every manifest and forecast file; list and download the DVC files grading and drift read, and the served model with `Serving/scripts/deploy.py --dry-run --keep model`; grade, drift and write `monitoring/<date>.json` (#169, ADR-045); upload it with the graded rows and the drift report under `monitoring/`; decide (a stub until #170, which writes nothing); download the decisions under `monitoring/decisions/`; build the metric points and write them to Cloud Monitoring in project 1 (these two also run after a failed step, once the forecasts are downloaded, and then write `forecast_freshness_hours` only, so a missed evening still shows; the run still fails); list `model.yml`'s recent runs on main; plan the dispatch; dispatch; write the job summary; upload the plan as the artifact `monitor-plan`; post to Slack. A file not in the bucket yet is fine (gcloud says `matched no objects`, which the step logs and passes); any other gcloud error fails the step. Before the first manifest and forecast file the monitor writes no output and no metric point; until #170 writes decisions, every run is a quiet day. A `dry_run` uploads nothing, writes no metric and dispatches nothing.
 
 **When it dispatches** (`Monitoring/src/monitoring/dispatch.py`, in this order):
 
@@ -39,6 +39,18 @@ D=$(mktemp -d); gh run download <run id> -D "$D"; jq . "$D/monitor-plan/plan.jso
 ```
 
 `why` gives the reason in words, for example `the decision says no retrain`, `a model.yml run is in progress (<url>): retry tomorrow, or force it with a reason` or `inside the cooldown of an earlier retrain until <date>`. `runs.json` beside it is the run list the plan read.
+
+### A forecast whose manifest was replaced
+
+"Grade" fails with `the forecast for <date> carries data_version <a>, but manifests/<as_of>.json is <b>`. The evening of `<as_of>` was rerun: the rerun wrote a new manifest, which changes its `data_version`, and failed before it rewrote the forecast (for example at `score_forecast`), so the forecast still carries the first run's version (`docs/contracts/data-manifest.md`, "A rerun for the same `as_of`"). The 20:00 `forecast_check` does not catch it, since the forecast file exists. With "Grade" failed there is no monitoring output, drift or decision; the freshness point is still written.
+
+To confirm, compare the manifest's version with `<a>` from the message:
+
+```bash
+printf 'sha256:%s\n' "$(gcloud storage cat gs://boston-resilience-twin-data/manifests/<as_of>.json | sha256sum | cut -d' ' -f1)"
+```
+
+It prints `<b>`. The contract's fix is to rerun that whole evening, so the forecast is rewritten with the new version. That works only before midnight Boston on `<as_of>` ("A missed evening" in [The evening run](airflow-vm.md#the-evening-run-162-adr-041)), and the monitor finds the mismatch only once the forecast is due, two or more days later. So the rule that prevents it is the evening's: when a rerun's `score_forecast` fails and Slack alerts, rerun the whole evening again before midnight. Once the mismatch is found, grading checks only the forecasts inside the 30-day window, so the step passes again once that forecast leaves the window, from the date the message names (32 days after the forecast date, later when the labels lag).
 
 ### Slack
 

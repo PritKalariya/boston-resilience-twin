@@ -8,9 +8,12 @@ monitoring/<date>.json (docs/contracts/monitoring-output.md) and the graded rows
    A row is graded only when the labels hold that neighborhood-day; each forecast is graded at its own
    threshold, the `prediction` it was issued with. The join never reads a data version: a model's training
    data version can equal a forecast's live one (a retrain on a manifest), and nothing here compares them.
-   Each forecast's `data_version` is checked against its evening's manifest, `manifests/<as_of>.json`, when
-   the bucket has it: "sha256:" + the sha256 of the stored bytes (data.data_version), as the forecast
-   contract says and as the model workflow computes it.
+   Each forecast inside the 30-day window has its `data_version` checked against its evening's manifest,
+   `manifests/<as_of>.json`, when the bucket has it: "sha256:" + the sha256 of the stored bytes
+   (data.data_version), as the forecast contract says and as the model workflow computes it. A mismatch means
+   that evening was rerun and the rerun did not rewrite the forecast (data-manifest.md, "A rerun for the same
+   `as_of`"). Older forecasts are not checked, since no output reads them, so a mismatch stops failing the step
+   once its forecast leaves the window.
 3. The 7- and 30-day windows end on `end`. Each counts positives, tp, fp and fn; F1, precision and recall
    are null with "insufficient data" under 5 positives and null with "undefined" on a zero denominator.
 4. Fairness is over the 30-day window, per poverty group (poverty_groups.csv; Harbor Islands is ungrouped):
@@ -136,8 +139,10 @@ def grade(bucket: Path, today: date) -> tuple[dict, dict[date, pd.DataFrame]]:
     final_through = date.fromisoformat(manifest["last_final_label_date"])
     end = min(final_through, today - timedelta(days=FINAL_AFTER_DAYS))
     due = [data.read_forecast(path) for day, path in paths.items() if day <= end]
+    checked_from = end - timedelta(days=WINDOWS["30d"] - 1)  # the oldest forecast date any output reads
     for frame in due:
-        check_data_version(bucket, frame)
+        if frame["forecast_date"].iloc[0] >= checked_from:
+            check_data_version(bucket, frame)
     rows = pd.concat(due, ignore_index=True) if due else data.read_forecast(paths[max(paths)]).iloc[0:0]
     graded = join_labels(rows, data.read_labels(bucket, manifest))
     graded["labels_manifest"] = manifest["as_of"]
@@ -173,8 +178,14 @@ def check_data_version(bucket: Path, forecast: pd.DataFrame) -> None:
         return
     carried, computed = str(forecast["data_version"].iloc[0]), data.data_version(path)
     if carried != computed:
-        raise ContractError(f"the forecast for {forecast['forecast_date'].iloc[0]} carries data_version {carried}, "
-                            f"but manifests/{as_of}.json is {computed}")
+        forecast_date = forecast["forecast_date"].iloc[0]
+        clears = forecast_date + timedelta(days=WINDOWS["30d"] + FINAL_AFTER_DAYS)
+        raise ContractError(
+            f"the forecast for {forecast_date} carries data_version {carried}, but manifests/{as_of}.json is "
+            f"{computed}: the evening of {as_of} was rerun and the rerun did not rewrite the forecast. The fix is "
+            f"to rerun that whole evening (data-manifest.md), which works only before midnight Boston on {as_of}. "
+            f"After that this forecast stops being checked once it leaves the 30-day window, from {clears} at the "
+            f"earliest (docs/runbook/monitoring.md, \"A forecast whose manifest was replaced\")")
 
 
 def join_labels(rows: pd.DataFrame, labels: pd.DataFrame) -> pd.DataFrame:

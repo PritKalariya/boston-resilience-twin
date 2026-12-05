@@ -166,8 +166,25 @@ def test_a_forecast_whose_data_version_is_not_its_manifests_fails(standard, tmp_
     shutil.copytree(standard, copy)
     path = copy / "manifests" / "2026-11-20.json"
     path.write_bytes(path.read_bytes().replace(b'"as_of":"2026-11-20"', b'"as_of":"2026-11-20" '))
-    with pytest.raises(ContractError, match="the forecast for 2026-11-21 carries data_version sha256:"):
+    with pytest.raises(ContractError, match="the forecast for 2026-11-21 carries data_version sha256:") as error:
         grade.grade(copy, TODAY)
+    # it names the contract's fix and the date the forecast leaves the 30-day window
+    assert "rerun that whole evening" in str(error.value)
+    assert "from 2026-12-23 at the earliest" in str(error.value)
+
+
+def test_a_replaced_manifest_older_than_the_window_still_grades(tmp_path):
+    root = live_bucket(tmp_path, date(2026, 10, 25), LAST, label=surges, outcome=flagged).root
+    # the evening of 2026-10-27 was rerun and its forecast (2026-10-28) not rewritten; the 30-day window is
+    # 2026-10-30 to 2026-11-28, so no output reads that forecast and it is not checked
+    path = root / "manifests" / "2026-10-27.json"
+    path.write_bytes(path.read_bytes().replace(b'"as_of":"2026-10-27"', b'"as_of":"2026-10-27" '))
+    content, by_date = grade.grade(root, TODAY)
+    assert len(by_date[date(2026, 10, 28)]) == 24
+    assert content["windows"]["30d"]["start"] == "2026-10-30"
+    # the day it enters the window, the same file fails: end 2026-11-26, window from 2026-10-28
+    with pytest.raises(ContractError, match="the forecast for 2026-10-28 carries data_version"):
+        grade.grade(root, date(2026, 11, 28))
 
 
 def test_an_evening_without_its_manifest_in_the_bucket_is_still_graded(tmp_path):

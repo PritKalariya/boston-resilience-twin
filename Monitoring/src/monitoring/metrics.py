@@ -10,7 +10,7 @@ Builds the body of projects.timeSeries.create for project 1 from:
 
 With --freshness-only (the workflow passes it when a step before this one failed) only
 forecast_freshness_hours is built: a failed grade or drift must not hide a missed evening, and the other
-points would come from a run that did not finish (ADR-044 decision 7).
+points would come from a run that did not finish (ADR-045 decision 7).
 
 The names, value types and label values come from the contract's metric-names.json, and a label value
 outside its allowed list is an error. A null metric writes no point. Every point is a gauge at the run's

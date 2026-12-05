@@ -1,4 +1,4 @@
-# Monitoring (#163, #169, ADR-037, ADR-044)
+# Monitoring (#163, #169, ADR-037, ADR-045)
 
 The code of the monitor workflow, `.github/workflows/monitor.yml`. Each evening at 20:30 Boston (01:30 UTC) the workflow grades the forecasts, checks drift, decides whether to retrain and, when the decision says so, dispatches a retrain of `model.yml`. This component holds the part that makes the call; the workflow does the downloads, the GitHub calls and the Slack post around it. The operating steps are in [docs/runbook/monitoring.md](../docs/runbook/monitoring.md#monitor-workflow-163).
 
@@ -7,7 +7,7 @@ The code of the monitor workflow, `.github/workflows/monitor.yml`. Each evening 
 | Step | Module | Now | Replaced by |
 |---|---|---|---|
 | Inputs | `monitoring.inputs` | lists the DVC files grading and drift read and the model version that issued the newest forecast | stays |
-| Grade | `monitoring.grade` | grades every stored forecast against the latest manifest's final labels: the 7- and 30-day windows, the poverty-group fairness, `graded/<forecast_date>.parquet` | stays |
+| Grade | `monitoring.grade` | grades every stored forecast against the latest manifest's final labels: the 7- and 30-day windows, the poverty-group fairness, `graded/<forecast_date>.parquet`; fails when a forecast inside the 30-day window carries another `data_version` than its evening's manifest (runbook, "A forecast whose manifest was replaced") | stays |
 | Drift | `monitoring.drift` | Evidently drift of the last 14 forecast dates against the same dates from 2024 on, the day-level inputs on one value per date; and of the probability, which the served model scores on the reference days after its train window; `drift.html` | stays |
 | Output | `monitoring.output` | `monitoring/<date>.json` (monitoring/v1), checked against its schema and rules | stays |
 | Metrics | `monitoring.metrics` | the Cloud Monitoring points of metric-names/v1, which the workflow posts to project 1; after a failed step, `forecast_freshness_hours` only (`--freshness-only`) | stays |
@@ -15,7 +15,7 @@ The code of the monitor workflow, `.github/workflows/monitor.yml`. Each evening 
 | Plan the dispatch | `monitoring.dispatch` | dispatch or not, and why (below) | stays |
 | Slack | `monitoring.notify` | "Retraining triggered" on a dispatch, nothing on a quiet day, the failed step on a failure | stays |
 
-Every module but `notify` reads a local copy of the data bucket's layout (`docs/contracts/README.md`, "Where files live") and checks each contract file it reads against its JSON Schema in `docs/contracts/schemas/`. They call no service, so the image runs them with no network; the workflow does the downloads, the uploads and the metric write on the runner. `monitoring.notify` runs on the runner, not in the image, reads only the plan, and posts to Slack. The decide stub writes nothing, so the workflow never puts a made-up decision in the bucket. The choices behind grading and drift are in [ADR-044](../docs/decisions/ADR-044-live-grading-and-drift.md); #188 documents the steps.
+Every module but `notify` reads a local copy of the data bucket's layout (`docs/contracts/README.md`, "Where files live") and checks each contract file it reads against its JSON Schema in `docs/contracts/schemas/`. They call no service, so the image runs them with no network; the workflow does the downloads, the uploads and the metric write on the runner. `monitoring.notify` runs on the runner, not in the image, reads only the plan, and posts to Slack. The decide stub writes nothing, so the workflow never puts a made-up decision in the bucket. The choices behind grading and drift are in [ADR-045](../docs/decisions/ADR-045-live-grading-and-drift.md); #188 documents the steps.
 
 ## The dispatch rule
 

@@ -6,13 +6,13 @@ against its md5), with the probability its forecast file carries.
 
 The reference rows are the same calendar dates of each earlier year from 2024 on, from the latest manifest's
 features file. 2024 is the first year whose weather inputs are the day-before forecast (ADR-003), as the live
-rows' are, so a change of weather source does not read as drift (ADR-044 decision 4). February 29 has no date
+rows' are, so a change of weather source does not read as drift (ADR-045 decision 4). February 29 has no date
 in a year that lacks one and is left out of that year.
 
 The reference probabilities are the served model's (monitoring.model): the version that issued the newest
 forecast, scoring the reference rows offline. A reference day inside that version's train window
 (metadata.json windows.train) is left out of the probability test, since a model is sharper on the rows it
-was fitted on; the feature test keeps every reference day (ADR-044 decision 5).
+was fitted on; the feature test keeps every reference day (ADR-045 decision 5).
 
 One Evidently report holds both tests, with Evidently's default test and threshold for each column (by its
 type and the number of values):

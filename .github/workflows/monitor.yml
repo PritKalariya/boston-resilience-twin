@@ -197,7 +197,7 @@ jobs:
       # After the decisions, so a decision #170 wrote today becomes the retrain_decision point. A null metric
       # is no point; forecast_freshness_hours is written whenever a forecast file exists. It also runs after
       # a failed step, once the forecasts are downloaded, and then builds forecast_freshness_hours only: a
-      # failed grade or drift must not hide a missed evening (ADR-044 decision 7). The job still fails.
+      # failed grade or drift must not hide a missed evening (ADR-045 decision 7). The job still fails.
       - name: Build the metric points
         id: metrics
         if: always() && steps.download.outcome == 'success'

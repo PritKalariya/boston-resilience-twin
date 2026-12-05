@@ -136,7 +136,7 @@ def check_order(workflow: dict) -> list[str]:
 
 
 def check_dry_run_writes_nothing(workflow: dict) -> list[str]:
-    """A dry run writes nothing to the bucket or Cloud Monitoring and dispatches nothing (ADR-044 decision 9)."""
+    """A dry run writes nothing to the bucket or Cloud Monitoring and dispatches nothing (ADR-045 decision 9)."""
     return [f"step {i} runs on a dry run" for i in ("upload", "publish", "dispatch")
             if "env.DRY_RUN != 'true'" not in str(step(workflow, i).get("if", ""))]
 
@@ -148,7 +148,7 @@ FRESHNESS_AFTER_A_FAILURE = {
 
 
 def check_freshness_after_a_failure(workflow: dict) -> list[str]:
-    """A failed step after the downloads still writes forecast_freshness_hours (ADR-044 decision 7): the metric
+    """A failed step after the downloads still writes forecast_freshness_hours (ADR-045 decision 7): the metric
     steps run always() once the forecasts are downloaded, and the build passes --freshness-only when the job
     has failed so far."""
     problems = [f"step {i} has if {step(workflow, i).get('if')!r}, not {want!r}"
