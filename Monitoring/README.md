@@ -7,7 +7,7 @@ The code of the monitor workflow, `.github/workflows/monitor.yml`. Each evening 
 | Step | Module | Now | Replaced by |
 |---|---|---|---|
 | Inputs | `monitoring.inputs` | lists the DVC files grading and drift read and the model version that issued the newest forecast | stays |
-| Grade | `monitoring.grade` | grades every stored forecast against the latest manifest's final labels: the 7- and 30-day windows, the poverty-group fairness, `graded/<forecast_date>.parquet`; fails when a forecast inside the 30-day window carries another `data_version` than its evening's manifest (runbook, "A forecast whose manifest was replaced") | stays |
+| Grade | `monitoring.grade` | grades every stored forecast against the latest manifest's final labels: the 7- and 30-day windows, the poverty-group fairness, `graded/<forecast_date>.parquet`; skips, lists in `skipped_forecasts` and warns about a forecast that carries another `data_version` than its evening's manifest (runbook, "A forecast whose manifest was replaced") | stays |
 | Drift | `monitoring.drift` | Evidently drift of the last 14 forecast dates against the same dates from 2024 on, the day-level inputs on one value per date; and of the probability, which the served model scores on the reference days after its train window; `drift.html` | stays |
 | Output | `monitoring.output` | `monitoring/<date>.json` (monitoring/v1), checked against its schema and rules | stays |
 | Metrics | `monitoring.metrics` | the Cloud Monitoring points of metric-names/v1, which the workflow posts to project 1; after a failed step, `forecast_freshness_hours` only (`--freshness-only`) | stays |

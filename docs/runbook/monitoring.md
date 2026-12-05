@@ -42,7 +42,7 @@ D=$(mktemp -d); gh run download <run id> -D "$D"; jq . "$D/monitor-plan/plan.jso
 
 ### A forecast whose manifest was replaced
 
-"Grade" fails with `the forecast for <date> carries data_version <a>, but manifests/<as_of>.json is <b>`. The evening of `<as_of>` was rerun: the rerun wrote a new manifest, which changes its `data_version`, and failed before it rewrote the forecast (for example at `score_forecast`), so the forecast still carries the first run's version (`docs/contracts/data-manifest.md`, "A rerun for the same `as_of`"). The 20:00 `forecast_check` does not catch it, since the forecast file exists. With "Grade" failed there is no monitoring output, drift or decision; the freshness point is still written.
+"Grade" warns `skipped the forecast for <date>: it carries data_version <a>, but manifests/<as_of>.json is <b>`, and `grade.json` lists it under `skipped_forecasts`. The evening of `<as_of>` was rerun: the rerun wrote a new manifest, which changes its `data_version`, and failed before it rewrote the forecast (for example at `score_forecast`), so the forecast still carries the first run's version (`docs/contracts/data-manifest.md`, "A rerun for the same `as_of`"). The 20:00 `forecast_check` does not catch it, since the forecast file exists. The rest are graded, so the run still writes its output, drift and decision; that evening's 24 rows are left out of the windows.
 
 To confirm, compare the manifest's version with `<a>` from the message:
 
@@ -50,7 +50,7 @@ To confirm, compare the manifest's version with `<a>` from the message:
 printf 'sha256:%s\n' "$(gcloud storage cat gs://boston-resilience-twin-data/manifests/<as_of>.json | sha256sum | cut -d' ' -f1)"
 ```
 
-It prints `<b>`. The contract's fix is to rerun that whole evening, so the forecast is rewritten with the new version. That works only before midnight Boston on `<as_of>` ("A missed evening" in [The evening run](airflow-vm.md#the-evening-run-162-adr-041)), and the monitor finds the mismatch only once the forecast is due, two or more days later. So the rule that prevents it is the evening's: when a rerun's `score_forecast` fails and Slack alerts, rerun the whole evening again before midnight. Once the mismatch is found, grading checks only the forecasts inside the 30-day window, so the step passes again once that forecast leaves the window, from the date the message names (32 days after the forecast date, later when the labels lag).
+It prints `<b>`. The contract's fix is to rerun that whole evening, so the forecast is rewritten with the new version. That works only before midnight Boston on `<as_of>` ("A missed evening" in [The evening run](airflow-vm.md#the-evening-run-162-adr-041)), and the monitor finds the mismatch only once the forecast is due, two or more days later. So the rule that prevents it is the evening's: when a rerun's `score_forecast` fails and Slack alerts, rerun the whole evening again before midnight. Once the mismatch is found there is nothing to fix: the forecast stays skipped on every run.
 
 ### Slack
 
