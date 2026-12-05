@@ -96,21 +96,27 @@ The dashboard shows:
 - the rolling F1, and precision and recall with their final positives, for both windows;
 - the poverty groups' recall gap beside their false-positive-rate gap, and each group's false-positive rate;
 - the drift share, the retrain decisions by source and the forecast freshness, each with its alert line;
-- the deploys: project 2's Cloud Run admin activity, and requests by revision;
+- the deploys: project 2's Cloud Run admin activity, and requests by revision. The admin activity panel reads project 2's audit log, so it is empty for anyone without log access in project 2; the requests by revision tile shows each deploy to everyone;
 - Cloud Run's requests, latency and 5xx rate.
 
 ### Apply the alerting
 
 Prit applies, with the project 1 steps ([Apply](project-1-terraform.md#apply)). It costs nothing in the term (ADR-008). Before the plan:
 
-1. **Thresholds.** Copy `drift_share_alert_threshold`, `f1_decay_alert_threshold` and `cloud_run_error_rate_alert_threshold` from #170's frozen thresholds file into `terraform.tfvars`. They have no default, and the example's placeholders fail validation, so the plan stops until they are set. A changed threshold is a new apply.
+1. **Thresholds.** Copy `drift_share_alert_threshold` (`alerts.drift_share`), `f1_decay_alert_threshold` (the champion's `validation.f1` minus `f1_decay.margin`) and `f1_decay_min_positives` (`f1_decay.min_positives`) from #170's `Retraining-Controller/config/thresholds.yaml` into `terraform.tfvars`. `cloud_run_error_rate_alert_threshold` is not in that file: Prit, who owns serving, sets it (#218). None has a default, and the example's placeholders fail validation, so the plan stops until all are set. A changed threshold is a new apply.
 2. **Email.** List the recipients in `alert_emails`.
 3. **Slack, in two applies.** Cloud Monitoring cannot post through the incoming webhook `slack-alert-webhook`. It posts with a Slack app token kept in the `slack-monitoring-token` secret.
    - Leave `slack_channel_name = null` for the first apply, which creates the empty slot.
-   - In Slack, install the Google Cloud Monitoring app to the workspace and invite it to the alert channel.
-   - A named secret writer adds the app's token as a version of `slack-monitoring-token` ([Adding a secret value](project-1-terraform.md#adding-a-secret-value)).
-   - Set `slack_channel_name` (for example `"#brt-alerts"`) and apply again. The token is stored in the Terraform state, in the private state bucket.
-4. **Metrics scope.** Linking project 2 needs `roles/monitoring.admin` (or owner) in both projects for the person who applies.
+   - Create the token. Google's own Slack app, which the console connects through a sign-in, gives no token Terraform can use. The token comes from the team's own app instead: the one behind the incoming webhook ([Pipeline alerts (Slack)](local-stack.md#pipeline-alerts-slack)). Its owner, at <https://api.slack.com/apps>:
+     - under OAuth & Permissions, adds the bot token scope `chat:write`;
+     - reinstalls the app to the workspace when Slack asks (the change of scope needs it);
+     - copies the Bot User OAuth Token (it starts `xoxb-`);
+     - in the alert channel, runs `/invite @<app name>`: the webhook posts without the app being a member, the token does not;
+     - sends one pipeline test alert to check the webhook still posts.
+   - A named secret writer adds that token as a version of `slack-monitoring-token` ([Adding a secret value](project-1-terraform.md#adding-a-secret-value)). Paste it at the prompt; never put it in a file, a message or a commit.
+   - Set `slack_channel_name` (for example `"#brt-alerts"`) and `slack_team_name` (the workspace's name, as Slack shows it at the top left) and apply again. Without `team` the channel is created but delivers nothing (hashicorp/terraform-provider-google#11346), so the plan refuses a channel without it. The token is stored in the Terraform state, in the private state bucket.
+   - Check delivery: in project 1's Cloud Monitoring, Alerting, Edit notification channels, the Slack channel's Send test notification. The message arrives in the channel.
+4. **Metrics scope.** Linking project 2 needs `monitoring.metricsScopes.link` in both projects for the person who applies. Prit holds it in project 1. In project 2 it comes from `roles/monitoring.metricsScopesAdmin` for the project admins (`Deployment/terraform-project2/iam.tf`, #222); `roles/editor` does not have it. Order: #222 merges, Kirtan applies project 2, then Prit applies project 1.
 5. **Descriptors.** If a monitor run wrote the metrics before this apply, the descriptors already exist. If the apply then fails on one, bring it into the state instead of deleting it, because deleting a descriptor deletes its points: `terraform import 'google_monitoring_metric_descriptor.brt["<name>"]' projects/boston-resilience-twin/metricDescriptors/custom.googleapis.com/brt/<name>`.
 
 After the apply, open the dashboard in project 1's Cloud Monitoring and take a dated screenshot for the PR.
@@ -164,7 +170,7 @@ Fires when tonight's `drift_share` is above #170's threshold. One day over is a 
 
 ### F1 decay
 
-Fires when the 30-day F1 is below #170's threshold, the champion's validation F1 minus its margin. F1 is null below 5 final positives, so a sparse window writes no point and closes the incident. After a promotion the champion's validation F1 changes, so the threshold is updated from #170's file and applied again.
+Fires when the 30-day F1 is below #170's threshold, the champion's validation F1 minus its margin. It also needs `f1_decay_min_positives` (#170's `f1_decay.min_positives`) or more final positives in the window, a second condition joined with AND: #170's rule counts no sparser window, and in its replay the off-season windows (5 to 19 positives, F1 mostly 0) were below the floor on most days. Below 5 positives F1 is null and writes no point. Either way the incident closes. After a promotion the champion's validation F1 changes, so the threshold is updated from #170's file and applied again.
 
 - Likely cause: the model has decayed, or a few late labels moved a window with few positives.
 - First check: `windows.30d` in `monitoring/<date>.json` (precision, recall, positives) and whether the decision says `f1_decay`.

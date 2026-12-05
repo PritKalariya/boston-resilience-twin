@@ -26,7 +26,8 @@ CONTRACT = json.loads(repo_file("metric-names.json").read_text(encoding="utf-8")
 METRICS = [m["name"] for m in CONTRACT["metrics"]]
 
 RUNBOOK_URL = "https://github.com/PritKalariya/boston-resilience-twin/blob/main/docs/runbook/monitoring.md"
-THRESHOLD_VARS = ("drift_share_alert_threshold", "f1_decay_alert_threshold", "cloud_run_error_rate_alert_threshold")
+THRESHOLD_VARS = ("drift_share_alert_threshold", "f1_decay_alert_threshold", "f1_decay_min_positives",
+                  "cloud_run_error_rate_alert_threshold")
 
 
 def block(text: str, header: str) -> str:
@@ -136,6 +137,9 @@ def test_alerts_go_to_email_and_slack():
     slack = block(MONITORING_TF, 'resource "google_monitoring_notification_channel" "slack" {')
     assert 'type         = "slack"' in slack
     assert "data.google_secret_manager_secret_version.slack_monitoring_token[0].secret_data" in slack
+    # Without `team` the channel is created but delivers nothing (hashicorp/terraform-provider-google#11346).
+    assert re.search(r"^\s*team\s+= var\.slack_team_name$", slack, re.M)
+    assert "condition     = var.slack_team_name != null" in block(slack, "precondition {")
     locals_block = block(MONITORING_TF, "locals {")
     assert "[for c in google_monitoring_notification_channel.email : c.id]" in locals_block
     assert "[for c in google_monitoring_notification_channel.slack : c.id]" in locals_block
@@ -174,6 +178,19 @@ def test_the_issues_alerts_are_there():
     decay = p["f1_decay"]
     assert 'local.metric_filter.f1} AND metric.label.window=\\"30d\\"' in decay
     assert "COMPARISON_LT" in decay and "threshold_value         = var.f1_decay_alert_threshold" in decay
+
+
+def test_f1_decay_fires_only_on_a_window_with_enough_positives():
+    # #170's rule counts a 30-day window only with f1_decay.min_positives or more positives; without this
+    # condition the off-season windows fire most of the summer.
+    decay = policies()["f1_decay"]
+    assert 'combiner     = "AND"' in decay
+    conditions = blocks(decay, "condition_threshold {")
+    assert len(conditions) == 2
+    positives = next(c for c in conditions if "local.metric_filter.positives" in c)
+    assert 'metric.label.window=\\"30d\\"' in positives
+    assert 'comparison              = "COMPARISON_GT"' in positives
+    assert "threshold_value         = var.f1_decay_min_positives - 1" in positives  # a count: above n - 1 is n or more
 
 
 def test_a_stopped_monitor_is_caught_by_absence_on_positives_and_freshness():

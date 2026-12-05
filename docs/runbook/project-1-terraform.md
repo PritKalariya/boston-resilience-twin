@@ -69,8 +69,10 @@ go into a `.tf` file, a tfvars file, chat, the repo, or a ticket.
 
 Who can: the members listed in the `secret_writers` tfvars variable. They hold
 `roles/secretmanager.secretVersionAdder` on the three API key slots
-(`local.secret_ids`) and on `slack-alert-webhook` (`local.slack_secret_ids`) in
-`Deployment/terraform/secrets.tf`, and on nothing else. That is the permission
+(`local.secret_ids`), on `slack-alert-webhook` (`local.slack_secret_ids`) and on
+`slack-monitoring-token`, the alert policies' Slack token (#171), in
+`Deployment/terraform/secrets.tf`, and on nothing else. Nobody but the person
+who runs `terraform plan` reads `slack-monitoring-token`. That is the permission
 to add a new version. It is not project wide and it does not let them read the
 values back. Every team member reads the three API keys
 (`roles/secretmanager.secretAccessor`); `slack-alert-webhook` and the five

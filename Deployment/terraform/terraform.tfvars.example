@@ -31,12 +31,16 @@ alert_emails = [
 ]
 
 # Null until the slack-monitoring-token secret has a version (runbook,
-# "Alert policies and dashboard (#171)"); then the channel, for example "#brt-alerts".
+# "Alert policies and dashboard (#171)"); then the channel, for example "#brt-alerts",
+# and the Slack workspace's name.
 slack_channel_name = null
+slack_team_name    = null
 
-# #170's thresholds, copied from its frozen thresholds file. No defaults: the
-# plan stops until they are set. The values below are placeholders, not
-# thresholds.
-drift_share_alert_threshold          = 0.0 # replace from #170's file
-f1_decay_alert_threshold             = 0.0 # replace from #170's file
-cloud_run_error_rate_alert_threshold = 0.0 # replace from #170's file
+# Alert thresholds. No defaults: the plan stops until they are set. The values
+# below are placeholders, not thresholds.
+# From #170's Retraining-Controller/config/thresholds.yaml:
+drift_share_alert_threshold = 0.0 # alerts.drift_share
+f1_decay_alert_threshold    = 0.0 # the champion's validation.f1 minus f1_decay.margin
+f1_decay_min_positives      = 0   # f1_decay.min_positives
+# Not #170's: set by Prit, who owns serving (#218).
+cloud_run_error_rate_alert_threshold = 0.0

@@ -87,12 +87,19 @@ variable "slack_channel_name" {
   default     = null
 }
 
-# The three thresholds below are #170's: it calibrates them on the replay and freezes them in its config
-# file. They have no default on purpose (CLAUDE.md: never guess them); copy them from that file into
-# terraform.tfvars before the apply.
+variable "slack_team_name" {
+  description = "The Slack workspace's name, the Slack channel's `team` label (#171). Set it with slack_channel_name: a Slack channel without it delivers nothing."
+  type        = string
+  default     = null
+}
+
+# drift_share_alert_threshold, f1_decay_alert_threshold and f1_decay_min_positives are #170's: it calibrates
+# them on the replay and freezes them in Retraining-Controller/config/thresholds.yaml. The Cloud Run error
+# rate is not #170's: Prit, who owns serving, sets it on #218. None has a default on purpose (CLAUDE.md:
+# never guess them); copy them into terraform.tfvars before the apply.
 
 variable "drift_share_alert_threshold" {
-  description = "The drift alert fires when drift_share (docs/contracts/metric-names.md) is above this. From #170's frozen thresholds file."
+  description = "The drift alert fires when drift_share (docs/contracts/metric-names.md) is above this. From #170's frozen thresholds file (alerts.drift_share)."
   type        = number
 
   validation {
@@ -111,8 +118,18 @@ variable "f1_decay_alert_threshold" {
   }
 }
 
+variable "f1_decay_min_positives" {
+  description = "The decay alert fires only when the 30-day window has at least this many final positives (#170's rule counts no sparser window). From #170's frozen thresholds file, f1_decay.min_positives."
+  type        = number
+
+  validation {
+    condition     = var.f1_decay_min_positives >= 1 && floor(var.f1_decay_min_positives) == var.f1_decay_min_positives
+    error_message = "positives is a count: the minimum is a whole number, 1 or more."
+  }
+}
+
 variable "cloud_run_error_rate_alert_threshold" {
-  description = "The Cloud Run alert fires when the share of 5xx responses of a project 2 service over 5 minutes is above this."
+  description = "The Cloud Run alert fires when the share of 5xx responses of a project 2 service over 5 minutes is above this. Not #170's: set by Prit, who owns serving (#218)."
   type        = number
 
   validation {

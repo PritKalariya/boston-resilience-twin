@@ -70,7 +70,9 @@ resource "google_monitoring_metric_descriptor" "brt" {
 # --- Metrics scope -----------------------------------------------------------
 
 # Project 2's Cloud Run metrics in project 1's dashboard and alert policies (ADR-008, "Consequences"). The
-# person who applies needs to link the scope in both projects (roles/monitoring.admin, or owner, in each).
+# person who applies needs monitoring.metricsScopes.link in both projects: in project 1 Prit holds it; in
+# project 2 the project admins get roles/monitoring.metricsScopesAdmin (Deployment/terraform-project2, #222),
+# which Kirtan applies before this.
 resource "google_monitoring_monitored_project" "project_2" {
   metrics_scope = var.project_id
   name          = var.project_2_id
@@ -103,6 +105,9 @@ data "google_secret_manager_secret_version" "slack_monitoring_token" {
   secret  = google_secret_manager_secret.slack_monitoring_token.secret_id
 }
 
+# The token is the Bot User OAuth Token of a Slack app the team creates (scope chat:write), installed in the
+# workspace and invited to the channel. `team` is the workspace's name: a channel made without it is accepted
+# but delivers nothing (hashicorp/terraform-provider-google#11346).
 resource "google_monitoring_notification_channel" "slack" {
   count = var.slack_channel_name == null ? 0 : 1
 
@@ -111,10 +116,18 @@ resource "google_monitoring_notification_channel" "slack" {
   type         = "slack"
   labels = {
     channel_name = var.slack_channel_name
+    team         = var.slack_team_name
   }
 
   sensitive_labels {
     auth_token = data.google_secret_manager_secret_version.slack_monitoring_token[0].secret_data
+  }
+
+  lifecycle {
+    precondition {
+      condition     = var.slack_team_name != null
+      error_message = "Set slack_team_name, the Slack workspace's name, with slack_channel_name: without it the channel delivers nothing."
+    }
   }
 }
 
@@ -373,12 +386,15 @@ resource "google_monitoring_alert_policy" "drift" {
   depends_on = [google_monitoring_metric_descriptor.brt]
 }
 
-# f1 is null below 5 final positives in the window (monitoring-output.md), so the 5-positive rule is built in:
-# no point, and missing data is inactive.
+# f1 is null below 5 final positives in the window (monitoring-output.md): no point, and missing data is
+# inactive. #170's rule counts a window only with f1_decay.min_positives or more positives, so a second
+# condition on the 30-day positives, joined with AND, keeps the off-season windows (5 to 19 positives in
+# #170's replay, where F1 is mostly 0) from firing. A threshold compares only above or below, and positives
+# is a count, so "min_positives or more" is "above min_positives - 1".
 resource "google_monitoring_alert_policy" "f1_decay" {
   project      = var.project_id
   display_name = "brt: F1 decay"
-  combiner     = "OR"
+  combiner     = "AND"
   severity     = "WARNING"
 
   conditions {
@@ -387,6 +403,26 @@ resource "google_monitoring_alert_policy" "f1_decay" {
       filter                  = "${local.metric_filter.f1} AND metric.label.window=\"30d\""
       comparison              = "COMPARISON_LT"
       threshold_value         = var.f1_decay_alert_threshold
+      duration                = "60s"
+      evaluation_missing_data = "EVALUATION_MISSING_DATA_INACTIVE"
+
+      aggregations {
+        alignment_period   = local.daily_point.alignment_period
+        per_series_aligner = local.daily_point.per_series_aligner
+      }
+
+      trigger {
+        count = 1
+      }
+    }
+  }
+
+  conditions {
+    display_name = "30-day positives at least ${var.f1_decay_min_positives}"
+    condition_threshold {
+      filter                  = "${local.metric_filter.positives} AND metric.label.window=\"30d\""
+      comparison              = "COMPARISON_GT"
+      threshold_value         = var.f1_decay_min_positives - 1
       duration                = "60s"
       evaluation_missing_data = "EVALUATION_MISSING_DATA_INACTIVE"
 
@@ -411,7 +447,7 @@ resource "google_monitoring_alert_policy" "f1_decay" {
     mime_type = "text/markdown"
     subject   = "brt: F1 decay"
     content   = <<-EOT
-      The 30-day F1 of the graded forecasts is below ${var.f1_decay_alert_threshold}, the champion's validation F1 minus #170's margin.
+      The 30-day F1 of the graded forecasts is below ${var.f1_decay_alert_threshold}, the champion's validation F1 minus #170's margin, in a window with ${var.f1_decay_min_positives} or more final positives.
 
       **Likely cause:** the model has decayed (a season or a request mix it was not trained on), or a few late labels changed the window; with few positives one miss moves F1 a lot.
 
