@@ -8,12 +8,12 @@ monitoring/<date>.json (docs/contracts/monitoring-output.md) and the graded rows
    A row is graded only when the labels hold that neighborhood-day; each forecast is graded at its own
    threshold, the `prediction` it was issued with. The join never reads a data version: a model's training
    data version can equal a forecast's live one (a retrain on a manifest), and nothing here compares them.
-   Each forecast inside the 30-day window has its `data_version` checked against its evening's manifest,
-   `manifests/<as_of>.json`, when the bucket has it: "sha256:" + the sha256 of the stored bytes
-   (data.data_version), as the forecast contract says and as the model workflow computes it. A mismatch means
-   that evening was rerun and the rerun did not rewrite the forecast (data-manifest.md, "A rerun for the same
-   `as_of`"). Older forecasts are not checked, since no output reads them, so a mismatch stops failing the step
-   once its forecast leaves the window.
+   Each forecast has its `data_version` checked against its evening's manifest, `manifests/<as_of>.json`,
+   when the bucket has it: "sha256:" + the sha256 of the stored bytes (data.data_version), as the forecast
+   contract says and as the model workflow computes it. A mismatch means that evening was rerun and the rerun
+   did not rewrite the forecast (data-manifest.md, "A rerun for the same `as_of`"). That forecast is skipped,
+   listed in `skipped_forecasts` and warned about, and the rest are graded: by the time a forecast is due its
+   evening can no longer be rerun, so failing would stop the monitor until it left the window.
 3. The 7- and 30-day windows end on `end`. Each counts positives, tp, fp and fn; F1, precision and recall
    are null with "insufficient data" under 5 positives and null with "undefined" on a zero denominator.
 4. Fairness is over the 30-day window, per poverty group (poverty_groups.csv; Harbor Islands is ungrouped):
@@ -138,11 +138,13 @@ def grade(bucket: Path, today: date) -> tuple[dict, dict[date, pd.DataFrame]]:
 
     final_through = date.fromisoformat(manifest["last_final_label_date"])
     end = min(final_through, today - timedelta(days=FINAL_AFTER_DAYS))
-    due = [data.read_forecast(path) for day, path in paths.items() if day <= end]
-    checked_from = end - timedelta(days=WINDOWS["30d"] - 1)  # the oldest forecast date any output reads
-    for frame in due:
-        if frame["forecast_date"].iloc[0] >= checked_from:
-            check_data_version(bucket, frame)
+    due, skipped = [], []
+    for frame in (data.read_forecast(path) for day, path in paths.items() if day <= end):
+        mismatch = data_version_mismatch(bucket, frame)
+        if mismatch:
+            skipped.append(mismatch)
+        else:
+            due.append(frame)
     rows = pd.concat(due, ignore_index=True) if due else data.read_forecast(paths[max(paths)]).iloc[0:0]
     graded = join_labels(rows, data.read_labels(bucket, manifest))
     graded["labels_manifest"] = manifest["as_of"]
@@ -163,29 +165,24 @@ def grade(bucket: Path, today: date) -> tuple[dict, dict[date, pd.DataFrame]]:
         "fairness": fairness_block(last30, data.poverty_groups()),
         "graded": {"labels_manifest": manifest["as_of"], "last_final_label_date": manifest["last_final_label_date"],
                    "forecast_dates": int(graded["forecast_date"].nunique()), "rows": len(graded),
-                   "rows_without_a_label": len(rows) - len(graded)},
+                   "rows_without_a_label": len(rows) - len(graded), "skipped_forecasts": skipped},
     }
     by_date = {day: frame.reset_index(drop=True) for day, frame in graded.groupby("forecast_date")}
     return content, by_date
 
 
-def check_data_version(bucket: Path, forecast: pd.DataFrame) -> None:
-    """A forecast's data_version is the live data version of its evening's manifest, when that file is in the
-    bucket (forecast-file.md)."""
+def data_version_mismatch(bucket: Path, forecast: pd.DataFrame) -> dict | None:
+    """None when a forecast's data_version is the live data version of its evening's manifest, or that file is
+    not in the bucket (forecast-file.md); otherwise what differs."""
     as_of = forecast["as_of"].iloc[0]
     path = Path(bucket) / MANIFESTS_DIR / f"{as_of.isoformat()}.json"
     if not path.is_file():
-        return
+        return None
     carried, computed = str(forecast["data_version"].iloc[0]), data.data_version(path)
-    if carried != computed:
-        forecast_date = forecast["forecast_date"].iloc[0]
-        clears = forecast_date + timedelta(days=WINDOWS["30d"] + FINAL_AFTER_DAYS)
-        raise ContractError(
-            f"the forecast for {forecast_date} carries data_version {carried}, but manifests/{as_of}.json is "
-            f"{computed}: the evening of {as_of} was rerun and the rerun did not rewrite the forecast. The fix is "
-            f"to rerun that whole evening (data-manifest.md), which works only before midnight Boston on {as_of}. "
-            f"After that this forecast stops being checked once it leaves the 30-day window, from {clears} at the "
-            f"earliest (docs/runbook/monitoring.md, \"A forecast whose manifest was replaced\")")
+    if carried == computed:
+        return None
+    return {"forecast_date": forecast["forecast_date"].iloc[0].isoformat(), "as_of": as_of.isoformat(),
+            "data_version": carried, "manifest_data_version": computed}
 
 
 def join_labels(rows: pd.DataFrame, labels: pd.DataFrame) -> pd.DataFrame:
@@ -223,6 +220,11 @@ def main(argv: list[str] | None = None) -> int:
     if "skipped" in content:
         print(f"grade: {content['skipped']}; graded nothing")
         return 0
+    for s in content["graded"]["skipped_forecasts"]:
+        print(f"::warning::skipped the forecast for {s['forecast_date']}: it carries data_version {s['data_version']}, "
+              f"but manifests/{s['as_of']}.json is {s['manifest_data_version']}, so the evening of {s['as_of']} was "
+              "rerun and the rerun did not rewrite the forecast (docs/runbook/monitoring.md, \"A forecast whose "
+              "manifest was replaced\")")
     w = content["windows"]
     print(f"grade: {content['graded']['rows']} rows graded, labels final to {content['graded']['last_final_label_date']}; "
           f"7d {w['7d']['start']} to {w['7d']['end']}: {w['7d']['positives']} positives, "
