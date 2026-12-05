@@ -83,11 +83,12 @@ CHECK_TIMEOUT_SECONDS = 120
 # From 17:00, every step at its limit (each check and git command at 2 minutes, the build, the recreate,
 # one Slack alert) still ends before 18:00, ahead of the 18:05 evening run, and inside the service's
 # TimeoutStartSec (test_code_sync.py checks both). So a longer limit for one step means a shorter one for
-# another (ADR-048).
-# A build after a requirements change reinstalls packages: about 4 minutes on airflow-vm (#162).
+# another (ADR-040, amended by ADR-048).
+# A build after a requirements change reinstalls packages: about 4 minutes on airflow-vm on 2026-12-04 (#162).
 BUILD_TIMEOUT_SECONDS = 25 * 60
 # `up -d --wait` waits for airflow-init, then for each health check, the scheduler's only once the API
-# server's has passed: 198 to 226 s on airflow-vm, and past 5 minutes right after a build (#162).
+# server's has passed. Timed on airflow-vm from 2026-12-01 to 2026-12-05 (#162): about 195 to 226 s, and past
+# 5 minutes on 2026-12-01, the first recreate after three weeks stopped, and on 2026-12-04, right after a build.
 UP_TIMEOUT_SECONDS = 10 * 60
 COMMIT = re.compile(r"[0-9a-f]{40}")
 

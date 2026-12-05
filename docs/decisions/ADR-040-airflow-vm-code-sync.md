@@ -1,6 +1,6 @@
 # ADR-040: airflow-vm syncs main at 17:00 and rebuilds the Airflow stack only when its inputs changed
 
-- Status: accepted; amends ADR-029 (the startup script installs a timer that pulls `main` and runs compose) and ADR-034 (a root service on the host also reads `.env`, for the Slack webhook)
+- Status: accepted; amends ADR-029 (the startup script installs a timer that pulls `main` and runs compose) and ADR-034 (a root service on the host also reads `.env`, for the Slack webhook); amended by ADR-048 (the build's limit is 25 minutes and the recreate's 10, timed on the VM)
 - Date: 2026-11-29
 - Owner: Pu1ni2
 - Phase: deploy
@@ -44,6 +44,8 @@ These facts shape the decision:
       - then `docker compose up -d --wait`, up to 5 minutes, with `--force-recreate` for `.dvcignore` or for a missing or unknown record.
 
       A run that started during the build postpones the recreate to the next 17:00. `.env` must exist and not be empty (ADR-034). A good rebuild is followed by `docker image prune -f`.
+
+      Note (2026-12-05): ADR-048 sets the build's limit to 25 minutes and the recreate's to 10, so the longest sync still ends before 18:00.
    6. **Record.** The record moves to the new commit only after a good rebuild, or when nothing needed one. So a rebuild that waited or failed is planned, and alerted, again at every 17:00 until it goes through.
 4. **Alerts.**
    - Every failure goes to the journal (`journalctl -u brt-code-sync.service`): a step that fails, any other error ("failed unexpectedly"), and a record that cannot be written. That last one exits 0, since the sync's work stands, and its alert says what the next sync does without the record (Consequences).
@@ -72,6 +74,8 @@ These facts shape the decision:
 - **Manual changes can still hit a run.** An operator's manual pull or rebuild can still swap the code under a run, so the runbook says to check for a running or queued run first.
 - **A late start runs old code.** A VM started after 17:00 runs that evening on the code it last pulled, unless an operator starts the service by hand.
 - **One limit is untimed.** The 5-minute limit on `up -d --wait` has not been timed on the VM. If it is too short, the cost is one false alert and a retry the next evening that changes nothing.
+
+  Note (2026-12-05): timed on the VM in #162 part 3. The recreate ran past 5 minutes on 2026-12-01, the first after three weeks stopped, and on 2026-12-04, right after a build, and a kill before compose starts the scheduler can leave it not running. ADR-048 sets 10 minutes for the recreate and 25 for the build.
 
 ## Revisit when
 

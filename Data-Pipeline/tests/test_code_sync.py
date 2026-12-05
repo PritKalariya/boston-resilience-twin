@@ -329,8 +329,9 @@ def test_a_hung_build_is_an_alert(repo, state):
     assert not host.ups()
 
 
-# #162 (ADR-048): on airflow-vm on 2026-12-04, the recreate right after a build ran past the old 5-minute
-# limit. A hung recreate alerts and keeps the record, so the next 17:00 plans the same rebuild.
+# #162 (ADR-040, amended by ADR-048): on airflow-vm, the recreate ran past the old 5-minute limit on
+# 2026-12-01, the first after three weeks stopped, and on 2026-12-04, right after a build. A hung recreate
+# alerts and keeps the record, so the next 17:00 plans the same rebuild.
 def test_a_hung_recreate_is_an_alert_and_is_planned_again(repo, state):
     host = Host(changed=["Data-Pipeline/requirements.txt"], up_timeout=True)
     post = recorder()

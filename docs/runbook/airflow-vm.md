@@ -246,15 +246,16 @@ Then browse to `http://localhost:18080` and log in as `airflow` with the passwor
 
 ### Update after a merge to main
 
-The VM updates itself at 17:00 Boston, so every step ends before the 18:05 evening run (ADR-040):
+The VM updates itself at 17:00 Boston, so every step ends before the 18:05 evening run (ADR-040, ADR-048):
 - **The timer.** `brt-code-sync.timer`, which the startup script installs, runs `Data-Pipeline/scripts/code_sync.py` with `python3 -B`.
+- **Time limits.** The build may take 25 minutes and the recreate (`up -d --wait`) 10; every other command may take 2. With every step at its limit, the sync still ends by 17:59:10. A recreate takes 3 to 4 minutes on the VM, since `--wait` waits for `airflow-init` and every health check, and the scheduler starts only once the API server is healthy. It ran past the old 5-minute limit on 2026-12-01, the first after three weeks stopped, and on 2026-12-04, right after a build (ADR-048).
 - **What it does.** It pulls `main` and rebuilds the stack only when one of the inputs listed below changed. Every failure alerts, in the journal and, once the webhook secret has a version, in Slack.
 - **It never changes code under a run.** While a `daily_pipeline` run is queued or in progress, it waits for the next 17:00.
 - **A build never stops a run.** It builds the image before it recreates the containers.
 - **A rebuild that waited or failed is retried.** It records the commit the stack was last built from (`/var/lib/brt-code-sync/built`), so that rebuild is tried again, and alerted again, at every 17:00 until it goes through.
 - **With no record, it rebuilds everything.** On the first sync, or with a lost or damaged record, it rebuilds and recreates every container, Postgres included, since nothing says what the image was built from. If the record cannot be written (a full disk), the alert says so, and every 17:00 does this again until it can.
 - **A rebuild by hand is picked up as a cached one** at the next 17:00.
-- **A recreate that fails after a good build.** The alert names the command as the sync ran it, as root from the clone: `docker compose up -d --wait`, with `--force-recreate` when it was a recreate. The image is built, but the stack may be half recreated.
+- **A recreate that fails, or does not finish in 10 minutes, after a good build.** The alert names the command as the sync ran it, as root from the clone: `docker compose up -d --wait`, with `--force-recreate` when it was a recreate. The image is built, but the stack may be half recreated. A recreate cut off before the API server is healthy can leave the scheduler not running, and then nothing runs at 18:05, so do these steps before then.
   1. See what runs: `cd /opt/boston-resilience-twin && sudo docker compose ps`.
   2. Run the two `list-runs` checks under "By hand" below; both must print `No data found`. They run inside the scheduler, so they fail when it is down. If `cd /opt/boston-resilience-twin && sudo docker compose ps --status running --quiet airflow-scheduler` prints nothing, the scheduler is down and no task is running (LocalExecutor runs tasks in the scheduler, ADR-016), so skip them.
   3. Rerun the command in full, without `--build`: `cd /opt/boston-resilience-twin && sudo docker compose up -d --wait`, adding `--force-recreate` when the alert has it.
@@ -360,7 +361,7 @@ Do not trigger `daily_pipeline` while it is paused. Airflow 3.3.2 starts a queue
   - A failed task alerts Slack.
   - At 20:00, `forecast_check` fails, and so alerts, when tomorrow's forecast file is not in the bucket. When tonight's run is still queued or running, the alert says so: let it end before you rerun the evening.
   - A summary that Slack refuses is only a warning in the task log, since the forecast is already published.
-- **A missed evening.** A VM that is off at 18:05 starts that evening's run as soon as its scheduler is up, when `daily_pipeline` is unpaused: Airflow starts the newest tick it missed, and only that one, since catchup is off.
+- **A missed evening.** A VM that is off at 18:05 starts that evening's run as soon as its scheduler is up, when `daily_pipeline` is unpaused: Airflow starts the newest tick it missed, and only that one, since catchup is off (ADR-048).
   - Started before midnight Boston, the run publishes that evening's forecast, late.
   - Started at or after midnight, its evening tasks skip with a log line naming the run's start, so nothing is published. The full build still runs and pushes the data.
 
