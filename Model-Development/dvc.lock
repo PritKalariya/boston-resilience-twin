@@ -50,8 +50,8 @@ stages:
       size: 4061
     - path: scripts/selection.py
       hash: md5
-      md5: 84bdfceb4642705d4286ca7c3c2706dd
-      size: 22793
+      md5: f647952e65083fd6e867e20970db979a
+      size: 22917
     - path: scripts/slices.py
       hash: md5
       md5: 744d03cf2710b90d71287e92540a1983
@@ -66,15 +66,15 @@ stages:
       size: 4032
     - path: scripts/train.py
       hash: md5
-      md5: 7cddb5e4f912f93af9be0563bd5c3fbc
-      size: 14243
+      md5: 152873240ce66c0d3cdf20f431cb908f
+      size: 14367
     - path: scripts/training_data.py
       hash: md5
-      md5: ad6070666a41525a70820b3f8c98737b
-      size: 28222
+      md5: 5f8ea2f93b0eb021dcf89a76a6ebce61
+      size: 29543
     outs:
     - path: reports
       hash: md5
-      md5: 66e6449b817419393c80364a039c41aa.dir
-      size: 142061
+      md5: 78c8befbac5e3600b5356c97526689c2.dir
+      size: 141827
       nfiles: 5

@@ -10,11 +10,11 @@ The steps that train or read a run take one more, optional flag, `--config`, the
 training.csv to load (default: the committed one). The workflow never passes it; tests do,
 to point a step at a small temporary repo.
 
-The four steps that load the windows (train, evaluate, rescore_champion, reload_check) also
-take `--manifest`, the data manifest the run trains on (#168): with split_policy rolling, its
-windows replace training.csv's dates. Every one of them must get the same manifest; evaluate
-and reload_check stop unless their windows are the training run's. model.yml does not pass it
-yet; D13 (#167) does, once it pulls the data a manifest names.
+The pull step and the four steps that load the windows (train, evaluate, rescore_champion,
+reload_check) also take `--manifest`, the data manifest the run trains on: model.yml passes the
+one it pulled the data from (#167), whose sha256 is then the data version, and with split_policy
+rolling its windows replace training.csv's dates (#168). Every one of them must get the same
+manifest; evaluate and reload_check stop unless their windows are the training run's.
 
 Standard library only here (ADR-013); the step files import the training modules they need.
 """

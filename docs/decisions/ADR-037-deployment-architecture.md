@@ -34,6 +34,7 @@ Forecasts, data manifests and monitoring outputs live in `gs://boston-resilience
 `data_version` is `sha256:` plus the sha256 of the bytes of `manifests/<as_of>.json`, in the canonical form of `docs/contracts/data-manifest.md`.
 
 - Chosen against: the `dvc.lock` hash, which is the training data version.
+- Note (2026-12-04): since ADR-046 (#167), the `dvc.lock` hash is the training data version only of a run on the git `dvc.lock` (`DATA_SOURCE: dvc_lock`, the reference backtest). A model trained from a manifest records that manifest's sha256, the same value as this live `data_version`.
 - Why: a live run does not commit a `dvc.lock`, so the lock hash cannot say which data an evening's forecast used.
 - Breaks when: two runs produce the same manifest bytes from different data (the manifest then fails to name its inputs), or the canonical form changes without a version bump.
 
