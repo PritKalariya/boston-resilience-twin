@@ -252,7 +252,7 @@ Type=oneshot
 # systemd creates /var/lib/brt-code-sync, where code_sync.py records the commit the stack was last built from.
 StateDirectory=brt-code-sync
 ExecStart=/usr/bin/python3 -B $CLONE_DIR/Data-Pipeline/scripts/code_sync.py --repo $CLONE_DIR --state-dir /var/lib/brt-code-sync
-# code_sync.py stops each step on its own timeout (30 minutes for the build, 5 for the recreate); this is the backstop.
+# code_sync.py stops each step at its own time limit, and together they end within this one (test_code_sync.py checks); this is the backstop.
 TimeoutStartSec=60min
 EOF
   cat >"$SYSTEMD_DIR/$SYNC_UNIT.timer" <<EOF || return 1

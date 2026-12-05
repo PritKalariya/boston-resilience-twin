@@ -29,13 +29,14 @@ too).
    - .dvcignore is a single-file mount (ADR-023): a container keeps the file it started with until it
      is recreated, so a change to it recreates the containers;
    - anything else needs nothing: the directory mount shows it at once.
-4. Rebuild in two steps, so no run is killed. `docker compose build` runs first, up to 30 minutes
-   after a requirements change, while the old containers keep running. Then the run check again, and
-   `docker compose up -d --wait` (with --force-recreate for .dvcignore, or when the record is missing
-   or unknown), which takes seconds from the built image. A run that started during the build
-   postpones the recreate to the next 17:00. .env must exist and not be empty, since without it
-   compose starts on its development defaults (ADR-034). A good rebuild is followed by
-   `docker image prune -f`, since old images would fill the 30 GB disk.
+4. Rebuild in two steps, so no run is killed. `docker compose build` runs first, up to 25 minutes,
+   while the old containers keep running. Then the run check again, and `docker compose up -d --wait`
+   (with --force-recreate for .dvcignore, or when the record is missing or unknown), up to 10 minutes,
+   since it waits for airflow-init and every health check. A recreate that does not finish in time
+   alerts and keeps the record, so the next 17:00 plans the same rebuild, from the cached image. A
+   run that started during the build postpones the recreate to the next 17:00. .env must exist and
+   not be empty, since without it compose starts on its development defaults (ADR-034). A good
+   rebuild is followed by `docker image prune -f`, since old images would fill the 30 GB disk.
 5. Every failure alerts: always in the journal, and in Slack when the repo's .env has
    SLACK_ALERT_WEBHOOK (the host has no such environment variable; startup.sh renders it from Secret
    Manager). That covers a SyncFailed, any other error ("failed unexpectedly"), and a record that
@@ -79,12 +80,15 @@ STACK_FILES = ("docker-compose.yaml", DOCKERFILE, f"{DOCKERFILE}.dockerignore")
 FILE_MOUNTS = (".dvcignore",)  # single-file bind mounts in docker-compose.yaml
 GIT_TIMEOUT_SECONDS = 120
 CHECK_TIMEOUT_SECONDS = 120
-# A build after a requirements change reinstalls packages. From 17:00, every step at its limit (each
-# check and git command at 2 minutes, this build, the recreate) still ends before 18:00, ahead of the
-# 18:05 evening run.
-BUILD_TIMEOUT_SECONDS = 30 * 60
-# Recreating from a built image takes seconds; --wait then waits for the health checks.
-UP_TIMEOUT_SECONDS = 5 * 60
+# From 17:00, every step at its limit (each check and git command at 2 minutes, the build, the recreate,
+# one Slack alert) still ends before 18:00, ahead of the 18:05 evening run, and inside the service's
+# TimeoutStartSec (test_code_sync.py checks both). So a longer limit for one step means a shorter one for
+# another (ADR-048).
+# A build after a requirements change reinstalls packages: about 4 minutes on airflow-vm (#162).
+BUILD_TIMEOUT_SECONDS = 25 * 60
+# `up -d --wait` waits for airflow-init, then for each health check, the scheduler's only once the API
+# server's has passed: 198 to 226 s on airflow-vm, and past 5 minutes right after a build (#162).
+UP_TIMEOUT_SECONDS = 10 * 60
 COMMIT = re.compile(r"[0-9a-f]{40}")
 
 NONE, REBUILD, RECREATE = "none", "rebuild", "recreate"
@@ -312,7 +316,7 @@ def plan_from(repo: Path, run: Runner, built: str, new: str) -> tuple[list[str],
 
 
 def rebuild(repo: Path, run: Runner, mode: str) -> None:
-    """Build while the old containers run, check for a run again, then recreate in seconds."""
+    """Build while the old containers run, check for a run again, then recreate."""
     if not env_ready(repo):
         raise SyncFailed(".env is missing or empty, and compose would start on its development defaults; "
                          "the rebuild waits (rerun the startup script first)")
