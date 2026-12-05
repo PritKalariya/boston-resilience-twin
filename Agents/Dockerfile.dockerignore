@@ -1,0 +1,20 @@
+# Build context for Agents/Dockerfile: the repository root, minus everything the Dockerfile does not copy.
+# BuildKit uses this file in place of any root .dockerignore, so the other images' contexts are unaffected.
+*
+!Agents/requirements.txt
+!Agents/requirements-test.txt
+!Agents/config
+!Agents/src
+!Agents/tests
+!Model-Development/requirements.lock
+!docs/contracts/schemas
+!docs/contracts/fixtures/forecasts/2026-11-26.parquet
+!docs/contracts/fixtures/forecasts/2026-11-26.brief.json
+!docs/contracts/fixtures/forecast-rows/2026-11-25/features.parquet
+!docs/contracts/fixtures/manifests/2026-11-25.json
+!docs/contracts/fixtures/monitoring/2026-11-27.json
+!docs/contracts/fixtures/monitoring/2026-12-03.json
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.gitkeep

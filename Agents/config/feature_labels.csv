@@ -1,0 +1,15 @@
+feature,kind,label
+snow_ice_rel_last,ratio,snow and ice requests yesterday as a multiple of the neighborhood's usual level
+snow_ice_rel3,ratio,snow and ice requests over the three days up to yesterday as a multiple of the neighborhood's usual level
+snow_ice_rel7,ratio,snow and ice requests over the week up to yesterday as a multiple of the neighborhood's usual level
+snow_ice_rel28,ratio,snow and ice requests over the four weeks up to yesterday as a multiple of the neighborhood's usual level
+tree_rel_last,ratio,tree requests yesterday as a multiple of the neighborhood's usual level
+tree_rel3,ratio,tree requests over the three days up to yesterday as a multiple of the neighborhood's usual level
+tree_rel7,ratio,tree requests over the week up to yesterday as a multiple of the neighborhood's usual level
+tree_rel28,ratio,tree requests over the four weeks up to yesterday as a multiple of the neighborhood's usual level
+alert_snow_ice_count,count,"National Weather Service winter storm, ice and blizzard alerts in effect tomorrow"
+alert_tree_count,count,"National Weather Service wind, thunderstorm and tropical storm alerts in effect tomorrow"
+alert_flooding_count,count,"National Weather Service flood, coastal flood and storm alerts in effect tomorrow"
+wx_precip_mm,amount,forecast precipitation tomorrow in millimeters
+wx_snowfall_mm,amount,forecast snowfall tomorrow in millimeters
+wx_gust_max_ms,gust,forecast strongest wind gust tomorrow in meters per second
