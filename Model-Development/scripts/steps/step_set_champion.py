@@ -5,7 +5,8 @@ Reads: `gate_report.json` (`decision`) and `push.json` (the registry push step's
 Writes: `promotion.json`, the record of `registry.py promote` (or `{"skipped": ...}`); with the decision
   `promote`, also `champion.json` (`action` "set champion", `model_version`, `previous`), after the
   `production` alias moved to the pushed version and `previous` to the old champion; with `keep_champion`,
-  no `champion.json`.
+  or when the push registered nothing because the winner is the champion's model file (#175), no
+  `champion.json`.
 Exit: 0 ok, 2 pipeline failed
 Must hold: only the decision `promote` changes the champion; `keep_champion` changes nothing; any other
   decision (`blocked`, `error`) never reaches this step and exits 2.

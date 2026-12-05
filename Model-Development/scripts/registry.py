@@ -13,7 +13,10 @@ training image digest, the train, validation and test windows, the gates.csv sha
 the sha256 of every file. The version's labels and description repeat the short ones. The MLflow
 run is then tagged with the registry version when MLflow can be reached; when it cannot, a log
 line says so and the push still succeeds. Without project 2 access the push logs
-`registry push skipped: ...` and exits 0, so a run without access still succeeds (#111).
+`registry push skipped: ...` and exits 0, so a run without access still succeeds (#111). When the
+winner's model.joblib has the sha256 the champion's metadata.json records, nothing is uploaded or
+registered: the push record says `unchanged` with the champion's version id, and promote keeps the
+champion (#175).
 
 Exit codes: 0 pushed or skipped, 2 the push cannot go ahead (a message names why).
 
@@ -370,8 +373,36 @@ def push(settings: Settings, training: training_data.Settings, client, gate_repo
         return _push(settings, training, client, plan, gate_report, parent)
 
 
+def same_as_champion(settings: Settings, client, model_name: str | None, plan: dict) -> dict | None:
+    """The push record of a winner that is the champion's model file (#175), else None.
+
+    Compares the winner's model.joblib sha256 with the one the production version's metadata.json
+    records. A retrain on unchanged data can save the same bytes again; registering them would add a
+    version that only repeats the champion."""
+    production = None if model_name is None else client.find_alias(model_name, settings.alias_production)
+    if production is None:
+        return None
+    folder = files_folder(settings, production)
+    with tempfile.TemporaryDirectory() as scratch:
+        champion = _read_json(client.download_file(f"{folder}/metadata.json", Path(scratch) / "metadata.json"),
+                              "champion metadata")
+    files = champion.get("files", {})
+    if not isinstance(files, dict):
+        raise RegistryError(f"version {_id(production)} metadata.json has `files` that is not a JSON object")
+    digest = plan["metadata"]["files"]["model.joblib"]
+    if files.get("model.joblib") != digest:  # no hash recorded: nothing to compare, so the push goes ahead
+        return None
+    version_id = _id(production)
+    return {"model_name": model_name, "unchanged": version_id, "alias": settings.alias_production,
+            "model_sha256": digest, "metadata": plan["metadata"],
+            "reason": f"model.joblib equals the champion's, version {version_id}: nothing registered"}
+
+
 def _push(settings: Settings, training: training_data.Settings, client, plan: dict, gate_report: dict,
           parent: str | None) -> dict:
+    unchanged = same_as_champion(settings, client, parent, plan)
+    if unchanged is not None:
+        return unchanged
     folder, metadata = plan["folder"], plan["metadata"]
     with tempfile.TemporaryDirectory() as scratch:
         extra = {"gate_report.json": gate_report, "metadata.json": metadata}
@@ -733,7 +764,10 @@ def _cmd_push(args, settings: Settings, vertex_client) -> int:
         print(f"registry push skipped: no project 2 access ({exc})")
         return 0
     text = _write(record, args.out)
-    print(f"registered {record['version']} as {record['alias']} ({record['files_uri']})")
+    if "unchanged" in record:
+        print(f"registry push skipped: {record['reason']}")
+    else:
+        print(f"registered {record['version']} as {record['alias']} ({record['files_uri']})")
     print(text, end="")
     return 0
 
@@ -745,6 +779,15 @@ def _cmd_promote(args, settings: Settings, vertex_client) -> int:
     if "skipped" in push_record:
         _write({"skipped": push_record["skipped"]}, args.out)
         print(f"promotion skipped: the push was skipped ({push_record['skipped']})")
+        return 0
+    if "unchanged" in push_record:  # the winner is the champion's model file (#175): nothing to move
+        record = {"model_name": push_record.get("model_name"), "decision": "keep_champion",
+                  "champion": push_record["unchanged"], "unchanged": True,
+                  "decided_utc": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        text = _write(record, args.out)
+        print(f"kept the champion, version {record['champion']}: the push registered nothing "
+              f"({push_record.get('reason')})")
+        print(text, end="")
         return 0
     gate_report = _read_json(Path(args.gate_report), "gate report")
     try:

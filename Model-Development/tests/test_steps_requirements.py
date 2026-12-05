@@ -24,8 +24,13 @@ LOCK_FILE = MODEL / "requirements.lock"  # pip freeze of the image registry vers
 IMPORT_NAMES = {"sklearn": "scikit-learn", "yaml": "pyyaml", "google": "google-auth"}  # import name -> package name, where they differ
 
 
+def normalize(name: str) -> str:
+    """A package name as PEP 503 normalizes it: lower case, each run of -, _ and . one - (#175)."""
+    return re.sub(r"[-_.]+", "-", name.strip()).lower()
+
+
 def pins(path: Path) -> dict[str, tuple[str, ...]]:
-    """package (lower case, - for _) -> its pins as 'version; marker' strings; options and comments skipped."""
+    """package (PEP 503 normalized) -> its pins as 'version; marker' strings; options and comments skipped."""
     found: dict[str, list[str]] = {}
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.split("#")[0].strip()
@@ -34,7 +39,7 @@ def pins(path: Path) -> dict[str, tuple[str, ...]]:
         requirement, _, marker = line.partition(";")
         name, equals, version = requirement.partition("==")
         assert equals, f"{path.name}: {line!r} is not pinned with =="
-        found.setdefault(name.strip().lower().replace("_", "-"), []).append(f"{version.strip()}; {marker.strip()}")
+        found.setdefault(normalize(name), []).append(f"{version.strip()}; {marker.strip()}")
     return {name: tuple(values) for name, values in found.items()}
 
 
@@ -58,6 +63,19 @@ def test_an_image_only_package_passes_and_a_mismatched_shared_pin_fails(tmp_path
     assert mismatched_shared_pins(shared, own) == []  # image-only and shared-only packages are allowed
     own.write_text("numpy==2.5.4\ngoogle-cloud-aiplatform==1.2.3\n", encoding="utf-8")
     assert mismatched_shared_pins(shared, own) == ["numpy: ('2.5.4; ',) in own.txt, ('2.5.3; ',) in shared.txt"]
+
+
+@pytest.mark.parametrize("spelling", ["Ruamel.Yaml", "ruamel_yaml", "ruamel-yaml", "RUAMEL__yaml", "ruamel.-_yaml"])
+def test_names_are_normalized_per_pep_503(spelling):
+    assert normalize(spelling) == "ruamel-yaml"
+
+
+def test_two_spellings_of_one_package_are_compared(tmp_path):
+    """A pin spelled with . or capitals in one file and with - in the other is still one package."""
+    shared, own = tmp_path / "shared.txt", tmp_path / "own.txt"
+    shared.write_text("zope.interface==7.2\nPyYAML==6.0.3\n", encoding="utf-8")
+    own.write_text("zope-interface==7.1\npyyaml==6.0.3\n", encoding="utf-8")
+    assert mismatched_shared_pins(shared, own) == ["zope-interface: ('7.1; ',) in own.txt, ('7.2; ',) in shared.txt"]
 
 
 def test_the_xgboost_platform_markers_are_kept():
@@ -87,7 +105,7 @@ def test_every_third_party_import_of_the_scripts_is_in_the_image_file():
                 for module in modules:
                     top = module.split(".")[0]
                     if top not in sys.stdlib_module_names and top not in local and top != "__future__":
-                        wanted.add(IMPORT_NAMES.get(top, top).lower().replace("_", "-"))
+                        wanted.add(normalize(IMPORT_NAMES.get(top, top)))
     missing = sorted(wanted - set(pins(IMAGE_FILE)) - {"xgboost"} - ({"xgboost"} if "xgboost-cpu" in pins(IMAGE_FILE) else set()))
     assert missing == [], f"imported by the scripts but not in Model-Development/requirements.txt: {missing}"
     assert {"lightgbm", "mlflow", "scikit-learn", "pandas", "pyarrow", "joblib", "pyyaml", "matplotlib"} <= wanted
