@@ -221,7 +221,7 @@ def pull(source: str, uri: str | None, out: Path, root: Path = ROOT, bucket=None
         out.write_bytes(raw)
         lines = [f"data: the manifest {dated}, data version sha256:{hashlib.sha256(raw).hexdigest()}"]
         if manifest["feature_catalog_sha256"] != catalog_sha256(root):
-            lines.append(f"::warning::the manifest of {manifest['as_of']} was built with feature catalog "
+            lines.append(f"warning: the manifest of {manifest['as_of']} was built with feature catalog "
                          f"{str(manifest['feature_catalog_sha256'])[:12]}, not this checkout's {catalog_sha256(root)[:12]}: "
                          "training reads this checkout's catalog and stops on an input the features lack")
     for path in FILES.values():
@@ -238,6 +238,18 @@ def refuse_before_go_live(source: str, uri: str | None, main_run: bool) -> None:
                         "with a branch dispatch (docs/runbook/model-ci.md, Go-live)")
 
 
+def report(lines: list[str], summary: str | None) -> None:
+    """Print the lines, a warning as a workflow command, and add them to the job summary as plain sentences:
+    workflow commands work on stdout only."""
+    for line in lines:
+        print(f"::warning::{line.removeprefix('warning: ')}" if line.startswith("warning: ") else line)
+    if summary:
+        items = [f"Warning: {line.removeprefix('warning: ')}" if line.startswith("warning: ")
+                 else line.removeprefix("data: ") for line in lines]
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write("### Training data\n" + "".join(f"- {item}\n" for item in items))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--source", required=True, choices=SOURCES, help="model.yml's DATA_SOURCE")
@@ -250,6 +262,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         refuse_before_go_live(args.source, uri, args.main_run == "true")
         lines = pull(args.source, uri, Path(args.out))
+        report(lines, os.environ.get("GITHUB_STEP_SUMMARY"))
     except PullError as exc:
         if exc.__cause__ is not None:  # a bucket or network error: its stack says where
             traceback.print_exception(exc.__cause__, file=sys.stderr)
@@ -259,11 +272,6 @@ def main(argv: list[str] | None = None) -> int:
         traceback.print_exc(file=sys.stderr)
         print(f"::error::pull failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
-    print("\n".join(lines))
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary:
-        with open(summary, "a", encoding="utf-8") as handle:
-            handle.write("### Training data\n" + "".join(f"- {line.removeprefix('data: ')}\n" for line in lines))
     return 0
 
 

@@ -279,7 +279,7 @@ def test_a_dispatched_manifest_must_be_one_of_ours_and_exist(repo, uri, message)
 
 def test_a_manifest_built_with_another_catalog_warns(repo):
     lines = P.pull("manifest", None, repo / "m.json", repo, live_bucket(manifest(catalog="ab" * 32)), DvcRecorder())
-    assert len(lines) == 2 and lines[1].startswith("::warning::the manifest of 2026-12-03 was built with feature "
+    assert len(lines) == 2 and lines[1].startswith("warning: the manifest of 2026-12-03 was built with feature "
                                                    "catalog abababababab, not this checkout's")
     assert "stops on an input the features lack" in lines[1]
 
@@ -343,10 +343,17 @@ def test_an_unknown_source_fails(repo):
 def test_main_prints_the_lines_and_writes_the_summary(monkeypatch, tmp_path, capsys):
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
-    monkeypatch.setattr(P, "pull", lambda source, uri, out: [f"data: {source} {uri} {out}", "::warning::w"])
+    monkeypatch.setattr(P, "pull", lambda source, uri, out: [f"data: {source} {uri} {out}", "warning: w"])
     assert P.main(["--source", "manifest", "--manifest", " ", "--out", "a/m.json"]) == 0
     assert capsys.readouterr().out == "data: manifest None a/m.json\n::warning::w\n"
-    assert summary.read_text(encoding="utf-8") == "### Training data\n- manifest None a/m.json\n- ::warning::w\n"
+    assert summary.read_text(encoding="utf-8") == "### Training data\n- manifest None a/m.json\n- Warning: w\n"
+
+
+def test_a_summary_that_cannot_be_written_exits_2_after_the_pull(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "no-such-folder" / "summary.md"))
+    monkeypatch.setattr(P, "pull", lambda source, uri, out: ["data: the git dvc.lock (DATA_SOURCE dvc_lock)"])
+    assert P.main(["--source", "dvc_lock", "--out", "m.json"]) == 2
+    assert capsys.readouterr().err.splitlines()[-1].startswith("::error::pull failed: FileNotFoundError")
 
 
 def test_main_exits_2_with_the_reason(monkeypatch, capsys):
