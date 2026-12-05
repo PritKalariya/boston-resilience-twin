@@ -77,13 +77,17 @@ resource "google_storage_bucket_iam_member" "ci_writer_models_read" {
 # project IAM, and IAM on the two resource types Deployment grants on, which
 # Editor cannot set: Cloud Run services (run.admin, for run.invoker) and
 # service accounts (serviceAccountAdmin, for actAs on the runtime account).
-# ADR-036 records the widening and what it allows.
+# metricsScopesAdmin holds monitoring.metricsScopes.link, which Editor lacks:
+# project 1's apply adds this project to project 1's metrics scope (#171), and
+# the link needs the permission in both projects. ADR-036 records the widening
+# and what it allows.
 locals {
   admin_roles = [
     "roles/editor",
     "roles/resourcemanager.projectIamAdmin",
     "roles/run.admin",
     "roles/iam.serviceAccountAdmin",
+    "roles/monitoring.metricsScopesAdmin",
   ]
   admin_grants = {
     for pair in setproduct(var.project_admins, local.admin_roles) :
