@@ -24,3 +24,19 @@ vm_admins = [
   "user:member-one@northeastern.edu",
   "user:member-two@northeastern.edu",
 ]
+
+# Alert policies (#171). Email recipients of every alert.
+alert_emails = [
+  "member-one@northeastern.edu",
+]
+
+# Null until the slack-monitoring-token secret has a version (runbook,
+# "Alert policies and dashboard (#171)"); then the channel, for example "#brt-alerts".
+slack_channel_name = null
+
+# #170's thresholds, copied from its frozen thresholds file. No defaults: the
+# plan stops until they are set. The values below are placeholders, not
+# thresholds.
+drift_share_alert_threshold          = 0.0 # replace from #170's file
+f1_decay_alert_threshold             = 0.0 # replace from #170's file
+cloud_run_error_rate_alert_threshold = 0.0 # replace from #170's file

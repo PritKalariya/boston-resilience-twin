@@ -4,8 +4,9 @@
 
 Config lives in `Deployment/terraform/`. It covers project 1 only (ADR-009):
 the Airflow VM, the data bucket, the VM service account, the empty secret
-slots (three API keys, five Airflow secrets and the Slack webhook), the
-project 1 APIs, and IAM. Nothing for Cloud Run, Artifact Registry,
+slots (three API keys, five Airflow secrets, the Slack webhook and the Slack
+token of the alert policies), the project 1 APIs, IAM, and the Cloud
+Monitoring dashboard and alert policies ([Alert policies and dashboard (#171)](monitoring.md#alert-policies-and-dashboard-171)). Nothing for Cloud Run, Artifact Registry,
 Vertex, or Gemini.
 
 State is in the GCS bucket `boston-resilience-twin-tfstate` under the prefix
