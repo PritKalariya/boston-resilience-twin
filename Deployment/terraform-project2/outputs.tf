@@ -37,3 +37,13 @@ output "serving_service_urls" {
   description = "The Cloud Run URL of each service, by role."
   value       = { for key, service in google_cloud_run_v2_service.serving : key => service.uri }
 }
+
+output "agent_runtime_email" {
+  description = "The runtime service account of brt-agent. Project 1's Terraform grants it read access to the data bucket and write access to forecasts/*.brief.json (ADR-044)."
+  value       = google_service_account.brt_agent.email
+}
+
+output "agent_service_url" {
+  description = "The Cloud Run URL of brt-agent, where the evening run calls POST /brief (part 3 of #173)."
+  value       = google_cloud_run_v2_service.agent.uri
+}

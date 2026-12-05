@@ -98,6 +98,33 @@ resource "google_storage_bucket_iam_member" "serving_forecasts_reader" {
   }
 }
 
+# --- Agent service runtime account (#173, ADR-044) ---------------------------
+
+# brt-agent (project 2) reads the evening's forecast, the data manifest, the forecast rows file the manifest
+# points to in the DVC remote, and the newest monitoring file, which it finds by listing monitoring/. So it
+# reads the whole bucket, as #173 and ADR-037 decision 8 give it. Apply project 2 first: the account must
+# exist before it can be granted a role.
+resource "google_storage_bucket_iam_member" "agent_reader" {
+  bucket = google_storage_bucket.data.name
+  role   = "roles/storage.objectViewer"
+  member = "serviceAccount:${var.agent_runtime_email}"
+}
+
+# It writes the brief beside its forecast and replaces it on a rerun, which needs delete as well as create:
+# objectUser, conditioned to forecasts/*.brief.json, so the grant reaches no other object (the forecasts,
+# the manifests, the DVC remote). The condition needs uniform bucket-level access, which the data bucket has.
+resource "google_storage_bucket_iam_member" "agent_brief_writer" {
+  bucket = google_storage_bucket.data.name
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:${var.agent_runtime_email}"
+
+  condition {
+    title       = "brief-files-only"
+    description = "Create, replace and delete forecasts/*.brief.json only (#173, ADR-044)."
+    expression  = "resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.data.name}/objects/forecasts/\") && resource.name.endsWith(\".brief.json\")"
+  }
+}
+
 # --- Team members -----------------------------------------------------------
 
 locals {
