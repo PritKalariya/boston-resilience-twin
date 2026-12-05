@@ -1,6 +1,6 @@
 # ADR-003: Time-based splits, and a feature is used only if its history covers the training years
 
-- Status: accepted
+- Status: accepted; for retrains only, ADR-043 amends the splits and the training weather (a retrain given a data manifest rolls its windows and also trains on the forecasts from 2024 on); the reference backtest keeps the dates and the observed weather below
 - Date: 2026-10-04
 - Owner: Srikarmk
 - Phase: data

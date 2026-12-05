@@ -52,3 +52,9 @@ variable "serving_runtime_email" {
   type        = string
   default     = "brt-serving@boston-resilience-twin-p2.iam.gserviceaccount.com"
 }
+
+variable "agent_runtime_email" {
+  description = "The runtime service account of the agent service in project 2 (Deployment/terraform-project2 agent.tf, output agent_runtime_email). It gets roles/storage.objectViewer on the data bucket and roles/storage.objectUser limited to forecasts/*.brief.json (ADR-044). Apply project 2 first: the account must exist."
+  type        = string
+  default     = "brt-agent@boston-resilience-twin-p2.iam.gserviceaccount.com"
+}
