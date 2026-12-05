@@ -178,9 +178,9 @@ jobs:
       cov_source: agents
 
   # The monitor workflow's code (#163, #169, ADR-037): grading, drift, the monitoring output and its metric
-  # points, the dispatch rule, the decide stub and the Slack message. Its image copies the contract schemas,
-  # fixtures, two config files and the three workflow files it checks from outside Monitoring/, so its build
-  # context is the repository root.
+  # points, the dispatch rule and the Slack message; the image also carries #170's decide step. Its image
+  # copies the contract schemas, fixtures, config files and the three workflow files it checks from outside
+  # Monitoring/, so its build context is the repository root.
   monitoring:
     name: Monitoring
     uses: ./.github/workflows/component-ci.yml
@@ -189,6 +189,17 @@ jobs:
       context: .
       cov_source: monitoring
 
+  # The retraining trigger (#170): the rule, the decide step and the replay. Its image copies Monitoring's
+  # code (the replay grades with it), the contract schemas and fixtures and the thresholds file, so its build
+  # context is the repository root.
+  retraining-controller:
+    name: Retraining-Controller
+    uses: ./.github/workflows/component-ci.yml
+    with:
+      component: Retraining-Controller
+      context: .
+      cov_source: retraining
+
   # The one status check to require. It always runs, so it reports even when a job fails or
   # is cancelled, and it fails unless every job it needs succeeded. A new component adds its
   # caller job above and its job id to `needs` here: Model-Development/tests/test_ci_workflows.py
@@ -196,7 +207,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [lint-and-test, terraform, component-template, serving, agents, monitoring]
+    needs: [lint-and-test, terraform, component-template, serving, agents, monitoring, retraining-controller]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

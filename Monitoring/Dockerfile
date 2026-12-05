@@ -40,6 +40,9 @@ COPY docs/contracts/fixtures/metrics/metric-names.json /app/contracts/metric-nam
 COPY Data-Pipeline/config/feature_catalog.csv /app/config/feature_catalog.csv
 COPY Model-Development/config/poverty_groups.csv /app/config/poverty_groups.csv
 COPY Monitoring/src /app/src
+# The decide step (#170): the retraining rule and its frozen thresholds, from Retraining-Controller/.
+COPY Retraining-Controller/src/retraining /app/src/retraining
+COPY Retraining-Controller/config/thresholds.yaml /app/config/thresholds.yaml
 
 # A non-root user that owns nothing under /app: the packages, the schemas and the code stay root-owned.
 RUN useradd --create-home --uid 10001 app

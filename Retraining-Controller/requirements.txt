@@ -1,0 +1,10 @@
+# Packages the Retraining-Controller image adds to Monitoring/requirements.txt (#170): the replay's plot.
+# The Dockerfile installs both files with -c Model-Development/requirements.lock, so these keep the
+# training lock's versions (the lock's own pins, 2026-12-05) and pip check fails the build on a mismatch.
+contourpy==1.4.0
+cycler==0.12.1
+fonttools==4.68.0
+kiwisolver==1.5.1
+matplotlib==3.11.2
+pillow==13.0.0
+pyparsing==3.3.3

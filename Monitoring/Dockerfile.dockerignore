@@ -5,6 +5,8 @@
 !Monitoring/requirements-test.txt
 !Monitoring/src
 !Monitoring/tests
+!Retraining-Controller/src/retraining
+!Retraining-Controller/config/thresholds.yaml
 !Model-Development/requirements.lock
 !Model-Development/config/poverty_groups.csv
 !Data-Pipeline/config/feature_catalog.csv
