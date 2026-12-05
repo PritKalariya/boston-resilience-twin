@@ -206,8 +206,9 @@ def test_a_dispatch_or_a_diff_that_fails_runs_the_pipeline(change_step):
 @pytest.mark.parametrize(("moves", "edits", "expected"), [
     # git's rename detection would list only the new name, a .md file the filter drops
     ({"Model-Development/scripts/x.py": "Model-Development/docs/x.md"}, {}, "true"),
-    # a file the filter names, moved to a path it does not name
-    ({"Data-Pipeline/dvc.lock": "Data-Pipeline/old/dvc.lock"}, {}, "true"),
+    # a file the filter names, moved to a path it does not name (outside Data-Pipeline/, so
+    # test_ci_scope.py does not read the made-up path as a file this folder reads)
+    ({"Data-Pipeline/dvc.lock": "archive/dvc.lock"}, {}, "true"),
     # the control: an edit of the README alone still skips with real git
     ({}, {"Model-Development/README.md": "# Model Development\n\nedited\n"}, "false"),
 ])
