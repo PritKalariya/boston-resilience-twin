@@ -1,9 +1,14 @@
-# Monitor (#163, ADR-037 decisions 4 and 5): each evening after the evening run, grade the forecasts,
-# check drift, decide, and dispatch a retrain of model.yml when the decision says so. The grade, drift and
-# decide steps are stubs that #169 (grade, drift) and #170 (decide) replace; they read D5's contract files
-# (docs/contracts/) and write nothing yet. The code runs in the Monitoring image (Monitoring/Dockerfile)
-# with no network, on a local copy of the bucket files it needs; the downloads, the GitHub calls and the
-# Slack message are on the runner.
+# Monitor (#163, #169, ADR-037 decisions 4 and 5): each evening after the evening run, grade the forecasts,
+# check drift, write the monitoring output and its Cloud Monitoring points, decide, and dispatch a retrain of
+# model.yml when the decision says so. The decide step is a stub that #170 replaces; it writes nothing yet.
+# The code runs in the Monitoring image (Monitoring/Dockerfile) with no network, on a local copy of the bucket
+# files it needs; the downloads, the served model's download (Serving/scripts/deploy.py --dry-run), the
+# uploads, the metric write, the GitHub calls and the Slack message are on the runner.
+#
+# Grading, drift and the files they write: Monitoring/src/monitoring/grade.py, drift.py, output.py and
+# metrics.py, and the ADR in docs/decisions/ for #169. The outputs are monitoring/<date>.json
+# (docs/contracts/monitoring-output.md), monitoring/graded/<forecast_date>.parquet, monitoring/drift/<date>.html,
+# and the metrics of docs/contracts/metric-names.md in project 1.
 #
 # The dispatch rule is Monitoring/src/monitoring/dispatch.py: a person's reason forces one retrain;
 # otherwise only today's decision, when it says retrain, has not been dispatched yet, no model.yml run on
@@ -11,10 +16,11 @@
 # decision). A cancelled dispatch never ran, so it does not count. The dispatched run is named `Model: retrain, <reason>` (model.yml's run-name), which is how a
 # rerun of the same day sees that its decision was already dispatched.
 #
-# ci-writer, which only refs/heads/main can use (ADR-030), reads the data bucket (objectViewer) and will
-# write under monitoring/ (objectUser, conditioned to that prefix; Deployment/terraform/iam.tf) once #169
-# and #170 write their files. So this workflow runs on main only and cannot run on a pull request; the
-# tests in Monitoring/tests hold its shape. workflow_dispatch works only once this file is on main.
+# ci-writer, which only refs/heads/main can use (ADR-030), reads the data bucket (objectViewer), writes
+# under monitoring/ (objectUser, conditioned to that prefix) and writes custom metrics in project 1
+# (monitoring.metricWriter, #169; Deployment/terraform/iam.tf). It reads the registry version the newest
+# forecast names in project 2, as deploy.yml does. So this workflow runs on main only and cannot run on a pull
+# request; the tests in Monitoring/tests hold its shape. workflow_dispatch works only once this file is on main.
 
 name: Monitor
 
@@ -31,7 +37,7 @@ on:
         required: false
         default: ""
       dry_run:
-        description: Make the plan and write the job summary, but dispatch nothing and send no Slack message
+        description: Grade, check drift and make the plan, but write nothing to the bucket or Cloud Monitoring, dispatch nothing and send no Slack message
         type: boolean
         required: false
         default: false
@@ -51,9 +57,9 @@ jobs:
     name: Grade, drift, decide, dispatch
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     # id-token for ci-writer (Workload Identity Federation, ADR-030); actions to list model.yml's runs and
-    # dispatch it with this run's token. No other write.
+    # dispatch it with this run's token. No other GitHub write.
     permissions:
       contents: read
       id-token: write
@@ -61,6 +67,7 @@ jobs:
     env:
       IMAGE: brt-monitor:ci
       BUCKET: gs://boston-resilience-twin-data
+      PROJECT_1: boston-resilience-twin
       # The inputs reach the shell as environment variables, never spliced into a script.
       RETRAIN_REASON: ${{ inputs.retrain_reason }}
       DRY_RUN: ${{ inputs.dry_run }}
@@ -77,7 +84,7 @@ jobs:
         id: build
         run: |
           docker build -f Monitoring/Dockerfile --target runtime -t "$IMAGE" .
-          mkdir -p bucket/manifests bucket/monitoring/decisions out
+          mkdir -p bucket/manifests bucket/forecasts bucket/monitoring/decisions model out
           echo "today=$(TZ=America/New_York date +%F)" >> "$GITHUB_ENV"
 
       # The same identity and provider as model.yml's main-only auth (public identifiers, not secrets).
@@ -89,9 +96,20 @@ jobs:
           workload_identity_provider: projects/570429679915/locations/global/workloadIdentityPools/github/providers/github-oidc
           service_account: ci-writer@boston-resilience-twin-p2.iam.gserviceaccount.com
 
-      # A file that is not in the bucket yet is fine (the first evenings have no monitoring output or
-      # decision); any other gcloud error fails the step.
-      - name: Download the manifest and today's monitoring output
+      # deploy.py (the served model's download, below) needs google-auth and requests, as in deploy.yml.
+      - name: Set up Python 3.12
+        id: python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Install the packages deploy.py needs
+        id: install
+        run: pip install -r Serving/requirements-deploy.txt -c Model-Development/requirements.lock
+
+      # Every manifest and forecast file: small JSON and 24-row parquet files. None in the bucket yet is fine
+      # (the first evenings); any other gcloud error fails the step.
+      - name: Download the manifests and the forecasts
         id: download
         run: |
           fetch() {
@@ -100,19 +118,66 @@ jobs:
               cat "$RUNNER_TEMP/gcloud.err"; return 1
             fi
           }
-          fetch "$BUCKET/manifests/latest.json" bucket/manifests/
-          fetch "$BUCKET/monitoring/$today.json" bucket/monitoring/
+          fetch "$BUCKET/manifests/*.json" bucket/manifests/
+          fetch "$BUCKET/forecasts/*.parquet" bucket/forecasts/
 
-      # The three steps #169 and #170 replace. Each reads the local copy read-only and writes nothing. They
-      # run as the runner's user, as the plan does: gcloud wrote the copy as that user, and the image's own
-      # user (uid 10001) cannot read a copy that is not readable by others.
-      - name: Grade (stub, #169)
+      # Which DVC files grading and drift read (the latest labels and features, each recent evening's forecast
+      # rows) and which registry version issued the newest forecast.
+      - name: List the inputs
+        id: inputs
+        run: |
+          docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD/bucket:/data:ro" -v "$PWD/out:/out" \
+            "$IMAGE" python -m monitoring.inputs --bucket /data --out /out/inputs.json
+
+      # Each file to the path under bucket/ the steps read it from; the steps check every md5 against its
+      # manifest. The model: deploy.py's dry run resolves the version, downloads model.joblib and metadata.json
+      # and checks each sha256; it builds and deploys nothing.
+      - name: Download the data and the served model
+        id: fetch
+        run: |
+          while IFS=$'\t' read -r uri path; do
+            mkdir -p "bucket/$(dirname "$path")"
+            gcloud storage cp "$uri" "bucket/$path"
+          done < <(jq -r '.files[] | [.uri, .path] | @tsv' out/inputs.json)
+          version="$(jq -r '.model_version // ""' out/inputs.json)"
+          if [ -z "$version" ]; then echo "no forecast yet, so no model to download"; exit 0; fi
+          python Serving/scripts/deploy.py --dry-run --version "$version" --keep model
+
+      # Grade, drift and the monitoring output run in the image with no network and write to out/. They run as
+      # the runner's user, as the plan does: gcloud wrote the copy as that user, and the image's own user (uid
+      # 10001) cannot read a copy that is not readable by others. HOME is a writable folder for that user.
+      - name: Grade
         id: grade
-        run: docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD/bucket:/data:ro" "$IMAGE" python -m monitoring.stubs grade --bucket /data --today "$today"
+        run: |
+          docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/bucket:/data:ro" \
+            -v "$PWD/out:/out" "$IMAGE" python -m monitoring.grade --bucket /data --today "$today" --out /out
 
-      - name: Drift (stub, #169)
+      - name: Drift
         id: drift
-        run: docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD/bucket:/data:ro" "$IMAGE" python -m monitoring.stubs drift --bucket /data --today "$today"
+        run: |
+          docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/bucket:/data:ro" \
+            -v "$PWD/model:/model:ro" -v "$PWD/out:/out" "$IMAGE" \
+            python -m monitoring.drift --bucket /data --today "$today" --model /model --out /out
+
+      # The decide step below reads today's output from the bucket copy, so it is put there too.
+      - name: Write the monitoring output
+        id: output
+        run: |
+          docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/out:/out" \
+            "$IMAGE" python -m monitoring.output --today "$today" --work /out
+          if [ -f "out/monitoring/$today.json" ]; then cp "out/monitoring/$today.json" bucket/monitoring/; fi
+
+      # Under monitoring/ only, the prefix ci-writer may write. A rerun of the same date replaces the files.
+      - name: Upload the monitoring files
+        id: upload
+        if: env.DRY_RUN != 'true'
+        run: |
+          if [ ! -f "out/monitoring/$today.json" ]; then echo "no monitoring output to upload"; exit 0; fi
+          gcloud storage cp "out/monitoring/$today.json" "$BUCKET/monitoring/$today.json"
+          if compgen -G "out/graded/*.parquet" > /dev/null; then
+            gcloud storage cp out/graded/*.parquet "$BUCKET/monitoring/graded/"
+          fi
+          if [ -f out/drift.html ]; then gcloud storage cp out/drift.html "$BUCKET/monitoring/drift/$today.html"; fi
 
       - name: Decide (stub, #170)
         id: decide
@@ -128,6 +193,38 @@ jobs:
             cat "$RUNNER_TEMP/gcloud.err"; exit 1
           fi
           ls bucket/monitoring/decisions
+
+      # After the decisions, so a decision #170 wrote today becomes the retrain_decision point. A null metric
+      # is no point; forecast_freshness_hours is written whenever a forecast file exists. It also runs after
+      # a failed step, once the forecasts are downloaded, and then builds forecast_freshness_hours only: a
+      # failed grade or drift must not hide a missed evening (ADR-045 decision 7). The job still fails.
+      - name: Build the metric points
+        id: metrics
+        if: always() && steps.download.outcome == 'success'
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set --
+          if [ "$JOB_STATUS" != "success" ]; then
+            echo "a step before this one failed: building forecast_freshness_hours only"
+            set -- --freshness-only
+          fi
+          docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/bucket:/data:ro" \
+            -v "$PWD/out:/out" "$IMAGE" python -m monitoring.metrics --bucket /data --today "$today" \
+              --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --work /out --out /out/timeseries.json "$@"
+
+      # projects.timeSeries.create on project 1, as ci-writer (roles/monitoring.metricWriter). The token is
+      # passed in a header and never printed. It runs whenever the points were built, after a failure too.
+      - name: Write the metrics to Cloud Monitoring
+        id: publish
+        if: always() && env.DRY_RUN != 'true' && steps.metrics.outcome == 'success'
+        run: |
+          if [ "$(jq '.timeSeries | length' out/timeseries.json)" = "0" ]; then echo "no metric point to write"; exit 0; fi
+          token="$(gcloud auth print-access-token)"
+          curl --fail-with-body --silent --show-error -X POST \
+            -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+            --data @out/timeseries.json "https://monitoring.googleapis.com/v3/projects/$PROJECT_1/timeSeries"
+          echo "wrote $(jq '.timeSeries | length' out/timeseries.json) metric points to project $PROJECT_1"
 
       # Main only: dispatches run on main, and so does model.yml's main concurrency group. A pull request's
       # model.yml run neither blocks a retrain nor fills the 200-run window the dedupe and the cooldown read.
@@ -192,6 +289,14 @@ jobs:
               echo "### Monitor: no dispatch"
             fi
             echo "- Why: $(jq -r .why out/plan.json)"
+            if [ -f "out/monitoring/$today.json" ]; then
+              echo ""
+              echo "### Monitoring output $today"
+              jq -r '"- Windows end \(.windows["30d"].end); model version \(.model_version)",
+                     "- F1 7d \(.windows["7d"].f1.value // .windows["7d"].f1.reason), 30d \(.windows["30d"].f1.value // .windows["30d"].f1.reason)",
+                     "- Recall gap \(.fairness.gap.value // .fairness.gap.reason); false-positive-rate gap \(.fairness.fpr_gap.value // .fairness.fpr_gap.reason)",
+                     "- Drift share \(.drift.share.value // .drift.share.reason); drifted: \(.drift.drifted_features | join(", ") | if . == "" then "none" else . end)"' "out/monitoring/$today.json"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
         env:
           MODEL_RUN_URL: ${{ steps.dispatch.outputs.model_run_url }}
@@ -216,11 +321,19 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           OUTCOME_BUILD: ${{ steps.build.outcome }}
           OUTCOME_AUTH: ${{ steps.auth.outcome }}
+          OUTCOME_PYTHON: ${{ steps.python.outcome }}
+          OUTCOME_INSTALL: ${{ steps.install.outcome }}
           OUTCOME_DOWNLOAD: ${{ steps.download.outcome }}
+          OUTCOME_INPUTS: ${{ steps.inputs.outcome }}
+          OUTCOME_FETCH: ${{ steps.fetch.outcome }}
           OUTCOME_GRADE: ${{ steps.grade.outcome }}
           OUTCOME_DRIFT: ${{ steps.drift.outcome }}
+          OUTCOME_OUTPUT: ${{ steps.output.outcome }}
+          OUTCOME_UPLOAD: ${{ steps.upload.outcome }}
           OUTCOME_DECIDE: ${{ steps.decide.outcome }}
           OUTCOME_DECISIONS: ${{ steps.decisions.outcome }}
+          OUTCOME_METRICS: ${{ steps.metrics.outcome }}
+          OUTCOME_PUBLISH: ${{ steps.publish.outcome }}
           OUTCOME_RUNS: ${{ steps.runs.outcome }}
           OUTCOME_PLAN: ${{ steps.plan.outcome }}
           OUTCOME_DISPATCH: ${{ steps.dispatch.outcome }}
@@ -229,11 +342,19 @@ jobs:
           check() { if [ -z "$failed" ] && [ "$2" = "failure" ]; then failed="$1"; fi; }
           check "Build the Monitoring image" "$OUTCOME_BUILD"
           check "Authenticate to Google Cloud (ci-writer)" "$OUTCOME_AUTH"
-          check "Download the manifest and today's monitoring output" "$OUTCOME_DOWNLOAD"
+          check "Set up Python 3.12" "$OUTCOME_PYTHON"
+          check "Install the packages deploy.py needs" "$OUTCOME_INSTALL"
+          check "Download the manifests and the forecasts" "$OUTCOME_DOWNLOAD"
+          check "List the inputs" "$OUTCOME_INPUTS"
+          check "Download the data and the served model" "$OUTCOME_FETCH"
           check "Grade" "$OUTCOME_GRADE"
           check "Drift" "$OUTCOME_DRIFT"
+          check "Write the monitoring output" "$OUTCOME_OUTPUT"
+          check "Upload the monitoring files" "$OUTCOME_UPLOAD"
           check "Decide" "$OUTCOME_DECIDE"
           check "Download the decisions" "$OUTCOME_DECISIONS"
+          check "Build the metric points" "$OUTCOME_METRICS"
+          check "Write the metrics to Cloud Monitoring" "$OUTCOME_PUBLISH"
           check "List model.yml's recent runs" "$OUTCOME_RUNS"
           check "Plan the dispatch" "$OUTCOME_PLAN"
           check "Dispatch model.yml" "$OUTCOME_DISPATCH"

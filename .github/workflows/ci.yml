@@ -177,9 +177,10 @@ jobs:
       context: .
       cov_source: agents
 
-  # The monitor workflow's code (#163, ADR-037): the dispatch rule, the grade, drift and decide stubs and
-  # the Slack message. Its image copies the contract schemas, fixtures and the two workflow files it checks
-  # from outside Monitoring/, so its build context is the repository root.
+  # The monitor workflow's code (#163, #169, ADR-037): grading, drift, the monitoring output and its metric
+  # points, the dispatch rule, the decide stub and the Slack message. Its image copies the contract schemas,
+  # fixtures, two config files and the three workflow files it checks from outside Monitoring/, so its build
+  # context is the repository root.
   monitoring:
     name: Monitoring
     uses: ./.github/workflows/component-ci.yml
