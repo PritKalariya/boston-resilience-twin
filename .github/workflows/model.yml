@@ -3,7 +3,7 @@
 # and champion steps. The steps are Model-Development/scripts/steps/step_*.py, run in the
 # training image (Model-Development/Dockerfile) through .github/scripts/in_image.sh, which
 # defines the one `docker run` prefix and its mounts. The data pull is on the runner
-# (.github/scripts/pull_training_data.py, #167, ADR-045), with the CI identity from project 2
+# (.github/scripts/pull_training_data.py, #167, ADR-046), with the CI identity from project 2
 # (#131, ADR-030): the labels and features a data manifest names, or the git dvc.lock's (the
 # DATA_SOURCE setting below). The image never holds data or a credential. The champion
 # re-score, the registry push and the champion step call Model-Development/scripts/registry.py
@@ -131,7 +131,7 @@ jobs:
       REGISTRY_IMAGE: us-east1-docker.pkg.dev/boston-resilience-twin-p2/brt-images/brt-train
       # The main-only steps: a push or a dispatch on main, never a pull request.
       MAIN_RUN: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
-      # Where a run without a dispatched manifest gets its data (#167, ADR-045): dvc_lock, the git dvc.lock,
+      # Where a run without a dispatched manifest gets its data (#167, ADR-046): dvc_lock, the git dvc.lock,
       # until go-live, and for the reference backtest (ADR-043); manifest, the latest one the evening run
       # wrote. Go-live is one pull request that sets manifest after a branch dispatch on the first manifest
       # passed, and pins test_steps_workflow.py to it (docs/runbook/model-ci.md "Training data: a manifest or

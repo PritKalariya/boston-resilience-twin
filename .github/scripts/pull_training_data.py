@@ -1,4 +1,4 @@
-"""Pull the two files training reads, from a data manifest or from the git dvc.lock (#167, ADR-045).
+"""Pull the two files training reads, from a data manifest or from the git dvc.lock (#167, ADR-046).
 
 Runs on the model workflow's runner, never in the training image, after the Google auth step (the
 credentials file it exports is the one gcsfs and DVC pick up):
@@ -232,7 +232,7 @@ def pull(source: str, uri: str | None, out: Path, root: Path = ROOT, bucket=None
 
 def refuse_before_go_live(source: str, uri: str | None, main_run: bool) -> None:
     """A manifest dispatched on main while DATA_SOURCE is dvc_lock is refused: a retrain there would train on
-    live data and write the registry before go-live confirmed the first manifest (ADR-045 decision 2)."""
+    live data and write the registry before go-live confirmed the first manifest (ADR-046 decision 2)."""
     if uri and main_run and source == "dvc_lock":
         raise PullError(f"a manifest dispatched on main ({uri}) needs DATA_SOURCE manifest: before go-live, try it "
                         "with a branch dispatch (docs/runbook/model-ci.md, Go-live)")

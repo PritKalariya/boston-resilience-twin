@@ -65,7 +65,7 @@ def test_the_identities_and_the_provider_are_the_ones_of_project_2(steps):
 
 def test_the_pull_runs_the_script_with_the_setting_and_the_dispatched_manifest(workflow, steps):
     pull = step(steps, "Pull the training data")
-    # #167, ADR-045: dvc_lock until go-live. The go-live pull request sets manifest and pins this assert to it,
+    # #167, ADR-046: dvc_lock until go-live. The go-live pull request sets manifest and pins this assert to it,
     # so a later pull request that sets dvc_lock for the backtest has to change this test too.
     assert workflow["jobs"]["pipeline"]["env"]["DATA_SOURCE"] in ("dvc_lock", "manifest")
     assert pull["env"] == {"MANIFEST": "${{ inputs.manifest }}"}

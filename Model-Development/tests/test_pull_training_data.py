@@ -173,7 +173,7 @@ def test_dvc_lock_pulls_exactly_the_two_files_and_writes_no_manifest(repo):
                          ids=["no manifest or no bucket", "dated files but no latest.json"])
 def test_the_manifest_setting_without_latest_json_fails_and_never_falls_back(repo, objects):
     """A missing or renamed bucket reads as missing objects (gcsfs maps every 404 to FileNotFoundError), so
-    there is no fallback that could hide it: DATA_SOURCE manifest needs latest.json (ADR-045)."""
+    there is no fallback that could hide it: DATA_SOURCE manifest needs latest.json (ADR-046)."""
     dvc = DvcRecorder()
     with pytest.raises(P.PullError, match="latest.json does not exist"):
         P.pull("manifest", None, repo / "m.json", repo, FakeBucket(objects), dvc)

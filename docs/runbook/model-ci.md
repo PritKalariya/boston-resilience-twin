@@ -22,7 +22,7 @@ gh run list --workflow model.yml --event pull_request --limit 3
 
 A pull request run takes about 3 minutes (2 m 53 s on run 43782266734) and a main run about 5 (5 m 26 s on run 43781040573); a run is stopped after 30 minutes. The pipeline starts only when a changed file is under `Model-Development/`, or is `model.yml`, `.github/scripts/in_image.sh`, `.github/scripts/pull_training_data.py`, `Data-Pipeline/dvc.lock` or `Data-Pipeline/config/feature_catalog.csv`. A pull request that only edits `Model-Development/README.md` still runs it.
 
-### Training data: a manifest or the git dvc.lock (#167, ADR-045)
+### Training data: a manifest or the git dvc.lock (#167, ADR-046)
 
 The step "Pull the training data" runs `.github/scripts/pull_training_data.py` on the runner. It fetches the two files training reads and decides the run's data version:
 

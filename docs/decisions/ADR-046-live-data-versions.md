@@ -1,4 +1,4 @@
-# ADR-045: The model workflow trains on the files a data manifest names, checked by md5; the git dvc.lock stays for the reference backtest
+# ADR-046: The model workflow trains on the files a data manifest names, checked by md5; the git dvc.lock stays for the reference backtest
 
 - Status: proposed
 - Date: 2026-12-04
