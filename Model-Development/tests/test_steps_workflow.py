@@ -179,13 +179,78 @@ def test_each_failed_step_check_reads_its_own_steps_outcome(steps):
 REGISTRY_STEPS = ("Re-score the champion (main only)", "Registry push (main only)", "Set champion (main only)")
 
 
+FLAG = "MOUNT_GCP_CREDENTIALS"
+# The main-only steps run on a push or a dispatch on main, never on a pull request (#175 pins it).
+MAIN_RUN = "${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}"
+
+
+def credential_problems(workflow: dict) -> list[str]:
+    """Every place outside the three registry steps' `env:` that sets the credentials flag (#175).
+
+    A `run:` script that names the flag sets it inline (`MOUNT_GCP_CREDENTIALS=1 bash ...`, `export`) or for
+    every later step (`>> "$GITHUB_ENV"`), so any mention in a script is a problem, in every job."""
+    problems = [f"workflow env sets {FLAG}"] if FLAG in (workflow.get("env") or {}) else []
+    for job_id, job in (workflow.get("jobs") or {}).items():
+        if FLAG in (job.get("env") or {}):
+            problems.append(f"job {job_id} env sets {FLAG}")
+        for index, item in enumerate(job.get("steps") or []):
+            where = f"job {job_id} step {item.get('name') or item.get('id') or index}"
+            if FLAG in str(item.get("run", "")):
+                problems.append(f"{where} names {FLAG} in its run script")
+            if FLAG in (item.get("env") or {}):
+                allowed = job_id == "pipeline" and item.get("name") in REGISTRY_STEPS
+                if not allowed or str(item["env"][FLAG]) != "1":
+                    problems.append(f"{where} sets {FLAG} in its env")
+    return problems
+
+
 def test_only_the_three_registry_steps_mount_credentials(workflow, steps):
-    flagged = [s["name"] for s in steps if "MOUNT_GCP_CREDENTIALS" in (s.get("env") or {})]
+    assert credential_problems(workflow) == []
+    flagged = [s["name"] for s in steps if FLAG in (s.get("env") or {})]
     assert sorted(flagged) == sorted(REGISTRY_STEPS)
-    assert all(step(steps, name)["env"]["MOUNT_GCP_CREDENTIALS"] == "1" for name in REGISTRY_STEPS)
+    assert all(step(steps, name)["env"][FLAG] == "1" for name in REGISTRY_STEPS)
     assert all(step(steps, name)["if"] == "env.MAIN_RUN == 'true'" for name in REGISTRY_STEPS)
-    assert "MOUNT_GCP_CREDENTIALS" not in (workflow["jobs"]["pipeline"].get("env") or {})
-    assert "MOUNT_GCP_CREDENTIALS" not in (workflow.get("env") or {})
+
+
+@pytest.mark.parametrize(("where", "change", "expected"), [
+    ("run", "MOUNT_GCP_CREDENTIALS=1 bash .github/scripts/in_image.sh python x.py", "names MOUNT_GCP_CREDENTIALS in its run"),
+    ("run", "export MOUNT_GCP_CREDENTIALS=1\nbash .github/scripts/in_image.sh python x.py", "in its run"),
+    ("run", 'echo "MOUNT_GCP_CREDENTIALS=1" >> "$GITHUB_ENV"', "in its run"),
+    ("step env", {"MOUNT_GCP_CREDENTIALS": "1"}, "Evaluate sets MOUNT_GCP_CREDENTIALS in its env"),
+    ("job env", {"MOUNT_GCP_CREDENTIALS": "1"}, "job pipeline env sets"),
+    ("workflow env", {"MOUNT_GCP_CREDENTIALS": "1"}, "workflow env sets"),
+    ("other job", {"MOUNT_GCP_CREDENTIALS": "1"}, "job changes step"),
+])
+def test_the_flag_set_anywhere_else_is_named(workflow, where, change, expected):
+    """#175: the flag set inline in `run:`, through $GITHUB_ENV, or in any other env block fails."""
+    import copy
+
+    changed = copy.deepcopy(workflow)
+    pipeline = changed["jobs"]["pipeline"]
+    evaluate = step(pipeline["steps"], "Evaluate")
+    if where == "run":
+        evaluate["run"] = change
+    elif where == "step env":
+        evaluate["env"] = change
+    elif where == "job env":
+        pipeline["env"] = {**pipeline["env"], **change}
+    elif where == "workflow env":
+        changed["env"] = change
+    else:
+        changed["jobs"]["changes"]["steps"][1]["env"] = change
+    problems = credential_problems(changed)
+    assert len(problems) == 1 and expected in problems[0], problems
+
+
+def test_main_run_is_pinned_and_set_nowhere_else(workflow):
+    """#175: the expression that keeps the registry steps and ci-writer off pull requests."""
+    assert workflow["jobs"]["pipeline"]["env"]["MAIN_RUN"] == MAIN_RUN
+    assert "MAIN_RUN" not in (workflow.get("env") or {})
+    for job_id, job in workflow["jobs"].items():
+        assert job_id == "pipeline" or "MAIN_RUN" not in (job.get("env") or {}), job_id
+        for item in job.get("steps") or []:
+            assert "MAIN_RUN" not in (item.get("env") or {}), item.get("name")
+            assert not re.search(r"MAIN_RUN=|MAIN_RUN\S*\s*>>", str(item.get("run", ""))), item.get("name")
 
 
 def test_the_script_never_mounts_the_workspace():

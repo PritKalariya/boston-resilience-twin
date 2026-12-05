@@ -96,6 +96,7 @@ stage first (Paleyes 2022).
   it from a branch of this repository.
 - Every run on main adds an image to Artifact Registry, about 1.3 GB uncompressed per commit. #111
   or a cleanup policy in Terraform bounds that growth.
+- Note (2026-12-04): `brt-images` now has a cleanup policy (#176, `Deployment/terraform-project2/artifact_registry.tf`): untagged images are deleted after 7 days, except that every `brt-train` image, tagged or not, and the 10 newest `brt-serving` images are kept. Training images and tagged serving images are never deleted, so the repository still grows with each main run and each deploy (runbook, "Cleanup policy on `brt-images` (#176)").
 - The uploaded artifacts hold the run folders and the MLflow store, which include each model's test
   metrics (training writes them once, ADR-027). They are artifacts of a public repository.
 - `mlflow` is installed without Airflow's constraints, so its transitive packages are not pinned;
