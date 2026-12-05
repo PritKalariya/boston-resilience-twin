@@ -101,9 +101,11 @@ jobs:
           # A PR compares its merge commit (the checkout) with the base, which lists exactly
           # the PR's files. A push compares the new head with the previous one. If the diff
           # cannot be computed (a new branch, or a force push that dropped the old commit),
-          # run anyway.
+          # run anyway. --no-renames lists a moved file under both names: by default git lists
+          # only the new one, so a script moved to a .md name, or dvc.lock moved away, would
+          # hide that a model file changed (#175).
           if [ "$EVENT" = "pull_request" ]; then BASE="$PR_BASE"; else BASE="$PUSH_BEFORE"; fi
-          if ! git diff --name-only "$BASE" HEAD > changed.txt; then
+          if ! git diff --name-only --no-renames "$BASE" HEAD > changed.txt; then
             echo "model=true" >> "$GITHUB_OUTPUT"
             echo "Cannot diff $EVENT against '$BASE': run anyway"
             exit 0

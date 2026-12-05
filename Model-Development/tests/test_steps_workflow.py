@@ -203,6 +203,61 @@ def test_a_dispatch_or_a_diff_that_fails_runs_the_pipeline(change_step):
     assert change_step(None) == "true"
 
 
+@pytest.mark.parametrize(("moves", "edits", "expected"), [
+    # git's rename detection would list only the new name, a .md file the filter drops
+    ({"Model-Development/scripts/x.py": "Model-Development/docs/x.md"}, {}, "true"),
+    # a file the filter names, moved to a path it does not name
+    ({"Data-Pipeline/dvc.lock": "Data-Pipeline/old/dvc.lock"}, {}, "true"),
+    # the control: an edit of the README alone still skips with real git
+    ({}, {"Model-Development/README.md": "# Model Development\n\nedited\n"}, "false"),
+])
+def test_a_moved_model_file_is_seen_under_its_old_name(workflow, tmp_path, moves, edits, expected):
+    """The real step against a real git repository: a move is listed under both names (--no-renames)."""
+    import os
+    import shutil
+    import subprocess
+
+    if shutil.which("bash") is None or shutil.which("git") is None:
+        pytest.skip("bash or git is not installed")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid", "GIT_CONFIG_GLOBAL": os.devnull}
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    files = {"Model-Development/scripts/x.py": "def train():\n    return 1\n" * 20,
+             "Model-Development/README.md": "# Model Development\n",
+             "Data-Pipeline/dvc.lock": "schema: '2.0'\nstages: {}\n" * 20}
+    for name, text in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text, encoding="utf-8")
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-q", "-m", "base")
+    base = git("rev-parse", "HEAD")
+    for old, new in moves.items():
+        (repo / new).parent.mkdir(parents=True, exist_ok=True)
+        git("mv", old, new)
+    for name, text in edits.items():
+        (repo / name).write_text(text, encoding="utf-8")
+    git("commit", "-q", "-am", "change")
+    if moves:  # the case is real only if git's default diff hides the old name
+        assert set(git("diff", "--name-only", base, "HEAD").splitlines()) == set(moves.values())
+
+    script = tmp_path / "step.sh"
+    script.write_text(workflow["jobs"]["changes"]["steps"][1]["run"], encoding="utf-8")
+    output = tmp_path / "github_output"
+    output.write_text("", encoding="utf-8")
+    done = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)], cwd=repo,
+                          env={**env, "EVENT": "pull_request", "PR_BASE": base, "GITHUB_OUTPUT": str(output)},
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert output.read_text(encoding="utf-8").splitlines() == [f"model={expected}"]
+
+
 def test_the_aggregate_check_logic_is_unchanged(workflow):
     run = workflow["jobs"]["model-ci"]["steps"][0]["run"]
     for text in ('[ "$CHANGES" != "success" ]', '[ "$PIPELINE" = "success" ]', '[ "$PIPELINE" = "skipped" ]'):
