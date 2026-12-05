@@ -24,13 +24,13 @@ The Terraform config sets its own (`versions.tf`).
 
 | Resource | Running | Idle |
 |---|---|---|
-| APIs, the Workload Identity pool and provider, both service accounts, the custom role, IAM grants, the budget | $0 | $0 |
+| APIs, the Workload Identity pool and provider, the service accounts, the custom roles, IAM grants, the budget | $0 | $0 |
 | Vertex AI Model Registry (model versions and aliases) | $0: no endpoint is created (endpoints bill by the hour) | $0 |
 | `brt-images` (Artifact Registry: $0.10 per GB a month after 0.5 GB free, [pricing](https://cloud.google.com/artifact-registry/pricing)) | about $0.65 a month at 7,035 MB on 2026-12-02, before the cleanup policy's first pass | same; every main run adds a training image of about 0.25 GB compressed, so about $0.025 a month more per run |
 | `boston-resilience-twin-p2-models` (Cloud Storage Standard, us-east1: $0.020 per GB a month, [pricing](https://cloud.google.com/storage/pricing)) | cents: a version's files are under 1 MB (about 200 KB for XGBoost) | same |
 | Cloud Run, `brt-model` and `brt-web` (#161, [pricing](https://cloud.google.com/run/pricing)) | cents a month at the evening run's load, one `/predict` call a day plus the map page's visits ([ADR-038](../decisions/ADR-038-serving-on-cloud-run.md)). The worst case, a request flood on the public `brt-web`, is in [Serving, Cost](serving.md#cost) | $0: both scale to zero and bill CPU only while a request is served |
-| Gemini on Vertex AI (the response agent, #173) | Not decided as of 2026-12-02: the tier and the daily call cap are open in #173, which sets this row | $0: billed per call, nothing runs between calls |
-| **Total** | **about $0.65 a month on 2026-12-02 plus cents for Cloud Run, plus Gemini once #173 decides it** | **about $0.65 a month** |
+| The response agent (#173): Gemini on Vertex AI and the Cloud Run service `brt-agent` | $0 until the evening run calls it (part 3 of #173). Then one request an evening: Gemini about 1.3 cents, at most about 35 cents if every call the daily cap allows is used, and Cloud Run inside its free tier ([The agent service (#173)](#the-agent-service-173)) | $0: `brt-agent` scales to zero, and Gemini bills per call |
+| **Total** | **about $0.65 a month on 2026-12-02 plus cents for Cloud Run, plus about 1.3 cents an evening for Gemini once the evening run calls the agent** | **about $0.65 a month** |
 
 ### Cleanup policy on `brt-images` (#176)
 
