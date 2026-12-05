@@ -8,11 +8,163 @@ IE7374 MLOps, Northeastern University, Fall 2026.
 
 - Forecasts each evening which Boston neighborhoods will see a surge in storm-related 311 requests the next day.
 - Grades every forecast against the next day's 311 reports, tracks fairness across neighborhoods, detects drift, and retrains automatically.
-- Core innovation: a fairness-aware retraining controller that decides when and how to retrain, compared against fixed schedules.
+- Retrains on a rule calibrated on a replay of 18 months of history: a drop in 30-day F1, drift that lasts, or a recall gap between poverty groups ([ADR-047](docs/decisions/ADR-047-retraining-rule.md)). A retrained model replaces the served one only if it passes the gates, and every deploy is tested before it takes traffic.
 
 **Data Pipeline submission:** [Data-Pipeline/README.md](Data-Pipeline/README.md) has the full pipeline documentation: setup, getting the data, running each step and the DAG, a one-year small run, code structure, DVC, and where each evaluation criterion is met.
 
 **Model Development submission:** [Model-Development/README.md](Model-Development/README.md) has the model and its results, how to train, evaluate and check bias without our cloud, MLflow screenshots, the comparison, bias and SHAP plots, the CI runs, and [where each item of the assignment is met](Model-Development/README.md#assignment-criteria).
+
+**Deployment submission:** the section below. It says what runs where, how to replicate it, how it is monitored and retrained, the known limitations, and [where each item of the guidelines is met](#deployment-criteria).
+
+## Deployment
+
+### What is deployed and where
+
+Everything runs on Google Cloud, in two projects (ADR-009): project 1 (`boston-resilience-twin`) holds the Airflow VM, the data bucket and Cloud Monitoring; project 2 (`boston-resilience-twin-p2`) holds Cloud Run, Artifact Registry and the Vertex AI Model Registry.
+
+| What | Where | Who can reach it |
+|---|---|---|
+| The model service `brt-model`: `POST /predict` | Cloud Run, project 2: `https://brt-model-fd5hb7c3ia-ue.a.run.app` | Private: only the Airflow VM's service account and project 2 admins, with an identity token. Anyone else gets 403 |
+| The web service `brt-web`: `GET /forecasts/{date}` and the map page at `/` | Cloud Run, project 2: `https://brt-web-fd5hb7c3ia-ue.a.run.app` | Public. Try [`/forecasts/2026-12-05`](https://brt-web-fd5hb7c3ia-ue.a.run.app/forecasts/2026-12-05), the first live evening's forecast. The map page is #172 (PR #210) |
+| The model | Vertex AI Model Registry, project 2: model `surge-forecast`, the `production` alias, files in `gs://boston-resilience-twin-p2-models` | Project 2 roles |
+| The serving image | Artifact Registry `brt-images`, project 2: `brt-serving@sha256:<digest>`, one per deploy | Project 2 roles |
+| The evening run (18:05 Boston) | `daily_pipeline` in Airflow on `airflow-vm`, project 1 | Project 1 roles (an IAP tunnel) |
+| Forecasts, data manifests, monitoring outputs, retrain decisions | `gs://boston-resilience-twin-data`, project 1: `forecasts/`, `manifests/`, `monitoring/` | Project 1 roles; `brt-web` reads `forecasts/` |
+| The dashboard and alert policies | Cloud Monitoring, project 1 (#171, PR #218) | Project 1 roles |
+| CI/CD | GitHub Actions: `ci.yml`, `model.yml`, `deploy.yml`, `monitor.yml` | The Actions tab |
+
+### How it fits together
+
+1. **Each evening at 18:05 Boston**, `daily_pipeline` on the VM builds tomorrow's inputs, writes the data manifest (`manifests/<as_of>.json`), sends tomorrow's 24 rows to `brt-model`'s `/predict` and writes `forecasts/<date>.parquet`, which `brt-web` serves. Slack gets one summary. At 20:00 `forecast_check` alerts if the file is missing ([ADR-041](docs/decisions/ADR-041-evening-run.md)).
+2. **At 20:30**, `monitor.yml` grades every stored forecast against final labels (7- and 30-day F1, precision, recall), computes the recall gap between poverty groups, checks drift with Evidently against the same weeks of earlier years, writes `monitoring/<date>.json` and the Cloud Monitoring points, and decides whether to retrain ([ADR-045](docs/decisions/ADR-045-live-grading-and-drift.md), [ADR-047](docs/decisions/ADR-047-retraining-rule.md)).
+3. **A retrain decision dispatches `model.yml`** with the evening's manifest. It trains on the files the manifest names (checked by md5, [ADR-046](docs/decisions/ADR-046-live-data-versions.md)) with the rolling split ([ADR-043](docs/decisions/ADR-043-rolling-split-for-retrains.md)), runs the gates, pushes a version to the registry and promotes it only if it beats the champion. Slack says "Retraining triggered", and then what the gates decided.
+4. **A new champion dispatches `deploy.yml`**, which builds the image from the registry's `production` model, deploys it with no traffic, smoke-tests it, and moves traffic only on a pass; a failure puts `production` back ([ADR-042](docs/decisions/ADR-042-rollout-safety.md)). A push to `main` that changes `Serving/` or `Frontend/` deploys the same way. Slack says which.
+
+### Replicate it
+
+There are three ways in, from no cloud at all to a project of your own.
+
+**Without any cloud (Docker only).** Train a model locally, build the serving image around it and call `/predict` on your machine: [Serving/README.md, "Run it locally without our cloud"](Serving/README.md#run-it-locally-without-our-cloud). It needs Docker and the two data files the Data Pipeline builds ([Model-Development/README.md, "Run it without our cloud"](Model-Development/README.md#run-it-without-our-cloud)).
+
+**With our projects** (a teammate with the project 2 roles of ADR-036):
+
+```bash
+gh workflow run deploy.yml --ref main                       # deploy the production model: no traffic, smoke test, then traffic
+gh run list --workflow deploy.yml --limit 1                 # its outcome; the job summary names the version and revisions
+curl -s https://brt-web-fd5hb7c3ia-ue.a.run.app/health      # {"status":"ok"}
+curl -s -H "Authorization: Bearer $(gcloud auth print-identity-token)" https://brt-model-fd5hb7c3ia-ue.a.run.app/health
+curl -s -X POST -H "Authorization: Bearer $(gcloud auth print-identity-token)" -H 'Content-Type: application/json' \
+  --data @docs/contracts/fixtures/predict/request.json https://brt-model-fd5hb7c3ia-ue.a.run.app/predict
+```
+
+The deploy script can also be run by hand: [docs/runbook/serving.md, "Deploy"](docs/runbook/serving.md#deploy). What each check and each refusal means is in the same runbook.
+
+**In your own Google Cloud project.** Our projects' names are in a few committed settings, so a fresh project takes these steps.:
+
+1. Create the project, link billing, and create the Terraform state bucket (ADR-030, "Bootstrap").
+2. Copy `Deployment/terraform-project2/terraform.tfvars.example` to `terraform.tfvars` with your project id, billing account, admins and GitHub repository ids. `data_bucket_name` and `airflow_vm_sa_email` default to our project 1: set them to a bucket and a service account of yours. Point the backend in `Deployment/terraform-project2/versions.tf` at your state bucket.
+3. Put your project, model bucket and image repository in `Model-Development/registry/registry.csv` (`project`, `model_bucket`, `serving_image`).
+4. `terraform init` and `terraform apply` in `Deployment/terraform-project2` ([docs/runbook/project-2-terraform.md, "Apply (human only)"](docs/runbook/project-2-terraform.md#apply-human-only)): Cloud Run, Artifact Registry, the model bucket, the CI identity and its roles.
+5. Train and push a version, and promote it: [Model-Development/README.md, "Model registry: push, champion and rollback (M8)"](Model-Development/README.md#model-registry-push-champion-and-rollback-m8).
+6. Deploy with `Serving/scripts/deploy.py` and verify with the `/health` and `/predict` calls above, against your services' URLs.
+7. To run the workflows from your fork, replace the Workload Identity provider and service account in `.github/workflows/model.yml`, `deploy.yml` and `monitor.yml` with your Terraform outputs ([docs/runbook/project-2-terraform.md, "Read the outputs"](docs/runbook/project-2-terraform.md#read-the-outputs)).
+
+### Serving commands
+
+From the repo root. The rest are in [Serving/README.md](Serving/README.md) and [docs/runbook/serving.md](docs/runbook/serving.md).
+
+| Task | Command |
+|---|---|
+| Tests, as CI runs them | `docker build --target test -f Serving/Dockerfile -t serving:test .` then `docker run --rm --network none serving:test python -m pytest tests --cov=serving --cov=/app/scripts --cov-fail-under=70` |
+| Serve a local model on port 8081 | `SERVE_MODEL_DIR="$HOME/brt-serve-model" docker compose --profile serve up -d --build --wait serving` |
+| Stop it | `docker compose --profile serve down serving` |
+| Fetch and check the production model, deploy nothing | `python Serving/scripts/deploy.py --dry-run --keep ~/brt-prod-model` (project 2 read access) |
+| Deploy from `main` | `gh workflow run deploy.yml --ref main` |
+| Roll back | [docs/runbook/serving.md, "Roll back"](docs/runbook/serving.md#roll-back) |
+
+### Monitoring and retraining
+
+- **Model decay.** `Monitoring/src/monitoring/grade.py` grades every forecast once its labels are final (48 hours): F1, precision and recall over 7 and 30 days, and per poverty group the recall and false-positive rate (Fairlearn).
+- **Data shift.** `Monitoring/src/monitoring/drift.py`: Evidently compares the last 14 days of model inputs, and the predicted probability, with the same calendar days of each year from 2024 on. The HTML report goes to `monitoring/drift/<date>.html`.
+- **Where to see it.** The metrics are custom metrics in Cloud Monitoring, project 1 ([metric-names.md](docs/contracts/metric-names.md)), on the dashboard and alert policies of #171.
+- **The trigger.** `Retraining-Controller/src/retraining/rule.py`, with the thresholds in [`Retraining-Controller/config/thresholds.yaml`](Retraining-Controller/config/thresholds.yaml), calibrated on [the replay](Retraining-Controller/README.md#the-replay). `monitor.yml` dispatches `model.yml` at most once a decision, never while one runs, and not inside a 14-day cooldown.
+- **Notifications.** Slack: the evening summary, a missing forecast, every failed task or workflow, "Retraining triggered", the gates' decision, and each rollout's outcome.
+
+Live evidence: deploy runs [47201639272](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47201639272) (dispatched, 2026-12-03) and [47406300889](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47406300889) (started by a push to `main`, 2026-12-04); monitor run [47503589007](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47503589007) (2026-12-05: graded, drift, metrics written to project 1); `model.yml` run [47469460264](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47469460264), trained on `manifests/2026-12-04.json`.
+
+**Screenshots** (to come before the 2026-12-06 freeze, each dated): the Cloud Monitoring dashboard after #171's apply, and Slack's evening summary, "Retraining triggered" and rollout messages.
+
+### Known limitations
+
+As of 2026-12-05, from the reviews of the Deployment work:
+
+1. Live `snow_ice` counts miss the legacy-only snow categories if the legacy 311 export stops (ADR-005 puts them at about half of last winter's legacy snow requests).
+2. The project 2 runbook's "Cost before you apply" and "Tear down (human only)" sections do not cover Cloud Run yet.
+3. `deploy.py` derives its image repository from `registry.csv`'s `serving_image` row, whose note still says "the training image until the forecast API image exists".
+4. One evening of eleven (2026-11-29) got its GFS day-1 hours from a different run than the archive keeps, over the 0.05 parity tolerance (ADR-039's first "Revisit when"). The fix is decided after Dec 6 if more evenings fail.
+5. `sensitivity.py` and `compare_tuned.py` read the `dvc.lock` data version and take no `--manifest`, so a manifest-trained selection makes `sensitivity.py` raise `SensitivityError`.
+6. If the registry push step fails after `upload_version`, `registry.json` is never written, so Slack says "Model not pushed" while a version may exist.
+7. `registry.py rescore` gives a traceback instead of exit 2 when `files` in its input is a list or a string.
+8. The rolling split's 30-day test window can hold no surge day. Run [47469460264](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47469460264) (2026-12-04, `manifests/2026-12-04.json`) had 720 test rows and no surge, so every test metric was n/a and promotion rested on validation alone (`gates.csv`: `f1_split,validation`, by design). There is no test-window overfit signal until a storm lands in the window.
+
+### Deployment criteria
+
+Each item of sections 2, 3, 5, 6, 7 and 8 of the Deployment guidelines, with where it is met. Section 4 (edge deployment) does not apply.
+
+**2. Cloud vs. edge**
+
+| Item | Where |
+|---|---|
+| Cloud provider and service | Google Cloud. Cloud Run serves the model (`brt-model`) and the forecasts and map (`brt-web`); Vertex AI Model Registry versions the model; Artifact Registry holds the images. Why Cloud Run and not a Vertex AI endpoint: [ADR-037](docs/decisions/ADR-037-deployment-architecture.md), [ADR-038](docs/decisions/ADR-038-serving-on-cloud-run.md) |
+
+**3. Cloud deployment**
+
+| Item | Where |
+|---|---|
+| 3.1 Deployment service | Cloud Run, two services from one image ([`Serving/`](Serving), [`Deployment/terraform-project2/cloud_run.tf`](Deployment/terraform-project2/cloud_run.tf)); the model versions in Vertex AI Model Registry ([`Model-Development/scripts/registry.py`](Model-Development/scripts/registry.py)) |
+| 3.2 Deployment automation: pull the latest model | [`Serving/scripts/deploy.py`](Serving/scripts/deploy.py) resolves the registry's `production` alias, downloads its files and checks every sha256 |
+| 3.2 Deploy or update the service | `deploy.py` builds and pushes the image and points both services at its digest; [`deploy.yml`](.github/workflows/deploy.yml) deploys with no traffic, smoke-tests (`rollout.py smoke`, [`Serving/scripts/rollout.py`](Serving/scripts/rollout.py)) and moves traffic on a pass; infrastructure by Terraform ([`Deployment/terraform-project2/`](Deployment/terraform-project2)) |
+| 3.2 Monitor and log the deployment | The job summary, the `rollout` artifact, one `brt-deploy` entry per run in Cloud Logging, the service's JSON logs, and Slack ([Serving/README.md, "Rollouts"](Serving/README.md#rollouts)) |
+| 3.3 Connection to the repository | `deploy.yml` runs on a push to `main` that changes `Serving/` or `Frontend/`, and on a dispatch from `model.yml` after a new champion; GitHub reaches Google Cloud through Workload Identity Federation, no keys ([ADR-030](docs/decisions/ADR-030-project-2-infrastructure.md)) |
+| 3.4 Replication: environment, deploy scripts, verification | [Replicate it](#replicate-it) |
+
+**5. Model monitoring and triggering retraining**
+
+| Item | Where |
+|---|---|
+| 5.1 Monitoring model decay | [`Monitoring/src/monitoring/grade.py`](Monitoring/src/monitoring/grade.py): 7- and 30-day F1, precision, recall; metric points in Cloud Monitoring ([`metrics.py`](Monitoring/src/monitoring/metrics.py)); [`monitor.yml`](.github/workflows/monitor.yml) each evening |
+| 5.2 Detecting data shift | [`Monitoring/src/monitoring/drift.py`](Monitoring/src/monitoring/drift.py): Evidently, inputs and predicted probability against the same weeks of earlier years ([ADR-045](docs/decisions/ADR-045-live-grading-and-drift.md)) |
+| 5.3 Thresholds for retraining | [`Retraining-Controller/config/thresholds.yaml`](Retraining-Controller/config/thresholds.yaml), applied by [`rule.py`](Retraining-Controller/src/retraining/rule.py), calibrated on [the replay](Retraining-Controller/replay) ([ADR-047](docs/decisions/ADR-047-retraining-rule.md)) |
+| 5.4 Automated retraining: new data, retrain, validate, deploy if better | `monitor.yml` dispatches [`model.yml`](.github/workflows/model.yml) with the evening's data manifest; it trains on that data ([ADR-046](docs/decisions/ADR-046-live-data-versions.md)), runs the gates and the bias check, promotes only a model that beats the champion, and then dispatches `deploy.yml`; otherwise the champion stays |
+| 5.5 Notifications | Slack from every workflow: [`Monitoring/src/monitoring/notify.py`](Monitoring/src/monitoring/notify.py) ("Retraining triggered"), `model.yml`'s gate and push messages, `deploy.yml`'s rollout outcome |
+
+**6. Code submission**
+
+| Item | Where |
+|---|---|
+| 6.1 Deployment scripts | [`Serving/scripts/deploy.py`](Serving/scripts/deploy.py), [`rollout.py`](Serving/scripts/rollout.py) (smoke test, promote, abort); [`deploy.yml`](.github/workflows/deploy.yml) |
+| 6.2 Connection to the repository | [`deploy.yml`](.github/workflows/deploy.yml), [`model.yml`](.github/workflows/model.yml), [`monitor.yml`](.github/workflows/monitor.yml); the CI identity in [`Deployment/terraform-project2/ci_identity.tf`](Deployment/terraform-project2/ci_identity.tf) |
+| 6.3 Monitoring and triggering retraining | [`Monitoring/`](Monitoring), [`Retraining-Controller/`](Retraining-Controller) |
+| 6.4 Environment configuration | [`docker-compose.yaml`](docker-compose.yaml), each component's `Dockerfile`, Terraform for both projects ([`Deployment/`](Deployment)), [`.env.example`](.env.example) |
+| 6.5 Logs and monitoring | Cloud Logging (the services' JSON logs, the `brt-deploy` entries), Cloud Monitoring (the custom metrics and #171's dashboard and alert policies), Slack |
+
+**7. Video**
+
+| Item | Where |
+|---|---|
+| A fresh environment, setup, deploy, verify, 5 to 10 minutes | The video link goes here once it is recorded |
+
+**8. Evaluation criteria**
+
+| Item | Where |
+|---|---|
+| 8.1 Correctness and completeness, automated | The chain in [How it fits together](#how-it-fits-together): no step between a retrain decision and a tested deploy needs a person |
+| 8.2 Documentation and replication | [Replicate it](#replicate-it), the component READMEs and [docs/runbook/](docs/runbook) |
+| 8.3 Edge optimization | Not applicable (cloud) |
+| 8.4 CI/CD triggers deployment on new model versions | `model.yml` dispatches `deploy.yml` after a promotion; a push to `main` under `Serving/` or `Frontend/` deploys too |
+| 8.5 Logs and monitoring | 6.5 above |
+| 8.6 Monitoring and retraining | Section 5 above |
+| 8.7 Video | Section 7 above |
 
 ## Repository structure
 
@@ -20,11 +172,12 @@ IE7374 MLOps, Northeastern University, Fall 2026.
 boston-resilience-twin/
 ├── Data-Pipeline/          Airflow DAGs, scripts, tests, DVC
 ├── Model-Development/      training, tuning, evaluation, bias checks, SHAP
-├── Retraining-Controller/  replay environment, policy, baselines
-├── Agents/                 response agent, critic, agent evals
-├── Deployment/             Dockerfiles, Terraform, Cloud Run configs
-├── Monitoring/             drift jobs, dashboards, alert rules
-├── Frontend/               digital twin map and dashboards
+├── Serving/                the model service on Cloud Run: /predict, /forecasts/{date}, the deploy script
+├── Monitoring/             grading, fairness, drift (Evidently), metric points, the retrain dispatch
+├── Retraining-Controller/  the retraining rule, its thresholds and the replay they came from
+├── Agents/                 the daily brief agent and its critic
+├── Deployment/             Terraform for project 1 (VM, data bucket) and project 2 (Cloud Run, registry)
+├── Frontend/               the forecast map page
 ├── .github/workflows/      CI/CD pipelines
 ├── docs/                   project status, decision records, runbook
 ├── docker-compose.yaml     shared Airflow stack for every component (ADR-017)

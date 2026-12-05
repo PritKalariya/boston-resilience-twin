@@ -705,7 +705,7 @@ version    1  default,production           lightgbm  data a719afeb9695 commit b4
 
 Before #175, every later merge that touches `Model-Development/` retrained and pushed again, so `status` grew by a version each time: the merges of #151, #155, #150 and #148 added versions 3 to 6, each `keep_champion` against version 1 with the same re-scored numbers (main run 43792327977 registered version 6). Since #175 a retrain whose `model.joblib` equals the champion's registers nothing (runbook, [Model registry (#111, ADR-006)](../docs/runbook/training.md#model-registry-111-adr-006)).
 
-**Rollback, exercised live** (2026-11-16, a laptop login, on versions 1 to 5). Versions 1 and 2 hold the same `model.joblib` and nothing serves from the registry yet, so only aliases moved, and the second command put `production` back on version 1:
+**Rollback, exercised live** (2026-11-16, a laptop login, on versions 1 to 5). Versions 1 and 2 held the same `model.joblib`, and nothing served from the registry then (deploys have followed the `production` alias since ADR-042), so only aliases moved, and the second command put `production` back on version 1:
 
 ```text
 $ python Model-Development/scripts/registry.py status
