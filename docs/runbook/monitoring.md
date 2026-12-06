@@ -92,7 +92,7 @@ On 2026-12-06 it printed `2645e2cc04002b31210451a23fd7b6ad45ea5d68043f6eed0bc2b1
 
 Until the model workflow's go-live, the dispatched retrain is refused and still opens the cooldown (above). Do not force a second retrain to make up for it: wait for go-live, then force one with a reason if it is still needed.
 
-**To change a threshold,** open a reviewed PR that edits `Retraining-Controller/config/thresholds.yaml` and commits a new replay run with it ([The replay](../../Retraining-Controller/README.md#the-replay)). Any byte changed, a comment included, changes `thresholds_sha256`. The alert policies hold copies (`drift_share_alert_threshold` of `alerts.drift_share`, and the F1 alert's floor from `f1_decay.margin` and `min_positives`), so a change there also needs [Apply the alerting](#apply-the-alerting). Which values to use is the owner's decision, never a guess (`CLAUDE.md`, "Open").
+**To change a threshold,** open a reviewed PR that edits `Retraining-Controller/config/thresholds.yaml` and commits a new replay run with it ([The replay](../../Retraining-Controller/README.md#the-replay)). Any byte changed, a comment included, changes `thresholds_sha256`. The alert policies hold copies: `drift_share_alert_threshold` (`alerts.drift_share`), `f1_decay_alert_threshold` (the champion's `validation.f1` minus `f1_decay.margin`) and `f1_decay_min_positives` (`f1_decay.min_positives`). A change to any of those, or a promotion that changes the champion's validation F1, also needs [Apply the alerting](#apply-the-alerting). Which values to use is the owner's decision, never a guess (`CLAUDE.md`, "Open").
 
 ### A forecast whose manifest was replaced
 

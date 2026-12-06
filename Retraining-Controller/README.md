@@ -20,7 +20,7 @@ The thresholds are frozen in [config/thresholds.yaml](config/thresholds.yaml). E
 
 `python -m retraining.decide --bucket <copy> --today <date> --model <folder> --out <dir>` runs in the Monitoring image in `.github/workflows/monitor.yml` (the image copies `src/retraining` and the thresholds file). It reads today's monitoring output and the earlier ones the drift test needs, and writes `monitoring/decisions/<date>.json` and `latest.json` under `--out`; the workflow uploads both, the dated file first. With no monitoring output for today it writes nothing. The workflow steps are in [docs/runbook/monitoring.md](../docs/runbook/monitoring.md#monitor-workflow-163), and how to read and act on a decision in its [The retrain decision](../docs/runbook/monitoring.md#the-retrain-decision-170-adr-047).
 
-**Run it locally**, Docker only, from the repository root, with a copy of the bucket's monitoring outputs and the served version's folder. The step reads only the folder's `metadata.json` (`validation.f1`); without `--model` it skips the F1 test:
+**Run it locally**, Docker only, from the repository root, with a copy of the bucket's monitoring outputs and the served version's folder in `model/`: with project 2 access `Serving/scripts/deploy.py --dry-run --keep model` writes it, and without it run 47440889548's artifacts give the same files ([The replay](#the-replay)). The step reads only the folder's `metadata.json` (`validation.f1`); with no folder it prints `no model folder, so no F1 test` and skips that test:
 
 ```bash
 docker build -f Retraining-Controller/Dockerfile --target runtime -t brt-retrain:local .
