@@ -178,9 +178,9 @@ jobs:
       cov_source: agents
 
   # The monitor workflow's code (#163, #169, ADR-037): grading, drift, the monitoring output and its metric
-  # points, the dispatch rule, the decide stub and the Slack message. Its image copies the contract schemas,
-  # fixtures, two config files and the three workflow files it checks from outside Monitoring/, so its build
-  # context is the repository root.
+  # points, the dispatch rule and the Slack message; the image also carries #170's decide step. Its image
+  # copies the contract schemas, fixtures, config files and the three workflow files it checks from outside
+  # Monitoring/, so its build context is the repository root.
   monitoring:
     name: Monitoring
     uses: ./.github/workflows/component-ci.yml
@@ -188,6 +188,17 @@ jobs:
       component: Monitoring
       context: .
       cov_source: monitoring
+
+  # The retraining trigger (#170): the rule, the decide step and the replay. Its image copies Monitoring's
+  # code (the replay grades with it), the contract schemas and fixtures and the thresholds file, so its build
+  # context is the repository root.
+  retraining-controller:
+    name: Retraining-Controller
+    uses: ./.github/workflows/component-ci.yml
+    with:
+      component: Retraining-Controller
+      context: .
+      cov_source: retraining
 
   # The forecast map page (#172): Node's built-in test runner on Frontend/tests, in a Node LTS image pinned by
   # digest, with the checkout mounted read-only and no network, failing below 70 percent line coverage of
@@ -217,7 +228,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [lint-and-test, terraform, component-template, serving, agents, monitoring, frontend]
+    needs: [lint-and-test, terraform, component-template, serving, agents, monitoring, retraining-controller, frontend]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

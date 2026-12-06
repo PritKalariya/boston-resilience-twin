@@ -24,6 +24,7 @@ DAGS = Path(__file__).resolve().parents[1] / "dags"
 FULL = steps.DateRange()
 DEFINES_A_DAG = re.compile(r"^@dag\b|\bDAG\(", re.MULTILINE)  # a file that builds a DAG, not a helper
 EVENING_TASKS = ("write_manifest", "score_forecast", "evening_summary")  # the evening run, in order (#162)
+BRIEF = "evening_brief"  # the evening brief, beside the summary (#173, ADR-044)
 _BAGS: dict = {}
 
 
@@ -144,15 +145,15 @@ def test_every_real_step_and_placeholder_is_one_task(dag):
     ids = [task.task_id for task in dag.tasks]
     assert len(ids) == len(set(ids))
     assert set(ids) == (set(steps.SCRIPTS) | set(steps.LOCAL) | set(steps.PLANNED)
-                        | {"check_range", "push_data", *EVENING_TASKS})
+                        | {"check_range", "push_data", *EVENING_TASKS, BRIEF})
 
 
-def test_every_task_runs_after_the_range_check_and_the_run_ends_with_the_push_and_the_summary(dag):
-    # Anything else at the start would run before the params are checked. Two ends: the push, after the
-    # history steps, and the evening run's summary (#162). The push does not wait for forecast_rows, whose
-    # file is not a DVC output (#160).
+def test_every_task_runs_after_the_range_check_and_the_run_ends_with_the_push_the_summary_and_the_brief(dag):
+    # Anything else at the start would run before the params are checked. Three ends: the push, after the
+    # history steps, and the evening run's summary (#162) and brief (#173). The push does not wait for
+    # forecast_rows, whose file is not a DVC output (#160).
     assert [task.task_id for task in dag.roots] == ["check_range"]
-    assert sorted(task.task_id for task in dag.leaves) == ["evening_summary", "push_data"]
+    assert sorted(task.task_id for task in dag.leaves) == [BRIEF, "evening_summary", "push_data"]
     assert "forecast_rows" not in upstream_of(dag, "push_data")
 
 
@@ -381,6 +382,15 @@ def test_a_summary_slack_refuses_is_a_warning_not_a_failed_run(bag, monkeypatch,
         module.send_evening_summary(result, datetime(2026, 11, 24, 23, 5, tzinfo=timezone.utc))  # no raise
     assert "the forecast is published (gs://boston-resilience-twin-data/forecasts/2026-11-25.parquet)" in caplog.text
     assert "HTTP 500" in caplog.text
+
+
+def test_the_brief_follows_the_scoring_beside_the_summary_and_is_never_retried(dag):
+    # The brief is of the forecast score_forecast wrote. It does not wait for the summary, so a brief that fails
+    # cannot hold up the summary, and a retry would spend more of the evening's Gemini calls (#173, ADR-044).
+    brief = dag.get_task(BRIEF)
+    assert brief.upstream_task_ids == {"score_forecast"}
+    assert "evening_summary" not in upstream_of(dag, BRIEF)
+    assert brief.retries == 0
 
 
 # ---- the 20:00 check (#162) ----

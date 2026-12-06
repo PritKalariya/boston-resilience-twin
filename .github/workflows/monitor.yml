@@ -1,6 +1,6 @@
 # Monitor (#163, #169, ADR-037 decisions 4 and 5): each evening after the evening run, grade the forecasts,
-# check drift, write the monitoring output and its Cloud Monitoring points, decide, and dispatch a retrain of
-# model.yml when the decision says so. The decide step is a stub that #170 replaces; it writes nothing yet.
+# check drift, write the monitoring output and its Cloud Monitoring points, decide (#170), and dispatch a
+# retrain of model.yml when the decision says so.
 # The code runs in the Monitoring image (Monitoring/Dockerfile) with no network, on a local copy of the bucket
 # files it needs; the downloads, the served model's download (Serving/scripts/deploy.py --dry-run), the
 # uploads, the metric write, the GitHub calls and the Slack message are on the runner.
@@ -9,6 +9,10 @@
 # metrics.py, and the ADR in docs/decisions/ for #169. The outputs are monitoring/<date>.json
 # (docs/contracts/monitoring-output.md), monitoring/graded/<forecast_date>.parquet, monitoring/drift/<date>.html,
 # and the metrics of docs/contracts/metric-names.md in project 1.
+#
+# The decide step is Retraining-Controller/src/retraining/decide.py (#170), in the same image: the rule reads
+# today's monitoring output, the earlier ones its drift test needs, the served model's validation F1 and
+# Retraining-Controller/config/thresholds.yaml, and writes monitoring/decisions/<date>.json and latest.json.
 #
 # The dispatch rule is Monitoring/src/monitoring/dispatch.py: a person's reason forces one retrain;
 # otherwise only today's decision, when it says retrain, has not been dispatched yet, no model.yml run on
@@ -121,6 +125,17 @@ jobs:
           fetch "$BUCKET/manifests/*.json" bucket/manifests/
           fetch "$BUCKET/forecasts/*.parquet" bucket/forecasts/
 
+      # Every earlier monitoring/<date>.json, for the decide step's drift test (drift lasting several days):
+      # one small file an evening, at the top of monitoring/ only. Today's is replaced by the output step.
+      - name: Download the earlier monitoring outputs
+        id: history
+        run: |
+          mkdir -p bucket/monitoring
+          if ! gcloud storage cp "$BUCKET/monitoring/*.json" bucket/monitoring/ 2> "$RUNNER_TEMP/gcloud.err"; then
+            if grep -q "matched no objects" "$RUNNER_TEMP/gcloud.err"; then echo "no monitoring output in the bucket yet"; exit 0; fi
+            cat "$RUNNER_TEMP/gcloud.err"; exit 1
+          fi
+
       # Which DVC files grading and drift read (the latest labels and features, each recent evening's forecast
       # rows) and which registry version issued the newest forecast.
       - name: List the inputs
@@ -179,18 +194,34 @@ jobs:
           fi
           if [ -f out/drift.html ]; then gcloud storage cp out/drift.html "$BUCKET/monitoring/drift/$today.html"; fi
 
-      - name: Decide (stub, #170)
+      # Writes out/monitoring/decisions/<today>.json and latest.json, or nothing when there is no monitoring
+      # output for today. The model folder is empty before the first forecast; the F1 test is then skipped.
+      - name: Decide
         id: decide
-        run: docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD/bucket:/data:ro" "$IMAGE" python -m monitoring.stubs decide --bucket /data --today "$today"
+        run: |
+          docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/bucket:/data:ro" \
+            -v "$PWD/model:/model:ro" -v "$PWD/out:/out" "$IMAGE" \
+            python -m retraining.decide --bucket /data --today "$today" --model /model --out /out
 
-      # After decide, which will write it: latest.json is what the dispatch acts on, and the dated files
-      # are where an earlier retrain's cooldown is read.
-      - name: Download the decisions
+      # Today's decision goes up first, the dated file and then latest.json from the same local bytes, so
+      # latest.json is never behind it (retrain-decision.md, "Where it breaks"). Then every decision comes down:
+      # latest.json is what the dispatch acts on, and the dated files are where an earlier retrain's cooldown
+      # is read. A dry run uploads nothing and puts today's decision in the copy instead.
+      - name: Upload and download the decisions
         id: decisions
         run: |
+          decision="out/monitoring/decisions/$today.json"
+          if [ -f "$decision" ] && [ "$DRY_RUN" != "true" ]; then
+            gcloud storage cp "$decision" "$BUCKET/monitoring/decisions/$today.json"
+            gcloud storage cp "$decision" "$BUCKET/monitoring/decisions/latest.json"
+          fi
           if ! gcloud storage cp "$BUCKET/monitoring/decisions/*.json" bucket/monitoring/decisions/ 2> "$RUNNER_TEMP/gcloud.err"; then
-            if grep -q "matched no objects" "$RUNNER_TEMP/gcloud.err"; then echo "no decision in the bucket yet"; exit 0; fi
-            cat "$RUNNER_TEMP/gcloud.err"; exit 1
+            if ! grep -q "matched no objects" "$RUNNER_TEMP/gcloud.err"; then cat "$RUNNER_TEMP/gcloud.err"; exit 1; fi
+            echo "no decision in the bucket yet"
+          fi
+          if [ -f "$decision" ]; then
+            cp "$decision" "bucket/monitoring/decisions/$today.json"
+            cp "$decision" bucket/monitoring/decisions/latest.json
           fi
           ls bucket/monitoring/decisions
 
@@ -324,6 +355,7 @@ jobs:
           OUTCOME_PYTHON: ${{ steps.python.outcome }}
           OUTCOME_INSTALL: ${{ steps.install.outcome }}
           OUTCOME_DOWNLOAD: ${{ steps.download.outcome }}
+          OUTCOME_HISTORY: ${{ steps.history.outcome }}
           OUTCOME_INPUTS: ${{ steps.inputs.outcome }}
           OUTCOME_FETCH: ${{ steps.fetch.outcome }}
           OUTCOME_GRADE: ${{ steps.grade.outcome }}
@@ -345,6 +377,7 @@ jobs:
           check "Set up Python 3.12" "$OUTCOME_PYTHON"
           check "Install the packages deploy.py needs" "$OUTCOME_INSTALL"
           check "Download the manifests and the forecasts" "$OUTCOME_DOWNLOAD"
+          check "Download the earlier monitoring outputs" "$OUTCOME_HISTORY"
           check "List the inputs" "$OUTCOME_INPUTS"
           check "Download the data and the served model" "$OUTCOME_FETCH"
           check "Grade" "$OUTCOME_GRADE"
@@ -352,7 +385,7 @@ jobs:
           check "Write the monitoring output" "$OUTCOME_OUTPUT"
           check "Upload the monitoring files" "$OUTCOME_UPLOAD"
           check "Decide" "$OUTCOME_DECIDE"
-          check "Download the decisions" "$OUTCOME_DECISIONS"
+          check "Upload and download the decisions" "$OUTCOME_DECISIONS"
           check "Build the metric points" "$OUTCOME_METRICS"
           check "Write the metrics to Cloud Monitoring" "$OUTCOME_PUBLISH"
           check "List model.yml's recent runs" "$OUTCOME_RUNS"
