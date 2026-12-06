@@ -227,8 +227,7 @@ config adds project 2 to project 1's metrics scope (`google_monitoring_monitored
 in `Deployment/terraform/monitoring.tf`). Whoever applies that needs `monitoring.metricsScopes.link`
 in both projects, and Editor does not hold it. So `admin_roles` in `iam.tf` gives every member of
 `project_admins` `roles/monitoring.metricsScopesAdmin`, which holds that one permission and
-read access to projects ([ADR-036](../decisions/ADR-036-project-2-deployment-admin-roles.md), note of
-2026-12-05).
+read access to projects ([ADR-049](../decisions/ADR-049-project-2-metrics-scope-role.md)).
 
 **Kirtan, the project 2 owner, applies project 2 first** ("Apply (human only)" above): the plan adds
 one `google_project_iam_member.admins` per member of `project_admins`. **Then Prit applies project 1**
@@ -246,8 +245,18 @@ gcloud projects get-iam-policy boston-resilience-twin-p2 --flatten='bindings[].m
 It prints one `user:` line per member of `project_admins`. Before the apply it prints nothing (run on
 2026-12-05).
 
-**Cost:** none; IAM grants are free. **Teardown:** remove the role from `admin_roles` in a reviewed
-PR and apply project 2. The link already made stays; only changing or removing it needs the role again.
+**Cost:** none; IAM grants are free.
+
+**Teardown, in this order** (ADR-049):
+
+1. Remove project 1's link: take `google_monitoring_monitored_project.project_2` out of project 1's
+   config in a reviewed PR and Prit applies project 1, or tear down project 1 in full
+   ([Project 1, Tear down](project-1-terraform.md#tear-down)).
+2. Then remove the role from `admin_roles` in a reviewed PR and apply project 2.
+
+Removing the link needs the role in project 2 too. If the role goes first (for example with the
+other two when Deployment ends), project 1's destroy of the link fails with a permission error
+naming `monitoring.metricsScopes.link`; grant the role again, remove the link, then remove the role.
 
 ### Check the CI identities
 
@@ -338,6 +347,10 @@ and a rollback needs them):
 ```bash
 gcloud storage rm -r --all-versions gs://boston-resilience-twin-p2-models/**
 ```
+
+Project 1's link to project 2's metrics must go first: a project 2 destroy removes the
+metrics scope grant, and project 1 then cannot remove the link ([The metrics scope grant
+(#171)](#the-metrics-scope-grant-171), ADR-049).
 
 Then destroy the project 2 resources:
 

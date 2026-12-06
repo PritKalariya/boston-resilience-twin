@@ -1,11 +1,10 @@
 # ADR-036: Project 2 admins get Cloud Run and service account IAM for Deployment
 
-- Status: accepted 2026-11-20
+- Status: accepted 2026-11-20; amended by [ADR-049](ADR-049-project-2-metrics-scope-role.md) (`roles/monitoring.metricsScopesAdmin`, and three roles to drop when Deployment ends)
 - Date: 2026-11-20
 - Owner: Kirtan10
 - Phase: deploy
 - Amends ADR-030 "Teammate access": `project_admins` also hold `roles/run.admin` and `roles/iam.serviceAccountAdmin`. Only ADR-030's status line changes, to point here.
-- Note (2026-12-05): `project_admins` also hold `roles/monitoring.metricsScopesAdmin`, under "Revisit when" (IAM on another resource type, the narrowest role for it). #171's project 1 apply adds project 2 to project 1's metrics scope (`google_monitoring_monitored_project`), and the link needs `monitoring.metricsScopes.link` in both projects. Editor lacks it: on 2026-12-05 Prit's account held it in project 1 but not in project 2 (his comment on #218). Checked with `gcloud iam roles describe` on 2026-12-05: the role holds only `monitoring.metricsScopes.link`, `resourcemanager.projects.get` and `resourcemanager.projects.list`, so over Editor it adds the link alone. `roles/monitoring.admin` also has it but adds six more permissions over Editor (tag bindings on alert policies and dashboards, notification channel verification codes, `stackdriver.projects.edit`). The role's launch stage is Beta; if it is withdrawn, `roles/monitoring.admin` replaces it. Cost: none. Teardown: remove the line from `admin_roles` in `Deployment/terraform-project2/iam.tf` and apply project 2. When Deployment ends, it goes with the other two.
 
 ## Context
 

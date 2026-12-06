@@ -51,8 +51,9 @@ variable "project_admins" {
     project 2, for example ["user:name@northeastern.edu"]. They get
     roles/editor, roles/resourcemanager.projectIamAdmin, roles/run.admin,
     roles/iam.serviceAccountAdmin and roles/monitoring.metricsScopesAdmin
-    (ADR-030 explains why not roles/owner, ADR-036 the last three). No
-    default: supplied through a tfvars file that is never committed.
+    (ADR-030 explains why not roles/owner, ADR-036 the next two, ADR-049
+    the last). No default: supplied through a tfvars file that is never
+    committed.
   EOT
   type        = list(string)
 }

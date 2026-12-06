@@ -79,8 +79,8 @@ resource "google_storage_bucket_iam_member" "ci_writer_models_read" {
 # service accounts (serviceAccountAdmin, for actAs on the runtime account).
 # metricsScopesAdmin holds monitoring.metricsScopes.link, which Editor lacks:
 # project 1's apply adds this project to project 1's metrics scope (#171), and
-# the link needs the permission in both projects. ADR-036 records the widening
-# and what it allows.
+# the link needs the permission in both projects. ADR-036 records the first
+# widening and ADR-049 this one, with its teardown order.
 locals {
   admin_roles = [
     "roles/editor",
