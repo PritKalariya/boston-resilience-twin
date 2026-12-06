@@ -8,11 +8,13 @@ does not matter here; conftest.py's consistent evening rewrites it for the agent
 """
 
 import copy
+import hashlib
 import io
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
 
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from conftest import (BUCKET, DATA_VERSION, DAY, FIXTURES, FORECAST, MANIFEST, MODEL_VERSION, ROWS_BYTES, SCHEMAS,
@@ -41,6 +43,11 @@ FEATURES_URI = json.loads(D5_MANIFEST)["files"]["features"]["content_path"]
 # The monitoring file of the brief with model health measured: the 2026-12-03 fixture, dated before the forecast.
 MEASURED = "monitoring/2026-11-25.json"
 MEASURED_URI = f"gs://{BUCKET}/{MEASURED}"
+# Another monitoring file dated before the forecast, for model health taken from two files.
+OLDER = "monitoring/2026-11-24.json"
+OLDER_URI = f"gs://{BUCKET}/{OLDER}"
+NOT_V1 = json.dumps({**json.loads(monitoring_file("2026-12-03.json")), "contract": "monitoring/v2"}).encode()
+DEEP_JSON = b"[" * 100_000 + b"]" * 100_000  # valid JSON, nested past the parser's recursion limit
 NOT_MEASURED = "Model health is not measured yet because no forecast has been graded."
 ROWS_CLAIMS = (3, 4, 6, 7, 9, 10)  # the D5 brief's claims on the forecast rows file
 NOT_ALLOWED = "is not one of the contract's sources"
@@ -117,6 +124,47 @@ def forecast_without(column: str) -> Change:
     return change
 
 
+def forecast_rows(change_rows: Callable[[list[dict]], object]) -> Change:
+    """Change the forecast file's rows, keeping its schema and its key-value metadata."""
+    def change(brief, files):
+        table = pq.read_table(io.BytesIO(files[FORECAST]))
+        rows = table.to_pylist()
+        change_rows(rows)
+        sink = io.BytesIO()
+        pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), sink)
+        files[FORECAST] = sink.getvalue()
+    return change
+
+
+def forecast_metadata(metadata: dict | None) -> Change:
+    """Replace the forecast file's key-value metadata."""
+    def change(brief, files):
+        sink = io.BytesIO()
+        pq.write_table(pq.read_table(io.BytesIO(files[FORECAST])).replace_schema_metadata(metadata), sink)
+        files[FORECAST] = sink.getvalue()
+    return change
+
+
+def manifest_bytes(data: bytes) -> Change:
+    """Store data as the manifest, with the forecast's and the brief's data_version set to its sha256, so the critic
+    takes it for the manifest the forecast was built from and reads on."""
+    version = "sha256:" + hashlib.sha256(data).hexdigest()
+    versions = forecast_rows(lambda rows: [row.update(data_version=version) for row in rows])
+
+    def change(brief, files):
+        files[MANIFEST] = data
+        versions(brief, files)
+        brief["data_version"] = version
+    return change
+
+
+def manifest(change_document: Callable[[dict], object]) -> Change:
+    """The D5 manifest with its JSON changed, stored as manifest_bytes does."""
+    document = json.loads(D5_MANIFEST)
+    change_document(document)
+    return manifest_bytes(json.dumps(document).encode())
+
+
 def unfound(reason: str) -> tuple[str, ...]:
     """The failures when the forecast rows file cannot be found: one per claim on it, and the associations'."""
     why = f"the forecast rows file cannot be found: {MANIFEST_URI} {reason}"
@@ -139,6 +187,10 @@ BROKEN = (
     Broken("a display inside a word", text("is 14.8;", "is 14.8m;"),
            ("c4: 14.8 does not stand in the text as a whole number",)),
     Broken("a number with no claim", add("Issued at 23:41."), ("the text shows 23, 41, which no claim has",)),
+    Broken("a minus sign that is not a hyphen", text("probability 0.19", "probability \u22120.19"),
+           ("the text shows \u22120.19, which no claim has",)),
+    Broken("a number in other numerals", add("About ½ of the requests are trees."),
+           ("the text shows ½, which no claim has",)),
     Broken("two claims with one id", claim(10, id="c9"), ("c9: 2 claims have this id",)),
     Broken("another day's forecast file", claim(1, file=f"gs://{BUCKET}/forecasts/2026-11-25.parquet"),
            (f"c1: gs://{BUCKET}/forecasts/2026-11-25.parquet {NOT_ALLOWED}",)),
@@ -155,9 +207,21 @@ BROKEN = (
            tuple(f"c{number}: {D5_ROWS_URI} is not readable parquet" for number in ROWS_CLAIMS)),
     Broken("a monitoring file that is not JSON", bucket_file(MEASURED, b"not json"),
            tuple(f"c{number}: {MEASURED_URI} is not JSON" for number in (11, 12, 13)), measured=True),
+    Broken("a monitoring file that is not monitoring/v1", bucket_file(MEASURED, NOT_V1),
+           tuple(f"c{number}: {MEASURED_URI} is not a monitoring/v1 file" for number in (11, 12, 13)), measured=True),
+    Broken("a monitoring file nested too deeply", bucket_file(MEASURED, DEEP_JSON),
+           tuple(f"c{number}: {MEASURED_URI} is nested too deeply to read" for number in (11, 12, 13)), measured=True),
     Broken("a manifest that is not the forecast's", bucket_file(MANIFEST, D5_MANIFEST + b"\n"),
            unfound("is not the manifest the forecast was built from")),
     Broken("no manifest", bucket_file(MANIFEST, None), unfound("does not exist")),
+    Broken("a manifest with no forecast rows path",
+           manifest(lambda document: document["files"]["forecast_rows"].pop("content_path")),
+           unfound("has no files.forecast_rows.content_path")),
+    Broken("a forecast rows path outside the DVC remote",
+           manifest(lambda document: document["files"]["forecast_rows"].update(
+               content_path="gs://another-bucket/rows.parquet")),
+           unfound("gives its path as 'gs://another-bucket/rows.parquet', not an object of the DVC remote")),
+    Broken("a manifest nested too deeply", manifest_bytes(DEEP_JSON), unfound("is nested too deeply to read")),
     Broken("a row that is not in the file", claim(1, row={"unit": "Nowhere", "date": "2026-11-26"}),
            (f"c1: {FORECAST_URI} has no row for Nowhere on 2026-11-26",)),
     Broken("a row of another day", claim(1, row={"unit": "Dorchester", "date": "2026-11-25"}),
@@ -177,6 +241,14 @@ BROKEN = (
            ("Dorchester's association tree_rel28 has no claim on the forecast rows file",)),
     Broken("a model_health value with no claim", edit(lambda brief: brief["model_health"]["f1"].update(value=0.5)),
            ("model_health.f1 is 0.5, but no claim gives it",), measured=True),
+    Broken("model health from two monitoring files",
+           steps(bucket_file(OLDER, monitoring_file("2026-12-03.json")), claim(13, file=OLDER_URI)),
+           (f"model_health's values come from {OLDER_URI} and {MEASURED_URI}",), measured=True),
+    Broken("f1 and recall from two windows",
+           steps(claim(12, field="windows.7d.recall.value", value=0.7143, display="0.71"),
+                 edit(lambda brief: brief["model_health"]["recall"].update(value=0.7143)),
+                 text("the recall 0.70", "the recall 0.71")),
+           ("model_health's f1 and recall come from the 30d and 7d windows",), measured=True),
     # 2. The flagged neighborhoods match the forecast file.
     Broken("a flagged neighborhood left out of flagged", edit(lambda brief: brief["flagged"].pop()),
            ("flagged is Dorchester 0.1873, Roxbury 0.1421, but",)),
@@ -197,6 +269,10 @@ BROKEN = (
            ("the text names Allston, which the forecast file does not flag",)),
     Broken("West Roxbury for Roxbury", text("Roxbury", "West Roxbury"),
            ("the text does not name Roxbury,", "the text names West Roxbury,")),
+    Broken("an unflagged neighborhood in capitals", add("ALLSTON is quiet."),
+           ("the text names Allston, which the forecast file does not flag",)),
+    Broken("West Roxbury with a no-break space", text("Roxbury", "West\u00a0Roxbury"),
+           ("the text does not name Roxbury,", "the text names West Roxbury,")),
     # 3. No input is described as a cause.
     Broken("a cause word about a neighborhood", add("Dorchester is flagged because of the strong gust."),
            ("a sentence that names Dorchester uses 'because', which states a cause",)),
@@ -204,8 +280,25 @@ BROKEN = (
            ("a sentence that names the number of c4 uses 'drives', which states a cause",)),
     Broken("a cause word about an input's column", add("A high tree_rel7 leads to more requests."),
            ("a sentence that names tree_rel7 uses 'leads to', which states a cause",)),
-    Broken("a cause word brief.csv does not list", add("Gusts like these may lead to more requests in Roxbury."),
+    Broken("another form of a cause verb", add("Gusts like these may lead to more requests in Roxbury."),
            ("a sentence that names Roxbury uses 'lead to', which states a cause",)),
+    Broken("a cause in plain words", add("Strong gust forecasts caused these flags."),
+           ("the sentence \"Strong gust forecasts caused these flags.\" uses 'caused', which states a cause",)),
+    Broken("inputs in plain words that drive the surge", add("Strong gusts and tree requests drive the surge."),
+           ("the sentence \"Strong gusts and tree requests drive the surge.\" uses 'drive', which states a cause",)),
+    Broken("a cause word about model health that names a neighborhood",
+           add("Model health is not measured in Dorchester because its storms are rare."),
+           ("a sentence that names Dorchester uses 'because', which states a cause",)),
+    Broken("driving", add("Strong gusts are driving the flags in Dorchester, Roxbury and Mattapan."),
+           ("a sentence that names Dorchester, Roxbury, Mattapan uses 'driving', which states a cause",)),
+    Broken("explain", add("Gusts explain the flag in Roxbury."),
+           ("a sentence that names Roxbury uses 'explain', which states a cause",)),
+    Broken("a cause word split from its neighborhood by e.g.",
+           add("Gusts like these may trigger more requests, e.g. in Dorchester."),
+           ("a sentence that names Dorchester uses 'trigger', which states a cause",)),
+    Broken("a cause word split from its neighborhood by a line break",
+           add("Gusts like these may trigger more requests\nin Dorchester."),
+           ("a sentence that names Dorchester uses 'trigger', which states a cause",)),
     Broken('associations without "not causes"', text("not causes", "not proof"),
            ('the brief has associations, so the text must say the inputs are associations, "not causes"',)),
     # Without its forecast file nothing else is checked.
@@ -214,6 +307,10 @@ BROKEN = (
            (f"{NOTHING}{FORECAST_URI} is not readable parquet",)),
     Broken("a forecast file with no prediction column", forecast_without("prediction"),
            (f"{NOTHING}{FORECAST_URI} has no column prediction",)),
+    Broken("a forecast file that is not forecast/v1", forecast_metadata(None),
+           (f"{NOTHING}{FORECAST_URI} has no contract=forecast/v1 key-value metadata",)),
+    Broken("a forecast row whose prediction is not 0 or 1", forecast_rows(lambda rows: rows[0].update(prediction=2)),
+           (f"{NOTHING}{FORECAST_URI} has no rows, or a row without a unit",)),
 )
 
 
@@ -228,10 +325,13 @@ OUT_OF_SHAPE = {
     "another contract": changed(lambda brief: brief.update(contract="brief/v2")),
     "no claims": changed(lambda brief: brief.pop("claims")),
     "a forecast_date that is not a date": changed(lambda brief: brief.update(forecast_date="26 November")),
+    "a forecast_date that is no day": changed(lambda brief: brief.update(forecast_date="2026-02-30")),
     "a flagged row with no associations": changed(lambda brief: brief["flagged"][0].pop("associations")),
     "model_health without fairness_gap": changed(lambda brief: brief["model_health"].pop("fairness_gap")),
     "a claim whose value is text": changed(lambda brief: brief["claims"][0].update(value="0.096")),
     "a claim whose value is true": changed(lambda brief: brief["claims"][9].update(value=True)),
+    "a claim whose source has no row": changed(lambda brief: brief["claims"][0]["source"].pop("row")),
+    "a claim whose value is too large for a float": changed(lambda brief: brief["claims"][0].update(value=10**400)),
 }
 
 
@@ -244,6 +344,14 @@ def test_the_d5_brief_passes():
 def test_a_brief_with_model_health_measured_passes():
     brief, files = measured()
     assert SCHEMA.errors(brief) == []
+    assert check(brief, FakeBucket(files).read_uri) == []
+
+
+def test_a_cause_word_in_a_sentence_about_model_health_passes():
+    # A sentence with a monitoring claim's number and no input or neighborhood may give a reason, as the D5 brief's
+    # "Model health is not measured yet because no forecast has been graded." does.
+    brief, files = measured()
+    brief["text"] += " The recall is 0.70 because most surges were caught."
     assert check(brief, FakeBucket(files).read_uri) == []
 
 
@@ -286,13 +394,34 @@ def test_a_storage_failure_passes_up():
     ("issued 2026-11-26", ["2026", "11", "26"]),
     ("a probability of 0.10.", ["0.10"]),
     ("a low of -3.5, or .5, over 7d", ["-3.5", ".5", "7"]),
+    ("a dip of \u22123.5", ["\u22123.5"]),
 ])
 def test_what_counts_as_a_number_in_the_text(words, numbers):
     assert critic.NUMBER.findall(words) == numbers
 
 
+@pytest.mark.parametrize("words,sentences", [
+    ("Dorchester is flagged. Gusts are strong.", ["Dorchester is flagged.", "Gusts are strong."]),
+    ("A probability of 0.19. Next one! Then?", ["A probability of 0.19.", "Next one!", "Then?"]),
+    ("Gusts may trigger more requests, e.g. Dorchester sees more.", None),
+    ("Gusts rise, i.e. Roxbury.", None),
+    ("Gusts may trigger more requests\nin Dorchester.", None),
+    ("It is 0.19. in Dorchester.", None),
+])
+def test_where_a_sentence_ends(words, sentences):
+    # None: one sentence. A split too many would put a cause word and its neighborhood in different sentences.
+    assert critic.SENTENCE_END.split(words) == (sentences or [words])
+
+
+def test_a_name_is_read_in_any_case_and_spacing_and_longest_first():
+    units = ("Allston", "Roxbury", "West Roxbury", " ")
+    text = "ALLSTON, west roxbury and West\u00a0Roxbury; then Roxbury's and West\n Roxbury."
+    assert critic._names(text, units) == ["Allston", "West Roxbury", "West Roxbury", "Roxbury", "West Roxbury"]
+    assert critic._names(text, ()) == []
+
+
 def test_the_critic_knows_every_cause_word_and_the_bucket_of_brief_csv(settings):
-    assert set(settings.cause_words) <= set(CAUSE_WORDS)
+    assert set(settings.cause_words) == set(CAUSE_WORDS)
     assert critic.BUCKET == settings.data_bucket
 
 
