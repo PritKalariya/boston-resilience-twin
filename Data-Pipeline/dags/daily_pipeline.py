@@ -66,9 +66,18 @@ import pipeline_steps as steps
 log = logging.getLogger("airflow.task")
 
 # Tasks that share the one-slot heavy_memory pool: runbook "Memory budget on airflow-vm", ADR-031.
-# forecast_rows joined it for the evening run (#162), so it never overlaps the other four.
+# The evening run (#162) added forecast_rows (ADR-041) and validate_processed (ADR-048). Those two start
+# together once the features are written, and side by side they took the host under ADR-031's 450 MiB line
+# on 2026-12-04 and 2026-12-05.
 HEAVY_MEMORY_TASKS = frozenset(
-    {"ingest_alert_history", "ingest_static_layers", "schema_and_statistics", "bias_slicing", "forecast_rows"}
+    {
+        "ingest_alert_history",
+        "ingest_static_layers",
+        "validate_processed",
+        "schema_and_statistics",
+        "bias_slicing",
+        "forecast_rows",
+    }
 )
 HEAVY_MEMORY_POOL = "heavy_memory"
 # 18:05 in Boston time, so the run keeps its local time across daylight saving changes (#162). Only

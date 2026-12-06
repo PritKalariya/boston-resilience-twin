@@ -206,12 +206,33 @@ def test_every_task_sends_the_failure_alert(dag):
         assert alerts.on_task_failure in callbacks, task.task_id
 
 
-def test_exactly_the_five_heavy_tasks_use_the_heavy_memory_pool(dag):
+def test_exactly_the_six_heavy_tasks_use_the_heavy_memory_pool(dag):
     # ADR-031: one slot, so these never overlap. The pool itself is created by airflow-init.
-    # forecast_rows joined for the evening run (#162).
-    heavy = {"ingest_alert_history", "ingest_static_layers", "schema_and_statistics", "bias_slicing", "forecast_rows"}
+    # The evening run (#162) added forecast_rows (ADR-041) and validate_processed (ADR-048).
+    heavy = {
+        "ingest_alert_history",
+        "ingest_static_layers",
+        "validate_processed",
+        "schema_and_statistics",
+        "bias_slicing",
+        "forecast_rows",
+    }
     assert {task.task_id for task in dag.tasks if task.pool == "heavy_memory"} == heavy
     assert all(task.pool != "heavy_memory" for task in dag.tasks if task.task_id not in heavy)
+
+
+def test_in_the_pool_the_forecast_rows_go_before_the_two_reports(dag):
+    # ADR-048: if validate_processed takes the slot first, forecast_rows and the two reports are all ready when
+    # it ends, and Airflow runs the one with the highest priority weight. Under the default rule, downstream,
+    # that is the task's own weight plus all its downstream tasks' (Airflow 3.3.2, task/priority_strategy.py).
+    # The forecast waits for forecast_rows, so the reports must not outrank it.
+    def weight(task_id):
+        task = dag.get_task(task_id)
+        assert task.weight_rule == "downstream"
+        downstream = task.get_flat_relative_ids(upstream=False)
+        return task.priority_weight + sum(dag.get_task(other).priority_weight for other in downstream)
+
+    assert weight("forecast_rows") > max(weight("schema_and_statistics"), weight("bias_slicing"))
 
 
 def test_the_alert_history_runs_after_the_nws_snapshot_it_is_checked_against(dag):
