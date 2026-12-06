@@ -212,7 +212,7 @@ def test_every_manifest_and_forecast_is_downloaded(monitor, runner):
     assert not (runner.work / "bucket/monitoring/2026-12-02.json").exists()
 
 
-@pytest.mark.parametrize("step_id", ["download", "decisions"])
+@pytest.mark.parametrize("step_id", ["download", "history", "decisions"])
 def test_a_gcloud_error_that_is_not_a_missing_file_fails(monitor, runner, step_id):
     result = runner.run(script_of(monitor, step_id), FAKE_GCLOUD_DENY="1")
     assert result.returncode == 1
@@ -223,6 +223,22 @@ def test_a_gcloud_error_that_is_not_a_missing_file_fails(monitor, runner, step_i
 
 
 @needs_jq
+def test_the_earlier_monitoring_outputs_are_downloaded_without_the_subfolders(monitor, runner):
+    runner.put("monitoring/2026-12-01.json")
+    runner.put("monitoring/2026-12-02.json")
+    runner.put("monitoring/decisions/latest.json")
+    assert runner.run(script_of(monitor, "history")).returncode == 0
+    assert sorted(p.name for p in (runner.work / "bucket/monitoring").glob("*.json")) == [
+        "2026-12-01.json", "2026-12-02.json"]
+    assert not (runner.work / "bucket/monitoring/decisions/latest.json").exists()
+
+
+def test_no_earlier_monitoring_output_is_fine(monitor, runner):
+    result = runner.run(script_of(monitor, "history"))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "no monitoring output in the bucket yet"
+
+
 def test_the_fetch_puts_each_file_at_its_path_and_downloads_the_model(monitor, runner):
     runner.fake("python", FAKE_PYTHON)
     files = [{"uri": f"{BUCKET}/dvc/files/md5/ab/{'c' * 30}", "path": f"dvc/files/md5/ab/{'c' * 30}"},
@@ -365,6 +381,32 @@ def test_every_decision_is_downloaded(monitor, runner):
     assert runner.run(script_of(monitor, "decisions")).returncode == 0
     assert sorted(p.name for p in (runner.work / "bucket/monitoring/decisions").iterdir()) == [
         "2026-12-02.json", "2026-12-03.json", "latest.json"]
+
+
+def test_todays_decision_is_uploaded_dated_then_latest_and_read_back(monitor, runner):
+    runner.put("monitoring/decisions/2026-12-01.json", "old")
+    runner.out("monitoring/decisions/2026-12-03.json", '{"date": "2026-12-03"}')
+    result = runner.run(script_of(monitor, "decisions"), DRY_RUN="false")
+    assert result.returncode == 0, result.stderr
+    uploads = [c for c in runner.calls("gcloud storage cp out/")]
+    assert uploads == [f"gcloud storage cp out/monitoring/decisions/2026-12-03.json {BUCKET}/monitoring/decisions/2026-12-03.json",
+                       f"gcloud storage cp out/monitoring/decisions/2026-12-03.json {BUCKET}/monitoring/decisions/latest.json"]
+    copy = runner.work / "bucket/monitoring/decisions"
+    assert sorted(p.name for p in copy.iterdir()) == ["2026-12-01.json", "2026-12-03.json", "latest.json"]
+    assert (copy / "latest.json").read_text() == '{"date": "2026-12-03"}'
+
+
+def test_a_dry_run_uploads_no_decision_but_plans_with_it(monitor, runner):
+    runner.out("monitoring/decisions/2026-12-03.json", '{"date": "2026-12-03"}')
+    result = runner.run(script_of(monitor, "decisions"), DRY_RUN="true")
+    assert result.returncode == 0, result.stderr
+    assert not runner.calls("gcloud storage cp out/")
+    assert (runner.work / "bucket/monitoring/decisions/latest.json").read_text() == '{"date": "2026-12-03"}'
+
+
+def test_a_denied_decision_upload_fails(monitor, runner):
+    runner.out("monitoring/decisions/2026-12-03.json")
+    assert runner.run(script_of(monitor, "decisions"), DRY_RUN="false", FAKE_GCLOUD_DENY="1").returncode != 0
 
 
 # --- The runs list --------------------------------------------------------------------------------------------

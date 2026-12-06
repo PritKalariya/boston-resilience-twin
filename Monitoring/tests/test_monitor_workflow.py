@@ -111,9 +111,9 @@ def check_no_splicing(text: str) -> list[str]:
     return problems
 
 
-DATA_STEPS = ["build", "download", "inputs", "fetch", "grade", "drift", "output", "upload", "decide", "decisions",
+DATA_STEPS = ["build", "download", "history", "inputs", "fetch", "grade", "drift", "output", "upload", "decide", "decisions",
               "metrics", "publish", "runs", "plan", "dispatch"]
-NEEDS_GOOGLE = ("download", "fetch", "upload", "decisions", "publish")  # the steps that call gcloud
+NEEDS_GOOGLE = ("download", "history", "fetch", "upload", "decisions", "publish")  # the steps that call gcloud
 
 
 def check_order(workflow: dict) -> list[str]:
@@ -249,7 +249,7 @@ def test_it_lists_model_runs_on_main_with_their_conclusion(monitor):
 
 
 IMAGE_STEPS = [("inputs", "monitoring.inputs"), ("grade", "monitoring.grade"), ("drift", "monitoring.drift"),
-               ("output", "monitoring.output"), ("decide", "monitoring.stubs decide"),
+               ("output", "monitoring.output"), ("decide", "retraining.decide"),
                ("metrics", "monitoring.metrics"), ("plan", "monitoring.dispatch")]
 
 
