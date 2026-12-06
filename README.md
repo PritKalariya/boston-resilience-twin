@@ -30,14 +30,14 @@ Everything runs on Google Cloud, in two projects (ADR-009): project 1 (`boston-r
 | The serving image | Artifact Registry `brt-images`, project 2: `brt-serving@sha256:<digest>`, one per deploy | Project 2 roles |
 | The evening run (18:05 Boston) | `daily_pipeline` in Airflow on `airflow-vm`, project 1 | Project 1 roles (an IAP tunnel) |
 | Forecasts, data manifests, monitoring outputs, retrain decisions | `gs://boston-resilience-twin-data`, project 1: `forecasts/`, `manifests/`, `monitoring/` | Project 1 roles; `brt-web` reads `forecasts/` |
-| The dashboard and alert policies | Cloud Monitoring, project 1 (#171, PR #218) | Project 1 roles |
+| The dashboard and alert policies | Cloud Monitoring, project 1: the dashboard "brt: model health, drift and serving (#171)" and its alert policies, applied from `main` at `8819a6b` on 2026-12-06 (PR #218) | Project 1 roles |
 | CI/CD | GitHub Actions: `ci.yml`, `model.yml`, `deploy.yml`, `monitor.yml` | The Actions tab |
 
 ### How it fits together
 
 1. **Each evening at 18:05 Boston**, `daily_pipeline` on the VM builds tomorrow's inputs, writes the data manifest (`manifests/<as_of>.json`), sends tomorrow's 24 rows to `brt-model`'s `/predict` and writes `forecasts/<date>.parquet`, which `brt-web` serves. Slack gets one summary. At 20:00 `forecast_check` alerts if the file is missing ([ADR-041](docs/decisions/ADR-041-evening-run.md)).
 2. **At 20:30**, `monitor.yml` grades every stored forecast against final labels (7- and 30-day F1, precision, recall), computes the recall gap between poverty groups, checks drift with Evidently against the same weeks of earlier years, writes `monitoring/<date>.json` and the Cloud Monitoring points, and decides whether to retrain ([ADR-045](docs/decisions/ADR-045-live-grading-and-drift.md), [ADR-047](docs/decisions/ADR-047-retraining-rule.md)).
-3. **A retrain decision dispatches `model.yml`** with the evening's manifest. It trains on the files the manifest names (checked by md5, [ADR-046](docs/decisions/ADR-046-live-data-versions.md)) with the rolling split ([ADR-043](docs/decisions/ADR-043-rolling-split-for-retrains.md)), runs the gates, pushes a version to the registry and promotes it only if it beats the champion. Slack says "Retraining triggered", and then what the gates decided.
+3. **A retrain decision dispatches `model.yml`** with the evening's manifest. It trains on the files the manifest names (checked by md5, [ADR-046](docs/decisions/ADR-046-live-data-versions.md)) with the rolling split ([ADR-043](docs/decisions/ADR-043-rolling-split-for-retrains.md)), runs the gates, pushes a version to the registry and promotes it only if it beats the champion. Slack says "Retraining triggered", and then what the gates decided. Until go-live sets `DATA_SOURCE: manifest` in `model.yml`, main refuses such a dispatch (Known limitations, item 9).
 4. **A new champion dispatches `deploy.yml`**, which builds the image from the registry's `production` model, deploys it with no traffic, smoke-tests it, and moves traffic only on a pass; a failure puts `production` back ([ADR-042](docs/decisions/ADR-042-rollout-safety.md)). A push to `main` that changes `Serving/` or `Frontend/` deploys the same way. Slack says which.
 
 ### Replicate it
@@ -90,13 +90,19 @@ From the repo root. The rest are in [Serving/README.md](Serving/README.md) and [
 - **The trigger.** `Retraining-Controller/src/retraining/rule.py`, with the thresholds in [`Retraining-Controller/config/thresholds.yaml`](Retraining-Controller/config/thresholds.yaml), calibrated on [the replay](Retraining-Controller/README.md#the-replay). `monitor.yml` dispatches `model.yml` at most once a decision, never while one runs, and not inside a 14-day cooldown.
 - **Notifications.** Slack: the evening summary, a missing forecast, every failed task or workflow, "Retraining triggered", the gates' decision, and each rollout's outcome.
 
-Live evidence: deploy runs [47201639272](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47201639272) (dispatched, 2026-12-03) and [47406300889](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47406300889) (started by a push to `main`, 2026-12-04); monitor run [47503589007](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47503589007) (2026-12-05: graded, drift, metrics written to project 1); `model.yml` run [47469460264](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47469460264), trained on `manifests/2026-12-04.json`.
+Live evidence: deploy runs [47201639272](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47201639272) (dispatched, 2026-12-03) and [47406300889](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47406300889) (started by a push to `main`, 2026-12-04); monitor runs [47503589007](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47503589007) (2026-12-05: graded, drift, metrics written to project 1) and [47630738613](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47630738613) (2026-12-06); `model.yml` runs [47469460264](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47469460264), trained on `manifests/2026-12-04.json`, and [47629568503](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47629568503) (2026-12-06, `main`'s code), trained on `manifests/2026-12-05.json`.
 
-**Screenshots** (to come before the 2026-12-06 freeze, each dated): the Cloud Monitoring dashboard after #171's apply, and Slack's evening summary, "Retraining triggered" and rollout messages.
+**Screenshots.**
+
+The Cloud Monitoring dashboard after #171's apply, 2026-12-06 about 01:40 Boston, last 7 days. The serving tiles, the deploys log, drift share and forecast freshness show live data; the F1, precision and recall, fairness and retrain tiles were empty because their metrics had not been written yet (their descriptors came with that apply):
+
+![Cloud Monitoring dashboard, 2026-12-06](https://github.com/user-attachments/assets/b6197f0d-8ea8-4036-ba63-dadac0b4b07f)
+
+Slack's evening summary, "Retraining triggered" and rollout messages: to come before the 2026-12-06 freeze, each dated.
 
 ### Known limitations
 
-As of 2026-12-05, from the reviews of the Deployment work:
+As of 2026-12-06, from the reviews of the Deployment work:
 
 1. Live `snow_ice` counts miss the legacy-only snow categories if the legacy 311 export stops (ADR-005 puts them at about half of last winter's legacy snow requests).
 2. The project 2 runbook's "Cost before you apply" and "Tear down (human only)" sections do not cover Cloud Run yet.
@@ -106,6 +112,7 @@ As of 2026-12-05, from the reviews of the Deployment work:
 6. If the registry push step fails after `upload_version`, `registry.json` is never written, so Slack says "Model not pushed" while a version may exist.
 7. `registry.py rescore` gives a traceback instead of exit 2 when `files` in its input is a list or a string.
 8. The rolling split's 30-day test window can hold no surge day. Run [47469460264](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47469460264) (2026-12-04, `manifests/2026-12-04.json`) had 720 test rows and no surge, so every test metric was n/a and promotion rested on validation alone (`gates.csv`: `f1_split,validation`, by design). There is no test-window overfit signal until a storm lands in the window.
+9. `model.yml` still trains on the git `dvc.lock` (`DATA_SOURCE: dvc_lock`): go-live to `manifest` is one pull request ([ADR-046](docs/decisions/ADR-046-live-data-versions.md); runbook, "Go-live"), made after a branch run on a manifest passes, as run [47629568503](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47629568503) did on 2026-12-06. Until it merges, main refuses a retrain that `monitor.yml` dispatches with a manifest: the run fails "Pull the training data", and the decision counts as dispatched and opens its 14-day cooldown.
 
 ### Deployment criteria
 
