@@ -129,6 +129,41 @@ Every `train.py` run is also an MLflow run in the experiment `model-training` (`
   When the compose server already holds port 5000, or on macOS, where AirPlay Receiver may hold it, add `--port 5001`.
 - **Load a saved model.** Use `mlflow.sklearn.load_model("models:/<id>")` (the id is in `run.json` under `mlflow.model_uri`), or `joblib.load("Model-Development/runs/<run id>/model.joblib")`. `predict` gives the surge flag at the run's threshold and `predict_proba` the probability. Both need scikit-learn and the model's own library, not this repo's code. Load models only from this project's own store: cloudpickle and joblib can run code while loading.
 
+### Rolling split for retrains (#168, ADR-043)
+
+A retrain on an evening's data manifest rolls its windows with the manifest's `last_final_label_date` L: test is the 30 days ending on L, validation the 365 days before, and train every day from `train_start` before that. Without a manifest a run keeps the fixed dates. What it does and produces is in the Model-Development README's [Rolling split for retrains (D14)](../../Model-Development/README.md#rolling-split-for-retrains-d14). Every command here was run on main at `06083bb` on 2026-12-06.
+
+- **Run a retrain on an evening's manifest, on a laptop.** It needs read access to the data bucket and the packages of `Model-Development/requirements-pull.txt`. Give every command the same `--manifest`: it sets the windows and the data version.
+
+  ```bash
+  M=$(mktemp -d)/manifest.json
+  python .github/scripts/pull_training_data.py --source manifest --manifest gs://boston-resilience-twin-data/manifests/2026-12-05.json --out "$M"
+  python Model-Development/scripts/train.py --model seasonal --manifest "$M"   # one model on the rolling windows; about 9 s
+  python Model-Development/scripts/selection.py --manifest "$M" --reports-dir Model-Development/runs/selection-rolling   # the four models and the decision; about 30 s
+  python Model-Development/scripts/bias.py --run Model-Development/runs/<selection id>-<winner> --manifest "$M"
+  dvc pull --force Data-Pipeline/data/processed/labels.parquet Data-Pipeline/data/processed/features.parquet   # back to the git dvc.lock's pair
+  ```
+
+  In the model workflow, a dispatch's manifest rolls a run the same way, on a branch until go-live: see [Training data: a manifest or the git dvc.lock (#167, ADR-046)](model-ci.md#training-data-a-manifest-or-the-git-dvclock-167-adr-046).
+- **See which windows a run used.** `train.py` and `selection.py` print a `windows (...)` line. For a run folder:
+
+  ```bash
+  python -c "import json, sys; r = json.load(open(sys.argv[1])); print(r['settings']['split_policy'], r['settings']['splits'], r['data_version'])" Model-Development/runs/<run id>/run.json
+  ```
+
+  For a run on the manifest of 2026-12-05 it printed `rolling {'test': ['2026-11-03', '2026-12-02'], 'train': ['2015-01-01', '2025-11-02'], 'validation': ['2025-11-03', '2026-11-02']} sha256:8d75704b4e309a6276d87fd44d2ce5dee63679ec06e9f23fdb86a2a66200c337`.
+- **When a run stops** (exit 2), its message names the cause:
+
+  | It says | Why | Fix |
+  |---|---|---|
+  | `the labels' newest labeled day is 2026-11-24, before 2026-12-02, the last final label day of the manifest of 2026-12-05: test would end early` | The files in `Data-Pipeline/data/processed/` are not the manifest's. On 2026-12-06 it came from the git `dvc.lock`'s pair, after `dvc pull --force`, run with `--manifest` | Pull the manifest's files (the block above), or run without `--manifest` |
+  | `the run '<run id>' was trained on the windows {...}, not these {...} (fixed): pass the --manifest it was trained with, or none` | A step read a rolling run without its manifest. On 2026-12-06 it came from `bias.py` | Give the step the manifest the run was trained with |
+  | `the rolling windows leave no train day: ...` | `rolling_test_days` and `rolling_validation_days` reach back past `train_start` | Shorten them, in a reviewed pull request (below) |
+  | `inner_fold_years: <year> is not a whole year inside the train window, ...` | A fold year no longer fits the train window | ADR-043's "Revisit when": the fold years are chosen again |
+- **A test window with no surge.** Thirty days outside winter can hold none. The manifest of 2026-12-05's test window, 2026-11-03 to 2026-12-02, held none, so its test F1 is 0 or undefined. It is reported, never a gate (ADR-043 decision 7). If it keeps holding none once winter is in its 30 days, ADR-043's "Revisit when" applies: lengthen the window, or drop it for retrains.
+- **Back to the reference data.** The pull replaced `labels.parquet` and `features.parquet`. `dvc pull --force` puts back the git `dvc.lock`'s pair; on 2026-12-06 it printed `2 files modified`, or `2 files fetched and 2 files modified` when the local DVC cache did not hold the pair yet. A run without `--manifest` then prints `windows (fixed, training.csv's dates): train 2015-01-01 to 2023-12-31; validation 2024-01-01 to 2024-12-31; test 2025-01-01 to 2026-06-30`, with the lock's data version.
+- **Change the windows or the policy** only in a reviewed pull request to `Model-Development/config/training.csv` (`split_policy`, `rolling_test_days`, `rolling_validation_days`). ADR-043 decisions 1 and 2 set them, so a change to them changes that decision. With `fixed`, every run keeps the reference dates, with a manifest or without.
+
 ### Hyperparameter tuning (#109)
 
 `tune.py` searches each candidate's settings with Optuna on the train years, and `compare_tuned.py` compares what it found with the starting values on validation 2024. Neither changes what the training stage trains: `tuned_params.yaml` changes only through the reviewed promotion below. From the repo root:

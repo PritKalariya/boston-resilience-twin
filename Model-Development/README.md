@@ -193,11 +193,12 @@ The trade-off: raw lags tie on F1 (LightGBM +0.004 with raw, XGBoost +0.007 with
 1. [MLflow tracking server (M1)](#mlflow-tracking-server-m1)
 2. [Project 2 infrastructure: registry, image repository, CI identities (M2)](#project-2-infrastructure-registry-image-repository-ci-identities-m2)
 3. [Training core: candidate models, tracking, selection, hold-out results (M4)](#training-core-candidate-models-tracking-selection-hold-out-results-m4)
-4. [Hyperparameter tuning with Optuna (M6)](#hyperparameter-tuning-with-optuna-m6)
-5. [Model bias check (M7)](#model-bias-check-m7)
-6. [Model registry: push, champion and rollback (M8)](#model-registry-push-champion-and-rollback-m8)
-7. [Model CI/CD pipeline and training image (M9)](#model-cicd-pipeline-and-training-image)
-8. [Sensitivity analysis: SHAP and hyperparameter importance (M10)](#sensitivity-analysis-shap-and-hyperparameter-importance-m10)
+4. [Rolling split for retrains (D14)](#rolling-split-for-retrains-d14)
+5. [Hyperparameter tuning with Optuna (M6)](#hyperparameter-tuning-with-optuna-m6)
+6. [Model bias check (M7)](#model-bias-check-m7)
+7. [Model registry: push, champion and rollback (M8)](#model-registry-push-champion-and-rollback-m8)
+8. [Model CI/CD pipeline and training image (M9)](#model-cicd-pipeline-and-training-image)
+9. [Sensitivity analysis: SHAP and hyperparameter importance (M10)](#sensitivity-analysis-shap-and-hyperparameter-importance-m10)
 
 ## MLflow tracking server (M1)
 
@@ -344,7 +345,7 @@ cd Model-Development && dvc status select                         # is the locke
 
 - **`train.py`.** `--model` takes `seasonal`, `logreg`, `xgboost` or `lightgbm`. Each run takes 8 to 20 s on a laptop. It exits 0, or 2 with `error:` and the reason.
 - **`selection.py`.** It exits 0 with a winner, 1 when no candidate reaches the baseline plus 0.05, and 2 on an error. Keep `--reports-dir` outside `Model-Development/reports/`: without it, `selection.py` rewrites the DVC stage's own output there (see "Keep both steps' files out of `Model-Development/reports/`" under M10 below).
-- **`--manifest FILE`** (#168, ADR-043). `train.py`, `selection.py`, `bias.py` and `registry.py` also take a data manifest ([`docs/contracts/data-manifest.md`](../docs/contracts/data-manifest.md)). Give it the manifest whose labels and features are in place: its sha256 becomes the run's data version (#167). With `split_policy` `rolling` in `training.csv`, the windows then roll with the manifest's `last_final_label_date`: test is the last 30 days with final labels, validation the 365 days before, and train every day from `train_start` before that. Without a manifest a run keeps the fixed dates above, which is how the DVC stage runs. `train.py` and `selection.py` print a `windows (...)` line saying which they used. Give `bias.py` the manifest its run was trained with; it stops on other windows.
+- **`--manifest FILE`** (#168, ADR-043). `train.py`, `selection.py`, `bias.py` and `registry.py` also take a data manifest ([`docs/contracts/data-manifest.md`](../docs/contracts/data-manifest.md)). Give it the manifest whose labels and features are in place: its sha256 becomes the run's data version (#167). With `split_policy` `rolling` in `training.csv`, the windows then roll with the manifest's `last_final_label_date`: test is the last 30 days with final labels, validation the 365 days before, and train every day from `train_start` before that. Without a manifest a run keeps the fixed dates above, which is how the DVC stage runs. `train.py` and `selection.py` print a `windows (...)` line saying which they used. Give `bias.py` the manifest its run was trained with; it stops on other windows. [Rolling split for retrains (D14)](#rolling-split-for-retrains-d14) below has the commands and what they produce.
 - **`dvc status select`** needs a checkout with LF line endings. `dvc.lock` hashes the scripts with LF endings, so a Windows checkout with `core.autocrlf` shows the stage as changed.
 - **Locking a new selection.** After a new data version or promoted tuning, follow the runbook's "Run the training stage in the training image", so the lock holds CI's numbers.
 
@@ -437,6 +438,69 @@ Test, 2025-01-01 to 2026-06-30 (13,104 scored rows, 669 surges). LightGBM agains
 - **Tests,** all in `tests/`, with `tests/training_helpers.py`: `test_train.py`, `test_selection.py`, `test_models.py`, `test_training_data.py`, `test_inner_folds.py`, `test_slices.py`, `test_threshold.py`, `test_seasonal_baseline.py`, `test_predictions.py`, `test_model_params.py`, `test_mlflow_runs.py`, and `test_dvc_stage.py`, which checks the stage's dependency list.
 
 The operating steps are in the runbook's [Training interface (#106, ADR-027)](../docs/runbook/training.md#training-interface-106-adr-027) and the three sections after it: Model selection, Training stage (DVC) and MLflow tracking.
+
+## Rolling split for retrains (D14)
+
+A retrain learns from the newest data. Given an evening's data manifest, a run's train, validation and test windows roll forward with the manifest's `last_final_label_date`, the newest day whose labels are final (#168, ADR-043). A run without a manifest keeps the fixed dates of the [Training core (M4)](#training-core-candidate-models-tracking-selection-hold-out-results-m4): the reference backtest, the DVC stage `select` and the numbers in this README. Every command here was run on main at `06083bb` on 2026-12-06 (Windows 11 in Git Bash, Python 3.12.15), on the evening run's manifest of 2026-12-05.
+
+**What it does**
+
+- **The windows,** from the manifest's `last_final_label_date` L, with the lengths in `config/training.csv`:
+
+  | Window | Days | Manifest of 2026-12-05 (L is 2026-12-02) |
+  |---|---|---|
+  | Train | every day from `train_start` up to validation | 2015-01-01 to 2025-11-02 |
+  | Validation | the `rolling_validation_days` (365) days before test, so every season once | 2025-11-03 to 2026-11-02 |
+  | Test | the `rolling_test_days` (30) days ending on L | 2026-11-03 to 2026-12-02 |
+  | None | the days after L, whose labels are still provisional | 2026-12-03 on |
+
+- **Which runs roll.** Only a run given `--manifest` while `split_policy` is `rolling`, its committed value. A run with no manifest keeps `training.csv`'s fixed dates, and so does every run when `split_policy` is `fixed`. The model workflow trains on the git `dvc.lock` until go-live (`DATA_SOURCE` in `model.yml`), so its runs on main stay fixed until then. A dispatch that names a manifest trains on it and rolls; until go-live only a branch dispatch can, since main refuses one (ADR-046 decision 2).
+- **What stays as in the reference.**
+  - The inner fold years 2019, 2022 and 2023. Every run checks that each is a whole year inside its train window and not down-weighted.
+  - Tuning (M6) and the sensitivity analysis (M10) stay on the fixed split, and a retrain reuses the tuned parameters (ADR-043 decision 5).
+  - The gates (ADR-026): the F1 margin of 0.05 over the seasonal baseline trained on the same windows, the fairness gap, and the champion rule. The champion is re-scored on the challenger's rolling validation rows, days neither model trained on, so the two are compared like with like.
+- **Training weather.** A rolling train window holds the days from 2024 on, whose weather inputs are the forecasts issued the day before. So a retrain also learns from the kind of weather input it is scored on live (ADR-043 decision 4, which amends ADR-003 for retrains).
+- **The test window is reported, never a gate.** Thirty days can hold no surge outside winter: on the manifest of 2026-12-05 it held none. It also moves with every retrain, so test results are not compared across retrains.
+- **Every step reads the same windows.** `train.py`, `selection.py`, `bias.py` and `registry.py` take `--manifest`. A step that reads a trained run stops unless its windows are the ones the run recorded.
+
+**How to run it** from the repo root, in the venv of the Training core, with the packages of `requirements-pull.txt` (DVC, dvc-gs and gcsfs) and read access to the data bucket through application default credentials, as the model workflow's pull has:
+
+```bash
+M=$(mktemp -d)/manifest.json
+python .github/scripts/pull_training_data.py --source manifest --manifest gs://boston-resilience-twin-data/manifests/2026-12-05.json --out "$M"
+python Model-Development/scripts/train.py --model seasonal --manifest "$M"   # one model on the rolling windows; about 9 s
+python Model-Development/scripts/selection.py --manifest "$M" --reports-dir Model-Development/runs/selection-rolling   # the four models and the decision; about 30 s
+python Model-Development/scripts/bias.py --run Model-Development/runs/<selection id>-<winner> --manifest "$M"
+dvc pull --force Data-Pipeline/data/processed/labels.parquet Data-Pipeline/data/processed/features.parquet   # back to the git dvc.lock's pair
+```
+
+- **The pull** (#167, ADR-046) downloads the manifest's `labels.parquet` and `features.parquet` from the DVC remote, checks each file's md5 and size, and puts both in `Data-Pipeline/data/processed/`. It writes the manifest's bytes to `--out`. `--source manifest` alone takes `manifests/latest.json`; `--manifest` names one evening's `manifests/<as_of>.json`. On 2026-12-06 it printed `data: the manifest gs://boston-resilience-twin-data/manifests/2026-12-05.json, data version sha256:8d75704b4e309a6276d87fd44d2ce5dee63679ec06e9f23fdb86a2a66200c337`.
+- **Give every command the same `--manifest`.** It sets both the windows and the data version, the manifest's sha256.
+- **Exit codes** are the Training core's: `train.py` 0 or 2; `selection.py` 0 with a winner, 1 when no candidate beats the baseline by 0.05, 2 on an error; the pull 0 or 2.
+- **Afterwards,** DVC sees the pulled pair as modified, so going back to the git `dvc.lock`'s pair needs `dvc pull --force`.
+
+**What it produces**
+
+- The run folders and reports of the Training core, on the rolling windows: `Model-Development/runs/<run id>/` for each model and the `--reports-dir` folder for the selection. `bias.py` adds its report to the run folder.
+- **A `windows (...)` line** from `train.py` and `selection.py`, naming the windows a run used and where they came from. On 2026-12-06 the first came with `--manifest`, the second without it, after `dvc pull --force`:
+
+  ```
+  windows (rolling, from the manifest of 2026-12-05 (last final label day 2026-12-02)): train 2015-01-01 to 2025-11-02; validation 2025-11-03 to 2026-11-02; test 2026-11-03 to 2026-12-02
+  windows (fixed, training.csv's dates): train 2015-01-01 to 2023-12-31; validation 2024-01-01 to 2024-12-31; test 2025-01-01 to 2026-06-30
+  ```
+
+- **`run.json`** records `settings.split_policy`, `settings.splits`, `settings.manifest` (its `as_of`, `last_final_label_date`, sha256 and the two files' md5 and size) and `data_version`, the manifest's sha256.
+- **MLflow tags** on each run: `split_policy`, `train_days`, `validation_days`, `test_days` and `data_version`.
+- **The registry** records the windows of a model the workflow pushes (ADR-043 decision 1).
+
+**Where results live**
+
+- On a laptop: `Model-Development/runs/` (gitignored), and the MLflow experiment `model-training` in the local store `Model-Development/mlruns/` or on the server.
+- From the model workflow: the run's artifacts and, for a model pushed on main, the registry ([Model registry: push, champion and rollback (M8)](#model-registry-push-champion-and-rollback-m8)).
+
+**The code:** `scripts/training_data.py` (`rolling_windows`, the checks in `load_settings` and `load_table`, `windows_note`, `check_run_windows`) and the settings `split_policy`, `rolling_test_days` and `rolling_validation_days` in `config/training.csv`. The tests are in `tests/test_training_data.py`, `test_steps.py`, `test_registry.py`, `test_selection.py`, `test_train.py` and `test_bias.py`.
+
+The operating steps (which windows a run used, each stop and its fix, changing the windows) are in the runbook's [Rolling split for retrains (#168, ADR-043)](../docs/runbook/training.md#rolling-split-for-retrains-168-adr-043).
 
 ## Hyperparameter tuning with Optuna (M6)
 
