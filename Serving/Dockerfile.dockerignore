@@ -29,3 +29,7 @@
 # A model never enters through the context root: it comes only as the named context `model`.
 **/*.joblib
 **/gha-creds-*.json
+# The map page ships its page files only: its README, tests and boundary tool stay out (#172).
+Frontend/README.md
+Frontend/tests
+Frontend/tools

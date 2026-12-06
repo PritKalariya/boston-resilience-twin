@@ -1,6 +1,6 @@
 # Project Spec: Boston Resilience Twin
 
-Working base for every later chat. Matches the scoping document submitted on Oct 4, 2026; the PDF has the full detail. Repo: https://github.com/PritKalariya/boston-resilience-twin
+Matches the scoping document submitted on Oct 4, 2026; the PDF has the full detail. Repo: https://github.com/PritKalariya/boston-resilience-twin
 
 **Problem:** Before storms, freezes, and heat waves, Boston's 311 requests surge faster than crews can respond, and unevenly across neighborhoods. There is no public daily forecast of where demand will rise, and no check that such a forecast works equally well for every neighborhood.
 
@@ -40,6 +40,7 @@ Pre-scoping check (Oct 3): 833,700 rows from Jan 2024 to early Oct 2026, about 8
 | ML | Precision among each day's top-ranked neighborhoods | Reported daily, tracked over time | None set |
 | Fairness | Worst-group recall gap (best minus worst recall) | Gate: at most 0.15 over the 2024 validation year between the 2 ACS poverty groups (median split, frozen); a group under 5 surges is pooled, and anything unevaluable fails closed (frozen Oct 30, groups set Nov 2). Live: 30-day windows on the same 2 groups, reported as insufficient data below 5 positives per group | Baseline analysis |
 | Software | Forecast delivery | Every evening, no manual steps | None |
+| Software | Serving latency | Warm p95 of 20 calls at most 1 s, checked on every rollout's candidate (ADR-042) | None |
 | Software | Live run | From the first live evening (Nov 25) through the Expo (Dec 8); monitoring and automatic retraining demonstrated, with a replay where live data is too sparse | None |
 | Software | Agent briefs | One daily brief after the evening forecast; 100 percent of numbers sourced, checked by the critic | None |
 | Outcome | Retraining trigger on a replay of 2025-01-01 to 2026-06-30 | Fires a few times a season, not daily; thresholds frozen before go-live | None |
@@ -47,13 +48,13 @@ Pre-scoping check (Oct 3): 833,700 rows from Jan 2024 to early Oct 2026, about 8
 
 Metric chain: higher surge recall means fewer surges found only after reports arrive; higher top-ranked precision means fewer wasted crew preparations; together they move crew time from reacting to preparing. The fairness gap keeps that gain from going only to neighborhoods that already report often.
 
-Known gap: no latency or throughput metric.
+Known gap: no throughput metric.
 
 ## Architecture
 
-Airflow in Docker on an e2-medium VM runs `daily_pipeline` each evening: it saves raw pulls and versioned data to Cloud Storage (the DVC remote), builds tomorrow's feature rows, calls the model service for the forecast, and writes the forecasts and a data manifest to the project 1 data bucket. A scheduled GitHub Actions workflow grades the forecasts, runs Evidently and the fairness checks, writes the monitoring outputs and Cloud Monitoring metrics, and dispatches a retrain when the fairness-aware threshold rule fires. MLflow tracking runs as a docker compose service on laptops only, never on the VM; CI logs to a local store inside the workflow artifact (90 days). On a model change or a dispatched retrain, GitHub Actions trains on the latest data, validates, applies the bias gate and registers the model in Vertex AI Model Registry; a promotion deploys a Cloud Run revision of the model service (FastAPI, the model baked into the image, also serving the map page) with no traffic, smoke-tests it and moves the traffic, rolling back on failure. The agent service on Cloud Run calls Gemini on Vertex AI for the daily brief, and a deterministic critic checks it. Cloud Monitoring dashboards and alert policies (project 1) and Slack carry the alerts.
+Airflow in Docker on an e2-medium VM runs `daily_pipeline` each evening: it saves raw pulls and versioned data to Cloud Storage (the DVC remote), builds tomorrow's feature rows, calls brt-model for the forecast, and writes the forecasts and a data manifest to the project 1 data bucket. A scheduled GitHub Actions workflow grades the forecasts, runs Evidently and the fairness checks, writes the monitoring outputs and Cloud Monitoring metrics, and dispatches a retrain when the fairness-aware threshold rule fires. MLflow tracking runs as a docker compose service on laptops only, never on the VM; CI logs to a local store inside the workflow artifact (90 days). On a model change or a dispatched retrain, GitHub Actions trains on the latest data, validates, applies the bias gate and registers the model in Vertex AI Model Registry; a new champion dispatches the Deploy workflow, which also runs on a push to main that changes `Serving/` or `Frontend/`. One image with the model baked in runs as two Cloud Run services: `brt-model`, private, answering `/predict` for the evening run, and `brt-web`, public, serving the map page and `/forecasts/{date}` (ADR-038). Each revision goes up with no traffic and takes the traffic only after its smoke test passes; a failed smoke test aborts the rollout and leaves the serving revision in place, and `rollout.py rollback` is the one rollback command (ADR-042). The agent service on Cloud Run calls Gemini on Vertex AI for the daily brief, and a deterministic critic checks it. Cloud Monitoring dashboards and alert policies (project 1) and Slack carry the alerts.
 
-Hosting is split because credits don't pool. Project 1 (Prit): the VM, Cloud Storage, monitoring, and Secret Manager. Project 2 (Kirtan): Cloud Run, Artifact Registry, the Vertex registry, and Gemini. Diagram: Figure 3 in the scoping doc.
+Hosting is split because credits don't pool. Project 1 (Prit): the VM, Cloud Storage, monitoring, and Secret Manager. Project 2 (Kirtan): Cloud Run, Artifact Registry, the Vertex registry, the model files bucket (ADR-030), and Gemini. Diagram: Figure 3 in the scoping doc.
 
 ## Stack
 
@@ -64,7 +65,7 @@ Hosting is split because credits don't pool. Project 1 (Prit): the VM, Cloud Sto
 | Models | Seasonal baseline, logistic regression, LightGBM, XGBoost, Optuna, SHAP | None |
 | Tracking and registry | MLflow for tracking, a compose service on laptops only, never on the VM (ADR-031); Vertex AI Model Registry as the only registry | None |
 | Retraining trigger | Drift-threshold rule, fairness-aware, thresholds calibrated on a replay, with a cooldown; the learned controller is cut | None |
-| Serving | Cloud Run: the model service (FastAPI, the model baked into the image, also serving the map page) and the agent service | Map library |
+| Serving | Cloud Run, one image as two services (ADR-038): `brt-model` (private; FastAPI with the model baked into the image) and `brt-web` (public; the forecast map page and `/forecasts/{date}`), plus the agent service; the map page uses Leaflet 1.9.4, pinned with SRI, on OpenStreetMap tiles (#172) | None |
 | Language model | Gemini on Vertex AI for the agent; the critic is deterministic | Model tier; daily call cap |
 | CI/CD and IaC | GitHub Actions; Terraform | None |
 | Monitoring | Cloud Monitoring dashboards and alert policies; Evidently and grading in a scheduled GitHub workflow | Thresholds, calibrated on the replay |
@@ -142,7 +143,7 @@ The VM is stopped when idle and runs for tests and the live run, from the first 
 | 2026-10-30 | MLflow runs as a docker compose service on laptops and the VM | Nobody waits on the VM; a grader's fresh clone can track runs | Scope |
 | 2026-10-30 | Monitoring and drift-threshold retraining moved to Deployment | Matches the Deployment rubric; lightens Nov 9 to 15 | Scope |
 | 2026-10-30 | Gates frozen: validation F1 at least 0.05 above the seasonal baseline; worst-group recall gap at most 0.15, groups under 5 surges merged | Fixed before training | Scope |
-| 2026-10-30 | Model Development owners set; milestone timeline replanned | Load balance; replaces the original Oct 26 to Dec 2 plan | Scope |
+| 2026-10-30 | Model Development owners set (see Team and owners); milestone timeline replanned | Load balance; replaces the original Oct 26 to Dec 2 plan | Scope |
 | 2026-11-02 | Training fairness gate measured over the whole 2024 validation year between the 2 ACS poverty groups (the data pipeline's median split, frozen in `Model-Development/config/poverty_groups.csv`); neighborhoods and the other ACS families reported by #110, not gated; 30-day windows stay the live metric, groups set at Deployment planning. Champion replaced only on strictly greater validation F1, re-scored on the challenger's data version | 30-day windows give about 1 surge per neighborhood, neighborhood groups let one missed surge move recall by 0.20, and the pipeline has no 3-tier poverty definition | Scope |
 | 2026-11-05 | Target frozen as sd_k2_m5 on the snow and ice and tree groups; flooding left the label (ADR-027, still proposed at model-dev-v1) | The new 311 system has no flooding category, so a live label could never contain a flooding surge | Scope |
 | 2026-11-13 | #112 (model CI/CD) closed by #138 with the registry and champion as stubs and interim per-group counts; replacing them moved to #111 (registry, champion) and #110 (bias analysis) | #110 and #111 had no code at #112's due date; the step adapters were built for owners to plug in | Scope |
@@ -154,3 +155,5 @@ The VM is stopped when idle and runs for tests and the live run, from the first 
 | 2026-11-19 | Forecasts, data manifests and monitoring outputs live in project 1's bucket; a live run's data version is its manifest's sha256; grading, drift and the trigger run in a scheduled GitHub workflow | No new IAM for the VM or CI; the VM's memory budget; Evidently stays outside the Airflow constraints | Scope |
 | 2026-11-19 | Retrains use a rolling split: the latest 365 days with final labels validate | With the fixed split every retrain reproduced the same model | Scope |
 | 2026-11-19 | Deployment owners and dates set; the live run goes from Nov 25 to the Expo; the Expo confirmed for Tue Dec 8, the Demo Day kit due Dec 7 | Deployment planning; course facts | Scope |
+| 2026-12-06 | Map library decided: Leaflet 1.9.4, pinned with SRI, on OpenStreetMap tiles | Chosen in #172 (CARTO tiles need a key, which a public repo can't hold); merged in #210 | Scope |
+| 2026-12-06 | Serving described as one image run as two services, `brt-model` and `brt-web`, with the rollout's smoke test; its latency check added to Metrics; the model files bucket listed in project 2 | The spec predated ADR-038, ADR-042 and ADR-030's amendment of ADR-009 | Correction |
