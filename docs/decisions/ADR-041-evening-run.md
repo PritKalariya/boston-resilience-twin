@@ -1,6 +1,6 @@
 # ADR-041: The evening run on airflow-vm: schedule, live switch, manifest, scoring, forecast file and checks
 
-- Status: accepted; amends ADR-034 (the startup script's `.env` render also writes `BRT_EVENING_RUN=1`, the evening run's live switch) and ADR-031 (`forecast_rows` joins `heavy_memory`); amended by ADR-048 (a run that starts at or after midnight Boston on the forecast day publishes nothing, and `validate_processed` joins `heavy_memory`)
+- Status: accepted; amends ADR-034 (the startup script's `.env` render also writes `BRT_EVENING_RUN=1`, the evening run's live switch) and ADR-031 (`forecast_rows` joins `heavy_memory`); amended by ADR-048 (a run that starts at or after midnight Boston on the forecast day publishes nothing, and `validate_processed` joins `heavy_memory`) and ADR-044 (`evening_brief` follows `score_forecast`, #173)
 - Date: 2026-12-01
 - Owner: Pu1ni2
 - Phase: deploy
@@ -96,7 +96,7 @@ What #162 has to settle:
 
 10. **Code on the VM.** The VM pulls `main` at 17:00 Boston and rebuilds the stack only when its inputs changed (ADR-040, #162 part 1).
 
-11. **The brief (added by #173 part 3, ADR-044).** A new evening task, `evening_brief`, follows `score_forecast` beside the summary. It asks the agent service `brt-agent` for the brief of the forecast just written, and posts the brief to Slack under its own title, "Daily brief" (ADR-044 decision 1). It keeps the evening's count of Gemini calls in `Data-Pipeline/data/forecast/<as_of>/brief_calls.json`, at most 10, and 3 a request (decision 8). It skips like the other evening tasks and is never retried, since a retry would spend more of the cap. A brief that is not published fails it, and its alert names the agent's status and failures (decision 9). The forecast, the summary and the 20:00 check are unchanged.
+Note (2026-12-06): ADR-044 adds the evening task `evening_brief`, which follows `score_forecast` beside the summary. It asks `brt-agent` for the brief of the forecast just written and posts it to Slack (ADR-044 decision 1); ADR-044's decision 8 has the cap of ten Gemini calls an evening and the count kept on the VM, and decision 9 the alert when no brief is published. The forecast, the summary and the 20:00 check are unchanged.
 
 ## Alternatives considered
 
