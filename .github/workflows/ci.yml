@@ -190,8 +190,9 @@ jobs:
       cov_source: monitoring
 
   # The forecast map page (#172): Node's built-in test runner on Frontend/tests, in a Node LTS image pinned by
-  # digest, with the checkout mounted read-only and no network, failing below 70 percent line coverage of the
-  # page's modules. Not a component-ci.yml caller: that workflow runs pytest, and the page has no Python to test.
+  # digest, with the checkout mounted read-only and no network, failing below 70 percent line coverage of
+  # forecast.mjs, the module the tests load; map.mjs draws in the browser, so the local run in Frontend/README.md
+  # is its check. Not a component-ci.yml caller: that workflow runs pytest, and the page has no Python to test.
   frontend:
     name: Frontend
     runs-on: ubuntu-24.04
