@@ -30,7 +30,7 @@ Contracts, serving and rollouts: Prit. Evening inputs, live data versions, retra
 - Layout (ADR-017): one top-level folder per component; the root `docker-compose.yaml` is the shared Airflow stack and mounts each component's `dags/` at `/opt/airflow/dags/<component>`, named in snake_case (`data_pipeline`). A DAG imports helpers in its own folder as `data_pipeline.<module>`, never by bare module name. That import resolves only inside the Airflow containers, so the DAG tests run in the compose `test` service and skip on a host `python -m pytest`.
 
 ## Open: do not choose, ask the user
-The alert and retraining thresholds (#170 calibrates them on the replay; never guess them). ADR-044 settled the Gemini tier and the daily call cap (#173, decisions 7 and 8).
+Any change to the retraining thresholds or the drift and F1 alert lines (frozen by #170 in `Retraining-Controller/config/thresholds.yaml` from the replay; never guess one; the Cloud Run alert's are set on #218). ADR-044 settled the Gemini tier and the daily call cap (#173, decisions 7 and 8).
 
 ## Workflow rules
 - One issue per task, one assignee, due date, phase label, acceptance criteria.
@@ -95,6 +95,7 @@ Commands live in the READMEs and the runbook, not here. Use only commands docume
 | Training image, workflow steps, local chain, Slack notice | `Model-Development/README.md` "Run it without our cloud", "Model CI/CD pipeline and training image"; `docs/runbook/model-ci.md` "Model CI/CD pipeline (#123)", "A Slack alert did not arrive" |
 | Monitor workflow, retrain dispatch | `Monitoring/README.md`; `docs/runbook/monitoring.md` "Monitor workflow (#163)" |
 | Dashboard and alert policies: apply, fire and resolve, what each alert means | `docs/runbook/monitoring.md` "Alert policies and dashboard (#171)", "Apply the alerting", "Fire and resolve each alert once" |
+| Retraining rule, thresholds, replay | `Retraining-Controller/README.md` "The rule", "The replay", "Tests" |
 | Agent service (daily brief): run locally, tests, deploy, roll back | `Agents/README.md` "Run it locally without our cloud", "Tests", "Deploy"; `docs/runbook/project-2-terraform.md` "The agent service (#173)" |
 | MLflow server and local store | `Model-Development/README.md` "MLflow tracking server (M1)"; `docs/runbook/mlflow.md` "MLflow tracking server (#104)"; `docs/runbook/training.md` "MLflow tracking (#107)" |
 | Terraform, VM power, Airflow on the VM | `docs/runbook/project-1-terraform.md` "Project 1 infrastructure (Terraform)"; `docs/runbook/project-2-terraform.md` "Project 2 infrastructure (Terraform)"; `docs/runbook/project-1-terraform.md` "Stop the VM when idle"; `docs/runbook/airflow-vm.md` "Airflow on the VM"; `Deployment/terraform/README.md` "Testing the .env render", "Testing the code-sync units" |

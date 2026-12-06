@@ -151,7 +151,8 @@ together:
 | `terraform` | `Terraform fmt and validate (<root>)` | `terraform fmt -check` and `validate` for both roots (above) |
 | `serving` | `Serving` | `.github/workflows/component-ci.yml` on `Serving` (build context: the repository root), with `cov_source: serving /app/scripts` |
 | `agents` | `Agents` | `component-ci.yml` on `Agents/` (#173, build context: the repository root), with `cov_source: agents`: the daily brief with a fake Gemini, and the offline eval set |
-| `monitoring` | `Monitoring` | `component-ci.yml` on `Monitoring/` (#163): the monitor workflow's dispatch rule, stubs and Slack message |
+| `monitoring` | `Monitoring` | `component-ci.yml` on `Monitoring/` (#163, #169): grading, drift, the dispatch rule and the Slack message |
+| `retraining-controller` | `Retraining-Controller` | `component-ci.yml` on `Retraining-Controller/` (#170, build context: the repository root), with `cov_source: retraining`: the rule, the decide step and the replay |
 | `frontend` | `Frontend` | Node's built-in test runner on `Frontend/tests` (#172): the map page's data loading and the files it ships, in a pinned Node image (below) |
 | `ci` | `ci` | Always runs, after the others; fails unless every job in its `needs` succeeded |
 

@@ -27,9 +27,9 @@ The drift-threshold rule's answer for one day: retrain or not, and why. It is wh
 | `source` | string | `live`, `replay`, `manual` | no | `live` the real run, `replay` the calibration replay, `manual` a forced retrain |
 | `forced` | boolean | | no | a person forced it |
 | `cooldown_until` | string | `YYYY-MM-DD` or null | yes | no triggered retrain before this date; null when no cooldown applies |
-| `thresholds_sha256` | string | 64 lowercase hex | no | sha256 of the thresholds file #170 will commit, so a decision names the thresholds it used |
+| `thresholds_sha256` | string | 64 lowercase hex | no | sha256 of `Retraining-Controller/config/thresholds.yaml` as the decision read it, so a decision names the thresholds it used |
 
-`thresholds_sha256` points at a file that does not exist yet: #170 commits the thresholds file after it calibrates them on the replay, and the hash in a decision is of that file's bytes. The fixtures use a made-up hash. The thresholds themselves are not in this contract.
+`thresholds_sha256` is the sha256 of the bytes of `Retraining-Controller/config/thresholds.yaml`, which #170 froze after calibrating it on the replay (ADR-047). The fixtures use a made-up hash. The thresholds themselves are not in this contract.
 
 ## Rules
 
@@ -38,7 +38,7 @@ The drift-threshold rule's answer for one day: retrain or not, and why. It is wh
 - `reasons` has no repeats.
 - `latest.json` is byte-identical to the dated file with the newest `date`.
 - Only decisions with `source` `live` or `manual` are written under `monitoring/decisions/`. A `replay` decision is valid under the schema (it is #170's calibration output) but is never written there, so `latest.json` is always a decision #163 may act on.
-- At most one triggered retrain a day (project spec), so a day has one decision file. How long the cooldown lasts is #170's.
+- At most one triggered retrain a day (project spec), so a day has one decision file. How long the cooldown lasts is #170's (`cooldown_days` in the thresholds file).
 - Each decision date is dispatched at most once, forced or not. The workflow checks the date against the dates of already-dispatched runs before it reads any cooldown, so a rerun for the same date never dispatches again. A dispatched run that hasn't finished yet counts.
 - `cooldown_until` applies to later dates only: the newest earlier decision that dispatched a retrain blocks a new one while its `cooldown_until` is after the date being decided. A dispatch counts whether its `model.yml` run succeeded or failed; a cancelled run does not, since it never ran.
 - A person's forced retrain (the monitor workflow's `retrain_reason` input) is not a decision: neither check applies to it, and it opens no cooldown.
@@ -60,7 +60,7 @@ The drift-threshold rule's answer for one day: retrain or not, and why. It is wh
 ## Where it breaks
 
 - **`latest.json` behind the dated file.** If the dated file is written and the copy fails, the workflow reads yesterday's decision. Write the dated file, then copy its bytes, and fail the run if the copy fails.
-- **A replay decision in the live folder.** Only decisions with `source` `live` or `manual` are written under `monitoring/decisions/`, so `latest.json` is always one #163 may act on. Replay decisions are #170's calibration output and never go in that folder; where they go is #170's to say.
+- **A replay decision in the live folder.** Only decisions with `source` `live` or `manual` are written under `monitoring/decisions/`, so `latest.json` is always one #163 may act on. Replay decisions are #170's calibration output and never go in that folder: the replay writes its decisions as rows of `Retraining-Controller/replay/timeline.csv`, not as decision files.
 - **A decision made on a sparse monitoring output.** Null metrics must not produce a reason. `retrain` false with an empty `reasons` is the right answer.
 - **A rerun for the same date.** The file is replaced. If a retrain was already dispatched on the first run, the second run must see `cooldown_until` and not dispatch again.
 - **The thresholds file changes without a new hash.** The hash is then wrong for the decision. #170 computes it from the bytes at decision time.
