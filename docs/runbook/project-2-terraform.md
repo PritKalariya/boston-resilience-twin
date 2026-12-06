@@ -190,6 +190,14 @@ The first prints the service's URL, `agent_service_url` in the outputs. The seco
 `roles/run.invoker` for `serviceAccount:airflow-vm-sa@boston-resilience-twin.iam.gserviceaccount.com`.
 Until a deploy puts the agent's image on it, the service runs the placeholder image and nothing calls it.
 
+**Deploy** (the second PR of part 2). `.github/workflows/agent-deploy.yml` builds the agent image, puts it on
+`brt-agent` by digest and smoke-tests it with a dry run of the newest forecast's brief, after each merge to
+`main` that changes the image and from the Actions tab ([`Agents/README.md`, "Deploy"](../../Agents/README.md#deploy)).
+It needs no apply: `ci-writer` already pushes to `brt-images`, holds `roles/run.developer` (which calls the
+service too) and may act as `brt-agent`. The new revision serves as soon as it is ready. To put back the image a
+deploy replaced, run "Agent deploy" from the Actions tab on `main` with the digest that the run's last line
+names as `image_digest`.
+
 **Cost** (ADR-044, "Consequences"):
 
 - **Idle:** $0. The service scales to zero and bills CPU only while a request is served; the account,
@@ -202,7 +210,9 @@ Until a deploy puts the agent's image on it, the service runs the placeholder im
   ([Vertex AI pricing](https://cloud.google.com/vertex-ai/generative-ai/pricing), read 2026-12-04).
   Cloud Run's share stays inside its free tier.
 - **Per deploy:** one image of about 110 MB compressed in `brt-images`, about 1 cent a month while it
-  is kept (the repository's rate is in "Cost before you apply"). The size is the runtime image that
+  is kept (the repository's rate is in "Cost before you apply"). Each image keeps its commit's tag, so the
+  cleanup policy never deletes it. The smoke test's dry run adds about 1.3 cents of Gemini, at most about
+  10 cents if it takes all three calls. The size is the runtime image that
   `Agents/README.md` builds, measured on 2026-12-04: `docker save agents | wc -c` gave 109,448,192
   bytes, with Docker Desktop's containerd image store, which saves the layers compressed.
 
