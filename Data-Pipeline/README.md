@@ -11,13 +11,15 @@ Contents:
 3. [Get the raw data](#get-the-raw-data)
 4. [Run it step by step](#run-it-step-by-step)
 5. [Run it in Airflow](#run-it-in-airflow)
+   - [The evening run on airflow-vm (D8)](#the-evening-run-on-airflow-vm-d8)
 6. [Small run: one year](#small-run-one-year)
-7. [Code structure](#code-structure)
-8. [DVC and reproducibility](#dvc-and-reproducibility)
-9. [Bias detection and mitigation](#bias-detection-and-mitigation)
-10. [Evaluation criteria](#evaluation-criteria)
+7. [Evening forecast inputs](#evening-forecast-inputs)
+8. [Code structure](#code-structure)
+9. [DVC and reproducibility](#dvc-and-reproducibility)
+10. [Bias detection and mitigation](#bias-detection-and-mitigation)
+11. [Evaluation criteria](#evaluation-criteria)
 
-Every command below was run in a fresh clone on 2026-10-27 (macOS, Apple silicon, Docker Desktop with 8 GB). Times and row counts are from that run. The city adds new requests every day, so your counts will be a little higher. That run had no NOAA token or NWS user agent, so the three weather tasks that need them, and `feature_table`, which reads the NOAA download, were marked success instead of run ([Run it in Airflow](#run-it-in-airflow) shows how).
+Every command below, except in "Evening forecast inputs", which gives its own run dates, was run in a fresh clone on 2026-10-27 (macOS, Apple silicon, Docker Desktop with 8 GB). Times and row counts are from that run. The city adds new requests every day, so your counts will be a little higher. That run had no NOAA token or NWS user agent, so the three weather tasks that need them, and `feature_table`, which reads the NOAA download, were marked success instead of run ([Run it in Airflow](#run-it-in-airflow) shows how).
 
 ## What the pipeline does
 
@@ -228,7 +230,7 @@ docker compose exec airflow-scheduler airflow dags test daily_pipeline --mark-su
 
 That is how the fresh-clone run was done on 2026-10-27: 227 seconds, run state `success`, with the downloads from an earlier run on disk. Every other task ran, `surge_labels` and `bias_slicing` included. That run also picked up the city's daily update: `ingest_311` logged `legacy_2026 updated 190904 190800` and replaced only `2026.csv` and `new_system.csv`.
 
-The DAG has 28 tasks, and all of them run code: `check_range`; the downloads `ingest_legacy_311`, `ingest_new_311`, `ingest_static_layers`, `ingest_noaa_logan`, `ingest_nws_forecasts`, `ingest_nws_alerts`, `ingest_tides`, `ingest_open_meteo` and `ingest_alert_history`; `validate_raw`; `parse_legacy_311` (one task instance per legacy year) and `merge_legacy_311`; `parse_new_311`, `combine_311`, `spatial_join`, `daily_counts`, `surge_labels`, `feature_table`, `validate_processed`, `schema_and_statistics`, `bias_slicing`; `push_data` and `forecast_rows` (#160); the evening run's `write_manifest`, `score_forecast` and `evening_summary` (#162); and `evening_brief` (#173). The evening tasks skip everywhere but airflow-vm. `PLANNED` in `scripts/pipeline_steps.py`, which held the placeholders, is now empty.
+The DAG has 28 tasks, and all of them run code: `check_range`; the downloads `ingest_legacy_311`, `ingest_new_311`, `ingest_static_layers`, `ingest_noaa_logan`, `ingest_nws_forecasts`, `ingest_nws_alerts`, `ingest_tides`, `ingest_open_meteo` and `ingest_alert_history`; `validate_raw`; `parse_legacy_311` (one task instance per legacy year) and `merge_legacy_311`; `parse_new_311`, `combine_311`, `spatial_join`, `daily_counts`, `surge_labels`, `feature_table`, `validate_processed`, `schema_and_statistics`, `bias_slicing`; `push_data` and `forecast_rows` (#160), which writes rows only in an evening run ([Evening forecast inputs](#evening-forecast-inputs)); the evening run's `write_manifest`, `score_forecast` and `evening_summary` (#162); and `evening_brief` (#173). The evening tasks skip everywhere but airflow-vm. `PLANNED` in `scripts/pipeline_steps.py`, which held the placeholders, is now empty.
 
 The `ingest_*` tasks retry twice on a network error, about 5 to 10 and then 10 to 15 minutes apart. A missing input or key fails a task at once, since a retry cannot fix it.
 
@@ -239,6 +241,51 @@ To stop the stack:
 ```bash
 docker compose down
 ```
+
+### The evening run on airflow-vm (D8)
+
+Every evening airflow-vm publishes tomorrow's forecast for the 24 neighborhoods (#162, ADR-041). Only the VM does this. Its `.env` holds the live switch `BRT_EVENING_RUN='1'`, which the startup script renders. Anywhere else (a laptop, CI, the test service), `daily_pipeline` has no schedule and runs only when triggered, and its four publishing tasks (`write_manifest`, `score_forecast`, `evening_summary`, `evening_brief`) skip, so nothing there needs our cloud. `forecast_rows` still writes tomorrow's rows in a full-build run triggered between 18:00 and midnight Boston (#160, [Evening forecast inputs](#evening-forecast-inputs)).
+
+**What it does,** in Boston time:
+
+| When | What runs | What it does |
+|---|---|---|
+| 17:00 | `brt-code-sync.timer`, which runs `scripts/code_sync.py` | Pulls `main`, and rebuilds the stack only when one of its inputs changed, such as `docker-compose.yaml` or `requirements.txt`. While a `daily_pipeline` run is queued or in progress it waits for the next 17:00. Every step ends before 18:00 (ADR-040, ADR-048). |
+| 18:05 | `daily_pipeline` | The full build, and `forecast_rows`: tomorrow's 24 rows, from what was known by 6 PM (#160). |
+| When `validate_processed` and `forecast_rows` have ended | `write_manifest` | Writes the data manifest: the commit, the run, and the labels, features and rows the forecast uses, each by md5 (`manifest/v1`). |
+| Then | `score_forecast` | Sends the rows to `brt-model`'s `POST /predict` as `airflow-vm-sa`, and writes the forecast file (`forecast/v1`). |
+| Then | `evening_summary` | Posts one Slack message: the forecast date, the flagged neighborhoods, the model and data versions, how long the run took, and the file. |
+| Beside the summary | `evening_brief` | Asks `brt-agent` for the brief of the forecast just written, and posts it to Slack under "Daily brief". It keeps the evening's count of Gemini calls: at most 3 a request and 10 an evening (#173, ADR-044). |
+| 20:00 | `forecast_check` | Fails, and so alerts, when tomorrow's forecast file is not in the bucket. |
+
+- The four publishing tasks wait for neither `push_data` nor the reports, so a failed report does not hold up the forecast. A brief that is not published fails `evening_brief` alone: the forecast and the summary stand.
+- Only that evening's full-build run, started before midnight Boston, publishes. A daytime or back-dated run, a slice, and a run that starts at or after midnight (ADR-048) publish nothing. So a VM that was off all evening does not publish that forecast the next morning.
+- A failed task alerts Slack, as every task does.
+
+**How to run it.** On airflow-vm it runs itself. The runbook has the operating steps: "Update after a merge to main" for the code sync, and "The evening run (#162, ADR-041)" for the schedule, turning it on and off, a missed evening, a rerun and reading an evening's outputs. Without our cloud, the tests run each part against fakes of the bucket, the model and agent services, the metadata server and Slack. Run them in the compose `test` service, so the DAG tests run too:
+
+```bash
+docker compose run --rm test Data-Pipeline/tests/test_code_sync.py Data-Pipeline/tests/test_evening_run.py Data-Pipeline/tests/test_data_bucket.py Data-Pipeline/tests/test_live_manifest.py Data-Pipeline/tests/test_forecast_scoring.py Data-Pipeline/tests/test_agent_brief.py Data-Pipeline/tests/test_daily_pipeline.py --no-cov -q
+```
+
+On 2026-12-06, on main at `7e7cfd3`, it printed `221 passed`, with none skipped, so the DAG tests ran.
+
+**What it produces, and where it lives.** `as_of` is the evening's date, and `forecast_date` is the next day. The formats are the contracts in [docs/contracts/](../docs/contracts/): `forecast-file.md`, `data-manifest.md` and `predict.md`.
+
+| Output | Where it lives |
+|---|---|
+| The forecast file: one row per neighborhood, with its surge probability, its flag (`prediction`), the threshold, and the model and data versions | `gs://boston-resilience-twin-data/forecasts/<forecast_date>.parquet`. A rerun replaces it. |
+| The same rows as JSON, for anyone | `brt-web`: `GET /forecasts/<forecast_date>`, and the map page at `/` ([Serving README](../Serving/README.md), [Frontend README](../Frontend/README.md)) |
+| The data manifest | `gs://boston-resilience-twin-data/manifests/<as_of>.json`, copied to `manifests/latest.json` unless that file already names a newer evening. The forecast's `data_version` is `sha256:` plus the sha256 of this file. |
+| The labels, features and rows the manifest names | The DVC remote in the same bucket, at `dvc/files/md5/<2 hex>/<30 hex>`, uploaded by the run. Nothing in git points at them, so `dvc gc -c` must never run on that remote. |
+| Copies on the VM | `Data-Pipeline/data/forecast/<as_of>/`: `features.parquet` (the rows), `manifest.json`, `forecast.parquet`, and `brief_calls.json`, the evening's count of Gemini calls |
+| The daily brief | `gs://boston-resilience-twin-data/forecasts/<forecast_date>.brief.json`, which `brt-agent` writes once its critic passes the brief ([Agents README](../Agents/README.md)) |
+| The Slack summary and the brief's text | The channel of the `slack-alert-webhook` secret, which the alerts use too |
+| Task logs | `Data-Pipeline/logs/dag_id=daily_pipeline/run_id=<run>/task_id=<task>/` on the VM |
+
+**The first evenings.** Run `scheduled__2026-12-04T23:05:00+00:00` published `forecasts/2026-12-05.parquet` at 18:52 Boston. Run `scheduled__2026-12-05T23:05:00+00:00` published `forecasts/2026-12-06.parquet` at 18:28 Boston. The runbook's "Run a DAG from the CLI" has their task times.
+
+**Settings.** `config/evening_run.csv` holds the model and agent services' URLs and timeouts, the retry waits and the brief's call cap, and changes only by reviewed PR. The model service is Serving's (#161, ADR-038), and the agent service is `Agents/` (#173, ADR-044).
 
 ## Small run: one year
 
@@ -256,6 +303,56 @@ The counts step takes the same range on the host (2 seconds, 26,280 cells):
 ```bash
 python Data-Pipeline/scripts/daily_counts.py --start 2025-01-01 --end 2025-12-31 --out Data-Pipeline/data/slices/daily_counts_2025.parquet
 ```
+
+## Evening forecast inputs
+
+On the evening of an as-of date A, the pipeline builds the rows the model scores for tomorrow, D = A + 1, from what is known at the 18:00 Boston cutoff (`forecast_cutoff_local` in `config/labels_features.csv`; ADR-003, ADR-039).
+
+**One as-of date per run.** Every task reads the run's as-of date: the DAG's `as_of` param, or by default the Boston date of the run's `run_after`, the time it was scheduled or triggered, so a run that crosses UTC midnight keeps one date. The downloads take it as `--as-of`, and the DVC stages as `--as-of` or `BRT_AS_OF`; a stage with neither stops instead of reading the clock.
+
+**What an evening run adds to the #160 inputs.** The evening run of A is the one whose `run_after` falls from 18:00 up to midnight Boston on A ([Is it an evening run?](../docs/runbook/evening-inputs.md#is-it-an-evening-run)). Of the #160 inputs, it does three things no other run does:
+
+- `ingest_alert_history` checks the alert pull against the NWS snapshot `ingest_nws_alerts` took first (`--check-nws`, ADR-014; "Evening freshness check" in [Surge labels and features (#16)](../docs/runbook/data-pipeline.md#surge-labels-and-features-16)).
+- `ingest_open_meteo` (`--evening`) stores the day-before GFS answer for A to A + 2 as the evening saw it, for the parity check. Every run already downloads that set through tomorrow, and tide predictions run to A + 2.
+- `forecast_rows` writes tomorrow's rows with `feature_table`'s own code and leakage checks, or stops before writing ([When an evening run fails](../docs/runbook/evening-inputs.md#when-an-evening-run-fails)).
+
+Any other run, a slice included, builds the history only: `forecast_rows` logs `... is not an evening run of the full build, so tomorrow's rows are not written` and still ends `success`.
+
+**On airflow-vm** `daily_pipeline` runs itself every day at 18:05 Boston, so each scheduled run there is an evening run, and three tasks of #162 then publish the forecast ([The evening run (#162, ADR-041)](../docs/runbook/airflow-vm.md#the-evening-run-162-adr-041)).
+
+**Anywhere else, run it in Airflow** between 18:00 and midnight Boston, with the stack up and the keys in `.env` ([Run it in Airflow](#run-it-in-airflow)):
+
+```bash
+docker compose exec airflow-scheduler airflow dags trigger daily_pipeline -r evening-$(TZ=America/New_York date +%F)
+docker compose exec airflow-scheduler airflow tasks states-for-dag-run daily_pipeline evening-$(TZ=America/New_York date +%F)
+```
+
+On 2026-12-02 the run `evening-2026-12-02`, triggered at 21:37 Boston in the local stack on main at e15e283 (before #162's three tasks), ended with every task `success` (`states-for-dag-run`, rechecked on 2026-12-06). In the local stack `push_data` skips, since compose mounts no Google credentials, and the data stays in the local DVC cache. `forecast_rows` wrote the 24 rows for 2026-12-03.
+
+**Or run it by hand**, between 18:00 and midnight Boston, from the repo root with the venv active. `.env` reaches only the containers and the scripts read the keys from the environment (`credentials.py`), so the first two lines put the as-of date and the two keys in the shell. With the data for that date built as [DVC and reproducibility](#dvc-and-reproducibility) shows, the last four lines are the evening steps:
+
+```bash
+export BRT_AS_OF=$(TZ=America/New_York date +%F)
+eval "$(grep -E '^(NOAA_CDO_TOKEN|NWS_USER_AGENT)=' .env)" && export NOAA_CDO_TOKEN NWS_USER_AGENT
+python Data-Pipeline/scripts/pipeline_steps.py ingest_nws_alerts
+python Data-Pipeline/scripts/alert_history.py --raw-dir Data-Pipeline/data/raw/nws_alerts --state-dir Data-Pipeline/data/state/nws_alerts --map docs/data/alert-map.csv --out Data-Pipeline/data/interim/nws_alerts.parquet --download --as-of $BRT_AS_OF --check-nws Data-Pipeline/data/raw/weather/nws_alerts --settings Data-Pipeline/config/labels_features.csv
+python Data-Pipeline/scripts/open_meteo.py --config Data-Pipeline/config/open_meteo.csv --raw-dir Data-Pipeline/data/raw/open_meteo --state-dir Data-Pipeline/data/state/open_meteo --attribution Data-Pipeline/data/state/open_meteo/open-meteo.csv --as-of $BRT_AS_OF --evening
+python Data-Pipeline/scripts/forecast_rows.py --as-of $BRT_AS_OF
+```
+
+`pipeline_steps.py` never runs a step as an evening run, so the last three are the scripts with the arguments the evening tasks pass. `dvc repro` updates `Data-Pipeline/dvc.lock` in your working copy; keep the committed one with `git checkout Data-Pipeline/dvc.lock` ([DVC and reproducibility](#dvc-and-reproducibility)). On 2026-12-02 at 21:37, the as-of export and the last four lines, run on a separate copy of the data after that evening's Airflow build, wrote a `features.parquet` equal to the Airflow run's, value for value. The key export came in with #208's review; run on 2026-12-06, it set both keys. It needs each value quoted when it has a space, as `.env.example` shows for `NWS_USER_AGENT`.
+
+**What it produces**, under `Data-Pipeline/data/`, gitignored and outside DVC:
+
+| File | Written by | Holds |
+|---|---|---|
+| `forecast/<as_of>/features.parquet` | `forecast_rows` | tomorrow's rows: one per neighborhood, all 24, sorted by `unit`; `unit`, `forecast_date`, `as_of` and the catalog's `use_in_model = yes` inputs, nothing else. These are the `/predict` request rows ([docs/contracts/predict.md](../docs/contracts/predict.md#the-forecast-rows-file)), sent as they are |
+| `state/open_meteo/day_before_ncep_gfs_global/evening/<as_of>.json` | `ingest_open_meteo --evening` | the GFS answer for A to A + 2, byte for byte |
+| `state/open_meteo/day_before_ncep_gfs_global/evening/_captures.jsonl` | `ingest_open_meteo --evening` | one line per answer: as-of date, fetch time, request URL, SHA-256 |
+
+The rows file is not a DVC output, so `push_data` does not wait for it. On airflow-vm the same files are under `/opt/boston-resilience-twin/Data-Pipeline/data/`, and the evening run's `write_manifest` (#162) sends the rows file to the bucket.
+
+**Parity.** Once D is over, `forecast_parity.py` compares each stored evening answer with the archive, through the same availability rule. How to run it, its last result and what an exit 1 means: [Parity](../docs/runbook/evening-inputs.md#parity). Checking tomorrow's rows and each stop message with its fix: [docs/runbook/evening-inputs.md](../docs/runbook/evening-inputs.md).
 
 ## Code structure
 
@@ -286,6 +383,8 @@ Data-Pipeline/
 │   ├── bias_slicing.py          bias slices and their tests (#32)
 │   ├── bias_mitigation.py       before and after numbers for the self-relative lags (#33)
 │   ├── feature_table.py         the cutoff-safe feature table (#16), with weather_features.py and tide_features.py
+│   ├── forecast_rows.py         tomorrow's rows for the evening forecast (#160)
+│   ├── forecast_parity.py       evening GFS answers against the archive (#160)
 │   ├── validate_data.py         Great Expectations checks, raw and processed
 │   ├── schema_stats.py          schema, statistics and drift of the processed tables
 │   ├── alerts.py                failure alert line, to the log and Slack
@@ -318,7 +417,7 @@ Data-Pipeline/
 │   └── validation_bounds.csv      Great Expectations bounds
 ├── reports/bias/                bias results: report.md, slices.csv, gaps.csv (#32); mitigation.md, mitigation.csv (#33)
 ├── tests/                       pytest, with small fixture files
-├── data/                        gitignored: raw/, state/, interim/, processed/, slices/
+├── data/                        gitignored: raw/, state/, interim/, processed/, slices/, forecast/
 ├── logs/                        gitignored: Airflow task logs
 ├── dvc.yaml, dvc.lock           DVC stages, generated from step_plan (#18), and their hashes
 └── requirements.txt             pinned from the Airflow 3.3.2 constraints
