@@ -187,4 +187,4 @@ The second command exits non-zero below 70 percent line coverage. Run on 2026-12
   - It also holds `attempts`, one record per Gemini call: its number, its result (`passed`, `gemini_error`, `checks_failed`, `schema_failed`, `critic_failed` or `critic_crashed`), the failures, the tokens, the call's time and, when rejected, Gemini's text. So the first-call pass rate and the failures per check come straight from the logs.
   - A `brief_error` line means the service had no Google credentials or the bucket failed.
   - No log line holds a credential or the prompt.
-- **It writes nothing else.** It posts nothing to Slack: the evening run does that from the service's answer (part 3).
+- **It writes nothing else.** It posts nothing to Slack: the evening run's `evening_brief` task does that from the service's answer, and keeps the evening's count of Gemini calls (`Data-Pipeline/scripts/agent_brief.py`, part 3).

@@ -29,7 +29,7 @@ Contracts, serving and rollouts: Prit. Evening inputs, live data versions, retra
 - Layout (ADR-017): one top-level folder per component; the root `docker-compose.yaml` is the shared Airflow stack and mounts each component's `dags/` at `/opt/airflow/dags/<component>`, named in snake_case (`data_pipeline`). A DAG imports helpers in its own folder as `data_pipeline.<module>`, never by bare module name. That import resolves only inside the Airflow containers, so the DAG tests run in the compose `test` service and skip on a host `python -m pytest`.
 
 ## Open: do not choose, ask the user
-The map library (#172), the Gemini tier and daily call cap (#173), and the alert and retraining thresholds (#170 calibrates them on the replay; never guess them).
+The map library (#172) and the alert and retraining thresholds (#170 calibrates them on the replay; never guess them). ADR-044 settled the Gemini tier and the daily call cap (#173, decisions 7 and 8).
 
 ## Workflow rules
 - One issue per task, one assignee, due date, phase label, acceptance criteria.

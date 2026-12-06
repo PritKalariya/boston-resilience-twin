@@ -51,11 +51,13 @@ ingest_legacy_311 -> ingest_new_311     ingest_static_layers     ingest_noaa_log
               write_manifest   ->  manifests/<as_of>.json
                     |
               score_forecast   ->  forecasts/<forecast_date>.parquet
-                    |
-              evening_summary  ->  Slack
+                 /       \
+   evening_summary       evening_brief   ->  Slack: the summary, and brt-agent's brief (#173)
 ```
 
 `forecast_rows` follows `feature_table`. The last three tasks publish the evening's forecast, only in the full build's evening run on airflow-vm (#162, ADR-041); everywhere else they skip. They wait for neither the push nor the two reports.
+
+`evening_brief` (#173, ADR-044) asks the agent service `brt-agent` for the brief of tomorrow's forecast and posts it to Slack. It skips where the evening tasks above skip, and it starts only after the forecast is published, which it never changes. It keeps the evening's count of Gemini calls in `forecast/<as_of>/brief_calls.json`, within the cap in `config/evening_run.csv`. A brief that is not published fails the task, and its alert says why.
 
 - **Two 311 systems.** The city is moving from the legacy system (yearly files since 2015) to a new one (one export, starting in 2025), category by category. `combine_311` maps both onto one set of categories with `docs/data/category-map.csv`, records each category's switch date in `docs/data/change-points.csv`, and drops legacy cases that were resubmitted in the new system. New-system times carry a `+00` suffix but are Boston local (ADR-020).
 - **Placement.** `spatial_join` puts every request in a 2020 Census tract and its neighborhood by coordinates. The modeling unit is one of 24 tract-built neighborhoods (ADR-004). Requests with no coordinates, at the City Hall placeholder point, or outside Boston are kept and labeled, not dropped.
@@ -226,7 +228,7 @@ docker compose exec airflow-scheduler airflow dags test daily_pipeline --mark-su
 
 That is how the fresh-clone run was done on 2026-10-27: 227 seconds, run state `success`, with the downloads from an earlier run on disk. Every other task ran, `surge_labels` and `bias_slicing` included. That run also picked up the city's daily update: `ingest_311` logged `legacy_2026 updated 190904 190800` and replaced only `2026.csv` and `new_system.csv`.
 
-The DAG has 27 tasks, and all of them run code: `check_range`; the downloads `ingest_legacy_311`, `ingest_new_311`, `ingest_static_layers`, `ingest_noaa_logan`, `ingest_nws_forecasts`, `ingest_nws_alerts`, `ingest_tides`, `ingest_open_meteo` and `ingest_alert_history`; `validate_raw`; `parse_legacy_311` (one task instance per legacy year) and `merge_legacy_311`; `parse_new_311`, `combine_311`, `spatial_join`, `daily_counts`, `surge_labels`, `feature_table`, `validate_processed`, `schema_and_statistics`, `bias_slicing`; `push_data` and `forecast_rows` (#160); and the evening run's `write_manifest`, `score_forecast` and `evening_summary` (#162), which skip everywhere but airflow-vm. `PLANNED` in `scripts/pipeline_steps.py`, which held the placeholders, is now empty.
+The DAG has 28 tasks, and all of them run code: `check_range`; the downloads `ingest_legacy_311`, `ingest_new_311`, `ingest_static_layers`, `ingest_noaa_logan`, `ingest_nws_forecasts`, `ingest_nws_alerts`, `ingest_tides`, `ingest_open_meteo` and `ingest_alert_history`; `validate_raw`; `parse_legacy_311` (one task instance per legacy year) and `merge_legacy_311`; `parse_new_311`, `combine_311`, `spatial_join`, `daily_counts`, `surge_labels`, `feature_table`, `validate_processed`, `schema_and_statistics`, `bias_slicing`; `push_data` and `forecast_rows` (#160); the evening run's `write_manifest`, `score_forecast` and `evening_summary` (#162); and `evening_brief` (#173). The evening tasks skip everywhere but airflow-vm. `PLANNED` in `scripts/pipeline_steps.py`, which held the placeholders, is now empty.
 
 The `ingest_*` tasks retry twice on a network error, about 5 to 10 and then 10 to 15 minutes apart. A missing input or key fails a task at once, since a retry cannot fix it.
 
@@ -295,6 +297,7 @@ Data-Pipeline/
 │   ├── data_bucket.py           the data bucket, any refusal a NoBucketAccess (#162)
 │   ├── live_manifest.py         the evening's manifest and its three files (#162)
 │   ├── forecast_scoring.py      /predict, the forecast file and the 20:00 check (#162)
+│   ├── agent_brief.py           the evening brief: brt-agent's /brief, the call cap, the Slack post (#173)
 │   ├── after_switch.py          analysis behind ADR-021
 │   ├── live_baselines.py        analysis behind ADR-005
 │   ├── compare_units.py         analysis behind ADR-004
@@ -311,7 +314,7 @@ Data-Pipeline/
 │   ├── bias_slicing.csv           slice thresholds and test settings
 │   ├── placeholder_locations.csv  the City Hall placeholder point
 │   ├── processing.csv             after_switch_policy (ADR-021)
-│   ├── evening_run.csv            the model service's URL, timeout and retry waits (#162)
+│   ├── evening_run.csv            the model and agent services' URLs and timeouts, retry waits, the brief's call cap (#162, #173)
 │   └── validation_bounds.csv      Great Expectations bounds
 ├── reports/bias/                bias results: report.md, slices.csv, gaps.csv (#32); mitigation.md, mitigation.csv (#33)
 ├── tests/                       pytest, with small fixture files

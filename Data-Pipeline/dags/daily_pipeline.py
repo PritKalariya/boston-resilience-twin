@@ -37,6 +37,12 @@ one Slack summary. The three publish only in the full build's evening run on
 airflow-vm and skip everywhere else, so a run on a laptop or in CI needs no
 cloud. The forecast_check DAG looks for the forecast file at 20:00.
 
+The evening brief (#173, ADR-044) follows score_forecast beside the summary:
+evening_brief asks the agent service brt-agent for the brief of tomorrow's
+forecast, within the evening's cap on Gemini calls, and posts it to Slack
+(agent_brief.py). It skips where the other evening tasks skip, and is never
+retried: a brief that is not published fails it, and its alert names why.
+
 Every task logs its run id, rows in and rows out (#36). The ingest tasks retry
 twice, about 5 to 10 minutes and then 10 to 15 minutes apart (exponential
 backoff with a random spread); the others fail at once. A missing or empty
@@ -53,7 +59,8 @@ import pendulum
 from airflow.sdk import CronTriggerTimetable, Param, dag, get_current_context, task
 from airflow.sdk.exceptions import AirflowFailException, AirflowSkipException
 
-import alerts  # Data-Pipeline/scripts, on PYTHONPATH (docker-compose.yaml)
+import agent_brief  # Data-Pipeline/scripts, on PYTHONPATH (docker-compose.yaml)
+import alerts
 import dvc_push
 import evening_run
 import forecast_scoring
@@ -207,6 +214,12 @@ def daily_pipeline():
         send_evening_summary(result, get_current_context()["dag_run"].start_date)
         steps.log_task(run_id(), "evening_summary", None, None)
 
+    @task(doc_md="Asks brt-agent for the brief of tomorrow's forecast and posts it to Slack (agent_brief.py, #173).")
+    def evening_brief(result: dict) -> None:
+        days = live_evening()
+        agent_brief.run(days.as_of, result)
+        steps.log_task(run_id(), "evening_brief", None, None)
+
     @task
     def planned(issue: str) -> None:
         log.warning("Placeholder until %s: nothing ran for %s", issue, run_range().label)
@@ -276,6 +289,9 @@ def daily_pipeline():
     scored = score_forecast()
     manifest >> scored
     evening_summary(scored)
+    # The brief (#173) also follows the scoring, beside the summary, so a brief that fails cannot hold up the
+    # summary. It has no retries: a retry would spend more of the evening's Gemini calls (agent_brief.py).
+    evening_brief(scored)
 
 
 daily_pipeline()
