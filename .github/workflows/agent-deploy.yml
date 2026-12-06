@@ -1,0 +1,108 @@
+# Deploy the agent service (#173, ADR-044 decision 11): build the image from this commit, push it, put it on
+# brt-agent by digest, and smoke-test it with a dry run of the newest forecast's brief (Gemini writes a text and
+# the agent checks it; no critic runs and nothing is written). Agents/scripts/deploy.py does every step.
+#
+# brt-agent's traffic is Terraform's, all of it to the latest revision (agent.tf), so the new revision serves as
+# soon as it is ready, and a failed smoke test leaves it serving. The failure's last line names the digest of the
+# image it replaced: run this workflow from the Actions tab with that digest as image_digest to put it back.
+#
+# Triggers: a push to main that changes what the image is built from, and workflow_dispatch (a redeploy, or a
+# rollback with image_digest). ci-writer, which only refs/heads/main can use (ADR-030), pushes the image and
+# deploys, so this workflow cannot run on a pull request: the first run is after the merge. A dispatch from
+# another ref fails fast in the `not-main` job, with a message.
+
+name: Agent deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_digest:
+        description: "sha256:<64 hex> of an earlier brt-agent image to put back (a rollback); empty builds this commit"
+        type: string
+        required: false
+        default: ""
+  push:
+    branches: [main]
+    # What the runtime image is built from, the deploy script and this file. The README and the tests are not in
+    # the image.
+    paths:
+      - "Agents/**"
+      - "!Agents/README.md"
+      - "!Agents/tests/**"
+      - "docs/contracts/schemas/**"
+      - "Model-Development/requirements.lock"
+      - ".github/workflows/agent-deploy.yml"
+
+permissions:
+  contents: read
+
+# Two deploys never overlap; a second waits for the first. A run on another ref gets a group of its own, so a
+# refused dispatch cannot take the place of a deploy waiting on main (GitHub keeps one waiting run per group).
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && 'agent-deploy' || format('agent-deploy-refused-{0}', github.ref) }}
+  cancel-in-progress: false
+
+jobs:
+  not-main:
+    name: Refuse a ref other than main
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Say why
+        run: |
+          echo "::error::agent-deploy.yml runs only on refs/heads/main: ci-writer, the identity that pushes the image and deploys, can be used from main only (ADR-030). Run it again from main."
+          exit 1
+
+  deploy:
+    name: Deploy brt-agent
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # The token the Google auth step exchanges for credentials (Workload Identity Federation, ADR-030). The only
+    # write this job holds.
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      # The input reaches the shell as an environment variable, never spliced into the script.
+      IMAGE_DIGEST: ${{ inputs.image_digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The same identity and provider as deploy.yml (public identifiers, not secrets). The auth action exports the
+      # credentials file the script's Application Default Credentials pick up. It also mints an ID token for
+      # brt-agent's fixed custom audience (agent.tf), which the smoke test sends; it lasts an hour, the job at most
+      # 30 minutes.
+      - name: Authenticate to Google Cloud (ci-writer)
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: projects/570429679915/locations/global/workloadIdentityPools/github/providers/github-oidc
+          service_account: ci-writer@boston-resilience-twin-p2.iam.gserviceaccount.com
+          token_format: id_token
+          id_token_audience: brt-agent-deploy
+          id_token_include_email: true
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      # The agent's own packages: the smoke test reads the forecast with the agent's reader.
+      - name: Install the packages the script needs
+        run: pip install -r Agents/requirements.txt -c Model-Development/requirements.lock
+
+      - name: Build, push, deploy and smoke-test
+        env:
+          BRT_ID_TOKEN: ${{ steps.auth.outputs.id_token }}
+        run: |
+          args=()
+          if [ -n "$IMAGE_DIGEST" ]; then
+            args+=(--image-digest "$IMAGE_DIGEST")
+          fi
+          python Agents/scripts/deploy.py "${args[@]}"
