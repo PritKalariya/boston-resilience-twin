@@ -44,6 +44,9 @@ COPY docs/contracts/fixtures/forecast-rows/2026-11-25/features.parquet /app/cont
 COPY docs/contracts/fixtures/manifests/2026-11-25.json /app/contracts/fixtures/manifests/
 COPY docs/contracts/fixtures/monitoring/2026-11-27.json docs/contracts/fixtures/monitoring/2026-12-03.json \
      /app/contracts/fixtures/monitoring/
+# The deploy script and its settings (#173 part 2), which test_deploy.py runs with fakes.
+COPY Agents/scripts /app/scripts
+COPY Agents/deploy.csv /app/Agents/deploy.csv
 COPY Agents/tests /app/tests
 # Only here does the user own /app, so pytest and coverage can write their files there.
 RUN chown app:app /app

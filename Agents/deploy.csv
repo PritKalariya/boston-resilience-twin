@@ -1,0 +1,6 @@
+setting,value,note
+project,boston-resilience-twin-p2,"project 2 (ADR-009), which holds the service and the image repository"
+region,us-east1,the region of the service and of the image repository
+service,brt-agent,"the Cloud Run service Terraform creates with the placeholder image (Deployment/terraform-project2/agent.tf)"
+repository,us-east1-docker.pkg.dev/boston-resilience-twin-p2/brt-images,"the Artifact Registry repository, the model service's too (artifact_registry.tf); a tagged image is never deleted by its cleanup policy"
+image,brt-agent,"the image name; each build is tagged with the first 12 characters of its commit"
