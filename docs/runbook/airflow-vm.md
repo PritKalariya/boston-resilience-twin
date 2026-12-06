@@ -369,6 +369,27 @@ Do not trigger `daily_pipeline` while it is paused. Airflow 3.3.2 starts a queue
 
   A manual trigger before midnight is that evening's run too; after midnight it publishes nothing.
 - **A rerun.** Clearing a task of a run that has ended starts the run again, and the midnight rule applies to that new start, so rerun a failed evening before midnight Boston. Clearing a task while the run is still going keeps the run's start (Airflow 3.3.2, `clear_task_instances` in `models/taskinstance.py`).
+- **Read an evening's outputs.** On the VM, where `gcloud` runs as `airflow-vm-sa`, read the runs, each task's state in one run, the forecast files and the newest manifest. An evening's run id is `scheduled__<as_of>T23:05:00+00:00` in winter (`T22:05` in summer).
+
+  ```bash
+  cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags list-runs daily_pipeline
+  cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow tasks states-for-dag-run daily_pipeline <run_id>
+  gcloud storage ls gs://boston-resilience-twin-data/forecasts/
+  gcloud storage cat gs://boston-resilience-twin-data/manifests/latest.json | python3 -m json.tool
+  ```
+
+  Anyone can read a forecast's rows from `brt-web` (its URL is in `terraform output serving_service_urls`, `Deployment/terraform-project2`). A 404 means there is no forecast for that date.
+
+  ```bash
+  curl -s https://brt-web-fd5hb7c3ia-ue.a.run.app/forecasts/<forecast_date>
+  ```
+
+  On 2026-12-06 at 15:19 Boston, before that evening's run:
+  - `list-runs` showed the two evening runs, `scheduled__2026-12-04T23:05:00+00:00` and `scheduled__2026-12-05T23:05:00+00:00`, both `success`;
+  - `states-for-dag-run` for the second showed `write_manifest`, `score_forecast` and `evening_summary` as `success`;
+  - `gcloud storage ls` listed `forecasts/2026-12-05.parquet` and `forecasts/2026-12-06.parquet`;
+  - `latest.json` named `"as_of": "2026-12-05"` and that run as its `dag_run_id`;
+  - `curl` for `2026-12-06` returned the 24 rows, each with `"data_version": "sha256:8d75704b4e309a6276d87fd44d2ce5dee63679ec06e9f23fdb86a2a66200c337"`. For `2026-12-07` it returned `{"detail":"no forecast for 2026-12-07"}` with a 404, since that evening's run had not started.
 
 ### Run a DAG from the CLI
 
