@@ -354,11 +354,13 @@ Do not trigger `daily_pipeline` while it is paused. Airflow 3.3.2 starts a queue
 - **What an evening run adds.** After `validate_processed` and `forecast_rows` come:
   - `write_manifest`, which writes `manifests/<as_of>.json`;
   - `score_forecast`, which calls `brt-model`'s `/predict` and writes `forecasts/<forecast_date>.parquet`;
-  - `evening_summary`, which posts one Slack message.
+  - `evening_summary`, which posts one Slack message;
+  - `evening_brief`, beside the summary, which asks `brt-agent` for the brief of tomorrow's forecast and posts it to Slack under "Daily brief" (#173, ADR-044).
 
   They do not wait for `push_data` or the reports, so a failed report does not stop the forecast. Each skips outside the full build's evening run, and in one that started at or after midnight Boston ("A missed evening"). On the VM a lost bucket fails `push_data` instead of skipping.
 - **Alerts.**
   - A failed task alerts Slack.
+  - A brief that is not published fails `evening_brief`, and the alert names `brt-agent`'s status and failures; the forecast is already published and stays as it is. `Data-Pipeline/data/forecast/<as_of>/brief_calls.json` counts the evening's Gemini calls: at most 10, and 3 a request (`Data-Pipeline/config/evening_run.csv`, ADR-044 decision 8). To ask again, clear `evening_brief` alone. It asks for what is left of the 10, and with none left it fails without calling. When the alert says the count file is not one the task wrote, read the file before you delete it: deleting it resets the evening's count. A brief that Slack refuses is only a warning, since it is stored at `forecasts/<forecast_date>.brief.json`.
   - At 20:00, `forecast_check` fails, and so alerts, when tomorrow's forecast file is not in the bucket. When tonight's run is still queued or running, the alert says so: let it end before you rerun the evening.
   - A summary that Slack refuses is only a warning in the task log, since the forecast is already published.
 - **A missed evening.** A VM that is off at 18:05 starts that evening's run as soon as its scheduler is up, when `daily_pipeline` is unpaused: Airflow starts the newest tick it missed, and only that one, since catchup is off (ADR-048).

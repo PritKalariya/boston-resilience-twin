@@ -1,0 +1,31 @@
+# The retraining rule's thresholds (#170), calibrated on the replay of the champion over the test window,
+# 2025-01-01 to 2026-06-30 (Retraining-Controller/replay/, ADR-047). A decision names this file by the sha256 of
+# its bytes, so any edit here, a comment included, is a new set of thresholds. Change it only by a reviewed PR
+# with a new replay.
+
+f1_decay:
+  # Retrain when the 30-day F1 is below the served model's validation F1 (registry metadata.json
+  # validation.f1) minus this margin, and the window holds at least min_positives surge neighborhood-days.
+  # Off-season windows hold 5 to 19 and their F1 is mostly 0, so a lower minimum fires all summer.
+  margin: 0.10
+  min_positives: 20
+
+drift:
+  # Retrain when drift.share is at or above this on each of the last `days` monitoring dates.
+  share: 0.30
+  days: 5
+
+fairness:
+  # The 30-day recall gap between the poverty groups (project spec: 0.15), with at least min_group_positives
+  # surge neighborhood-days in each group.
+  gap: 0.15
+  min_group_positives: 5
+
+# A triggered retrain opens a cooldown this many days long (retrain-decision.md cooldown_until).
+cooldown_days: 14
+
+# The alert policies' copies (#171). The drift alert fires on one day over its line, so its line sits above
+# the rule's. The F1 alert's floor is the served model's validation F1 minus f1_decay.margin, re-applied
+# after each promotion, and it means something only with f1_decay.min_positives positives in the window.
+alerts:
+  drift_share: 0.35
