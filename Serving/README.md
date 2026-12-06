@@ -16,7 +16,7 @@ The model service of Boston Resilience Twin: the surge forecast as a web service
 One image runs as two Cloud Run services in project 2, and the environment variable `SERVING_ROUTES` picks which routes a process serves. The process refuses to start with it unset or unknown.
 
 - **`brt-model`** (`SERVING_ROUTES=model`) is private. It answers `/predict` for the evening run, which sends one request with a row of inputs per neighborhood and gets back a probability, a 0 or 1 flag and the model's version for each.
-- **`brt-web`** (`SERVING_ROUTES=web`) is public. It serves `/forecasts/{date}`, the day's forecast rows read from the data bucket, and will serve the map at `/` once `Frontend/` holds the map page.
+- **`brt-web`** (`SERVING_ROUTES=web`) is public. It serves `/forecasts/{date}`, the day's forecast rows read from the data bucket, and the forecast map page at `/` ([Frontend README](../Frontend/README.md)).
 - **The model is baked into the image.** It enters only as a build context, every file its `metadata.json` lists is hashed before the model is loaded, and the threshold in `metadata.json` must equal the one inside the model. If either check fails the model stays unloaded, `/health` answers 503 and Cloud Run never sends the revision traffic.
 
 Why two services, why the model is in the image, and why Terraform creates the services while a script deploys them: [ADR-037](../docs/decisions/ADR-037-deployment-architecture.md) and [ADR-038](../docs/decisions/ADR-038-serving-on-cloud-run.md).
@@ -30,7 +30,7 @@ Request and response shapes of `/predict` are in the [predict contract](../docs/
 | `GET /health` | both | `brt-model`: a caller with `roles/run.invoker` or `roles/run.admin` (below) and its identity token. `brt-web`: anyone | `brt-web`: 200 `{"status":"ok"}`. `brt-model`: 200 with `model_version` and `model_run_id`, or 503 with the reason when the model is not loaded |
 | `POST /predict` | `brt-model` | A caller with `roles/run.invoker` or `roles/run.admin` (below) and its identity token. On `brt-web` the route does not exist (404) | 200 the predictions; 422 for a body that is not JSON, breaks the request schema, repeats a unit, mixes dates, or whose inputs differ from the served model's; 503 when no model is loaded |
 | `GET /forecasts/{date}` | `brt-web` | Anyone. On `brt-model` the route does not exist (404) | 200 the day's rows as JSON; 404 when there is no forecast for the date; 422 when the date is not `YYYY-MM-DD`; 500 when the file is not a readable `forecast/v1` file; 502 when the bucket cannot be read |
-| `GET /` | `brt-web` | Anyone | The map page. `Frontend/` has no page yet, so it answers 404 |
+| `GET /` | `brt-web` | Anyone | 200 the forecast map page, and its other files from `Frontend/` at their own paths ([Frontend README](../Frontend/README.md)); 404 for a path with no file |
 
 Who may call `brt-model` is a caller with `roles/run.invoker` on the service (held by `airflow-vm-sa`, the Airflow VM's service account) or `roles/run.admin` in project 2, sending its identity token. Any other caller gets 403, with or without a token: Cloud Run answers it before the service's code runs. A local run (below) serves every route on one port with no token.
 
