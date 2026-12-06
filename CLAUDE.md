@@ -22,6 +22,7 @@ Contracts, serving and rollouts: Prit. Evening inputs, live data versions, retra
 - MLflow for tracking only, never started on the VM (#61). Vertex AI Model Registry is the only registry.
 - Retraining: the drift-threshold rule (ADR-007) triggers it. The learned controller is cut by the Deployment architecture ADR (#159), which amends ADR-007. `Retraining-Controller/` holds the threshold rule and the replay.
 - Cloud Run in project 2: the model service (`Serving/`, FastAPI: `/predict`, `/forecasts/{date}`, and the `Frontend/` map page) and the agent service (`Agents/`). Gemini on Vertex AI for the agent; the critic is a deterministic check, no model.
+- The map page (#172): Leaflet 1.9.4 from unpkg with integrity hashes, over OpenStreetMap's standard tiles. No map API key (CARTO's basemap now needs one).
 - Shared formats (the `/predict` request and response, forecast file, data manifest, monitoring output, retrain decision, brief) are defined in `docs/contracts/` (#159). Until it merges, take them from #159's draft PR. Never invent a format another issue reads; change one only in its own PR.
 - GitHub Actions for CI/CD, Terraform for infrastructure
 - Cloud Monitoring (dashboards and alert policies, project 1) and Evidently (in `Monitoring/`'s own image, never the Airflow image). Slack and email alerts. No Grafana, Prometheus, or W&B.
@@ -29,7 +30,7 @@ Contracts, serving and rollouts: Prit. Evening inputs, live data versions, retra
 - Layout (ADR-017): one top-level folder per component; the root `docker-compose.yaml` is the shared Airflow stack and mounts each component's `dags/` at `/opt/airflow/dags/<component>`, named in snake_case (`data_pipeline`). A DAG imports helpers in its own folder as `data_pipeline.<module>`, never by bare module name. That import resolves only inside the Airflow containers, so the DAG tests run in the compose `test` service and skip on a host `python -m pytest`.
 
 ## Open: do not choose, ask the user
-The map library (#172), the Gemini tier and daily call cap (#173), and any change to the alert and retraining thresholds (frozen by #170 in `Retraining-Controller/config/thresholds.yaml` from the replay; never guess one).
+The Gemini tier and daily call cap (#173), and any change to the retraining thresholds or the drift and F1 alert lines (frozen by #170 in `Retraining-Controller/config/thresholds.yaml` from the replay; never guess one; the Cloud Run alert's are set on #218).
 
 ## Workflow rules
 - One issue per task, one assignee, due date, phase label, acceptance criteria.
@@ -70,7 +71,7 @@ Deployment Dec 6. Expo requirements Dec 7, 11:59am. Expo Dec 8.
 ## Commands
 Commands live in the READMEs and the runbook, not here. Use only commands documented there; do not guess. Add a new command to its component README or runbook section, in the PR that introduces it. Rules that hold for every command:
 - Tests and lint are what CI runs: `docker compose run --rm --build test` (Python 3.12, the DAG tests included), the contract tests `docker compose run --rm test docs/contracts/tests --no-cov`, and `ruff check .` with ruff 0.17.2. The required check is the `ci` job, which passes only when every other job in `ci.yml` passed.
-- Coverage: 70 percent line coverage per component folder, each on its own (`.coveragerc`, `run_tests.sh`). A new component copies `.github/component-template/`, adds a caller job of `.github/workflows/component-ci.yml` to `ci.yml` and adds that job to the `ci` job's `needs`; the bar is fixed at 70 in `component-ci.yml`. See the runbook's CI section.
+- Coverage: 70 percent line coverage per component folder, each on its own (`.coveragerc`, `run_tests.sh`). A new component copies `.github/component-template/`, adds a caller job of `.github/workflows/component-ci.yml` to `ci.yml` and adds that job to the `ci` job's `needs`; the bar is fixed at 70 in `component-ci.yml`. `Frontend/` has no Python, so its `frontend` job runs Node's test runner instead, with the same 70 bar on `forecast.mjs`, the module the tests load; `map.mjs` draws in the browser, so the local run (`Frontend/README.md` "Run it locally") is its check. See the runbook's CI section.
 - A new package in `Data-Pipeline/requirements.txt` takes the Airflow 3.3.2 constraints file's version; with none there, pin the version the tests passed on. A package in both `Data-Pipeline/requirements.txt` and `Model-Development/requirements.txt` keeps the same pin (`test_steps_requirements.py` checks).
 - Never a bare `dvc pull` for model work (about 2.26 GB): pull only the two data files the model workflow reads. In DAGs and scripts use `python Data-Pipeline/scripts/dvc_push.py`, never bare `dvc push`.
 - `Data-Pipeline/dvc.yaml` is generated: after changing a step run `python Data-Pipeline/scripts/dvc_stages.py`.
@@ -95,9 +96,10 @@ Commands live in the READMEs and the runbook, not here. Use only commands docume
 | Monitor workflow, retrain dispatch | `Monitoring/README.md`; `docs/runbook/monitoring.md` "Monitor workflow (#163)" |
 | Dashboard and alert policies: apply, fire and resolve, what each alert means | `docs/runbook/monitoring.md` "Alert policies and dashboard (#171)", "Apply the alerting", "Fire and resolve each alert once" |
 | Retraining rule, thresholds, replay | `Retraining-Controller/README.md` "The rule", "The replay", "Tests" |
-| Agent service (daily brief): run locally, tests | `Agents/README.md` "Run it locally without our cloud", "Tests" |
+| Agent service (daily brief): run locally, tests, deploy, roll back | `Agents/README.md` "Run it locally without our cloud", "Tests", "Deploy"; `docs/runbook/project-2-terraform.md` "The agent service (#173)" |
 | MLflow server and local store | `Model-Development/README.md` "MLflow tracking server (M1)"; `docs/runbook/mlflow.md` "MLflow tracking server (#104)"; `docs/runbook/training.md` "MLflow tracking (#107)" |
 | Terraform, VM power, Airflow on the VM | `docs/runbook/project-1-terraform.md` "Project 1 infrastructure (Terraform)"; `docs/runbook/project-2-terraform.md` "Project 2 infrastructure (Terraform)"; `docs/runbook/project-1-terraform.md` "Stop the VM when idle"; `docs/runbook/airflow-vm.md` "Airflow on the VM"; `Deployment/terraform/README.md` "Testing the .env render", "Testing the code-sync units" |
 | Serving: run locally, tests, deploy, check a deploy, roll back, logs | `Serving/README.md` "Run it locally without our cloud", "Run it locally with project 2 read access", "Tests"; `docs/runbook/serving.md` "Deploy", "Check a deploy", "Roll back", "Read the logs" |
+| Forecast map page: run locally, tests, boundaries | `Frontend/README.md` "Run it locally", "Tests", "Rebuild the boundaries"; `docs/runbook/tests-and-ci.md` "CI" |
 
 Human only, never run by Claude Code: `terraform apply` and `destroy`, `gcloud auth application-default login`, the project 2 bootstrap (ADR-030 "Bootstrap"), adding or rotating a secret value, and filling `.env` keys. The VM's `.env` is rendered at every boot from Secret Manager (ADR-034); nobody edits it. Steps: runbook "Adding a secret value", "API keys in .env", "Secrets on the VM (#64, ADR-034)", "Apply (human only)".

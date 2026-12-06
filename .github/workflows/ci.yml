@@ -200,6 +200,27 @@ jobs:
       context: .
       cov_source: retraining
 
+  # The forecast map page (#172): Node's built-in test runner on Frontend/tests, in a Node LTS image pinned by
+  # digest, with the checkout mounted read-only and no network, failing below 70 percent line coverage of
+  # forecast.mjs, the module the tests load; map.mjs draws in the browser, so the local run in Frontend/README.md
+  # is its check. Not a component-ci.yml caller: that workflow runs pytest, and the page has no Python to test.
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      NODE_IMAGE: node:26.14.0-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test the page's data loading, with coverage
+        run: |
+          docker run --rm --network none -v "$PWD:/repo:ro" -w /repo "$NODE_IMAGE" \
+            node --test --experimental-test-coverage --test-coverage-include='Frontend/*.mjs' \
+            --test-coverage-lines=70 'Frontend/tests/*.test.mjs'
+
   # The one status check to require. It always runs, so it reports even when a job fails or
   # is cancelled, and it fails unless every job it needs succeeded. A new component adds its
   # caller job above and its job id to `needs` here: Model-Development/tests/test_ci_workflows.py
@@ -207,7 +228,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [lint-and-test, terraform, component-template, serving, agents, monitoring, retraining-controller]
+    needs: [lint-and-test, terraform, component-template, serving, agents, monitoring, retraining-controller, frontend]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

@@ -205,6 +205,16 @@ def test_f1_decay_fires_only_on_a_window_with_enough_positives():
     assert "threshold_value         = var.f1_decay_min_positives - 1" in positives  # a count: above n - 1 is n or more
 
 
+def test_the_cloud_run_policy_waits_for_the_metrics_scope_to_see_project_2():
+    # The first apply created the policy seconds after the link and failed; a retry 2 minutes later worked
+    # (Prit's apply on #171). A fresh setup must wait for the link and then for the scope.
+    wait = block(MONITORING_TF, 'resource "time_sleep" "metrics_scope_link" {')
+    assert "depends_on = [google_monitoring_monitored_project.project_2]" in wait
+    assert int(re.search(r'create_duration = "(\d+)s"', wait).group(1)) >= 120
+    errors = re.sub(r"\s+", " ", block(MONITORING_TF, 'resource "google_monitoring_alert_policy" "cloud_run_errors" {'))
+    assert "depends_on = [google_monitoring_monitored_project.project_2, time_sleep.metrics_scope_link]" in errors
+
+
 def test_cloud_run_errors_fire_only_on_a_service_with_enough_requests():
     # At our traffic one stray 5xx is a 50 to 100 percent share (Prit, #218). Both conditions must hold on
     # the same service, so a busy service cannot complete a single failed request on a quiet one.
@@ -228,7 +238,11 @@ def test_a_stopped_monitor_is_caught_by_absence_on_positives_and_freshness():
     assert "local.metric_filter.positives" in joined and "local.metric_filter.forecast_freshness_hours" in joined
     for condition in absent:
         duration = int(re.search(r'duration\s*=\s*"(\d+)s"', condition).group(1))
-        assert 120 <= duration <= 86400  # the API's floor; a retest window is at most 24 hours
+        alignment = int(re.search(r'alignment_period\s*=\s*"(\d+)s"', condition).group(1))
+        # The API's limits, both found at Prit's applies on #171: an absence of 2 minutes to 23h30m, and a
+        # horizon (duration plus alignment period) of at most 25 hours.
+        assert 120 <= duration <= 84600
+        assert duration + alignment <= 90000
 
 
 @pytest.mark.parametrize("name", ["forecast_missing", "cloud_run_errors", "drift", "f1_decay"])
