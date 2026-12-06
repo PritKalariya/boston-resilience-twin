@@ -220,6 +220,44 @@ actAs). Then remove `agent.tf` and the two project 1 grants in a reviewed PR, or
 them again. A deleted custom role's id is held, as for `modelRegistrar` in "Tear down (human only)":
 `geminiCaller` can be undeleted for 7 days and cannot be reused for 37.
 
+### The metrics scope grant (#171)
+
+#171's dashboard and Cloud Run alert policy read project 2's metrics in project 1: project 1's
+config adds project 2 to project 1's metrics scope (`google_monitoring_monitored_project.project_2`
+in `Deployment/terraform/monitoring.tf`). Whoever applies that needs `monitoring.metricsScopes.link`
+in both projects, and Editor does not hold it. So `admin_roles` in `iam.tf` gives every member of
+`project_admins` `roles/monitoring.metricsScopesAdmin`, which holds that one permission and
+read access to projects ([ADR-049](../decisions/ADR-049-project-2-metrics-scope-role.md)).
+
+**Kirtan, the project 2 owner, applies project 2 first** ("Apply (human only)" above): the plan adds
+one `google_project_iam_member.admins` per member of `project_admins`. **Then Prit applies project 1**
+([Project 1 infrastructure, Apply](project-1-terraform.md#apply)), which creates the link. In the
+other order, project 1's apply fails at the link with a permission error naming
+`monitoring.metricsScopes.link`, and is run again after project 2's.
+
+**Check** (needs read access to project 2):
+
+```bash
+gcloud projects get-iam-policy boston-resilience-twin-p2 --flatten='bindings[].members' \
+  --filter='bindings.role:roles/monitoring.metricsScopesAdmin' --format='value(bindings.members)'
+```
+
+It prints one `user:` line per member of `project_admins`. Before the apply it prints nothing (run on
+2026-12-05).
+
+**Cost:** none; IAM grants are free.
+
+**Teardown, in this order** (ADR-049):
+
+1. Remove project 1's link: take `google_monitoring_monitored_project.project_2` out of project 1's
+   config in a reviewed PR and Prit applies project 1, or tear down project 1 in full
+   ([Project 1, Tear down](project-1-terraform.md#tear-down)).
+2. Then remove the role from `admin_roles` in a reviewed PR and apply project 2.
+
+Removing the link needs the role in project 2 too. If the role goes first (for example with the
+other two when Deployment ends), project 1's destroy of the link fails with a permission error
+naming `monitoring.metricsScopes.link`; grant the role again, remove the link, then remove the role.
+
 ### Check the CI identities
 
 ```bash
@@ -309,6 +347,10 @@ and a rollback needs them):
 ```bash
 gcloud storage rm -r --all-versions gs://boston-resilience-twin-p2-models/**
 ```
+
+Project 1's link to project 2's metrics must go first: a project 2 destroy removes the
+metrics scope grant, and project 1 then cannot remove the link ([The metrics scope grant
+(#171)](#the-metrics-scope-grant-171), ADR-049).
 
 Then destroy the project 2 resources:
 
