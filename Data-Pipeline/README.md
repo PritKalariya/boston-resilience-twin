@@ -11,6 +11,7 @@ Contents:
 3. [Get the raw data](#get-the-raw-data)
 4. [Run it step by step](#run-it-step-by-step)
 5. [Run it in Airflow](#run-it-in-airflow)
+   - [The evening run on airflow-vm (D8)](#the-evening-run-on-airflow-vm-d8)
 6. [Small run: one year](#small-run-one-year)
 7. [Evening forecast inputs](#evening-forecast-inputs)
 8. [Code structure](#code-structure)
@@ -240,6 +241,51 @@ To stop the stack:
 ```bash
 docker compose down
 ```
+
+### The evening run on airflow-vm (D8)
+
+Every evening airflow-vm publishes tomorrow's forecast for the 24 neighborhoods (#162, ADR-041). Only the VM does this. Its `.env` holds the live switch `BRT_EVENING_RUN='1'`, which the startup script renders. Anywhere else (a laptop, CI, the test service), `daily_pipeline` has no schedule and runs only when triggered, and its four publishing tasks (`write_manifest`, `score_forecast`, `evening_summary`, `evening_brief`) skip, so nothing there needs our cloud. `forecast_rows` still writes tomorrow's rows in a full-build run triggered between 18:00 and midnight Boston (#160, [Evening forecast inputs](#evening-forecast-inputs)).
+
+**What it does,** in Boston time:
+
+| When | What runs | What it does |
+|---|---|---|
+| 17:00 | `brt-code-sync.timer`, which runs `scripts/code_sync.py` | Pulls `main`, and rebuilds the stack only when one of its inputs changed, such as `docker-compose.yaml` or `requirements.txt`. While a `daily_pipeline` run is queued or in progress it waits for the next 17:00. Every step ends before 18:00 (ADR-040, ADR-048). |
+| 18:05 | `daily_pipeline` | The full build, and `forecast_rows`: tomorrow's 24 rows, from what was known by 6 PM (#160). |
+| When `validate_processed` and `forecast_rows` have ended | `write_manifest` | Writes the data manifest: the commit, the run, and the labels, features and rows the forecast uses, each by md5 (`manifest/v1`). |
+| Then | `score_forecast` | Sends the rows to `brt-model`'s `POST /predict` as `airflow-vm-sa`, and writes the forecast file (`forecast/v1`). |
+| Then | `evening_summary` | Posts one Slack message: the forecast date, the flagged neighborhoods, the model and data versions, how long the run took, and the file. |
+| Beside the summary | `evening_brief` | Asks `brt-agent` for the brief of the forecast just written, and posts it to Slack under "Daily brief". It keeps the evening's count of Gemini calls: at most 3 a request and 10 an evening (#173, ADR-044). |
+| 20:00 | `forecast_check` | Fails, and so alerts, when tomorrow's forecast file is not in the bucket. |
+
+- The four publishing tasks wait for neither `push_data` nor the reports, so a failed report does not hold up the forecast. A brief that is not published fails `evening_brief` alone: the forecast and the summary stand.
+- Only that evening's full-build run, started before midnight Boston, publishes. A daytime or back-dated run, a slice, and a run that starts at or after midnight (ADR-048) publish nothing. So a VM that was off all evening does not publish that forecast the next morning.
+- A failed task alerts Slack, as every task does.
+
+**How to run it.** On airflow-vm it runs itself. The runbook has the operating steps: "Update after a merge to main" for the code sync, and "The evening run (#162, ADR-041)" for the schedule, turning it on and off, a missed evening, a rerun and reading an evening's outputs. Without our cloud, the tests run each part against fakes of the bucket, the model and agent services, the metadata server and Slack. Run them in the compose `test` service, so the DAG tests run too:
+
+```bash
+docker compose run --rm test Data-Pipeline/tests/test_code_sync.py Data-Pipeline/tests/test_evening_run.py Data-Pipeline/tests/test_data_bucket.py Data-Pipeline/tests/test_live_manifest.py Data-Pipeline/tests/test_forecast_scoring.py Data-Pipeline/tests/test_agent_brief.py Data-Pipeline/tests/test_daily_pipeline.py --no-cov -q
+```
+
+On 2026-12-06, on main at `7e7cfd3`, it printed `221 passed`, with none skipped, so the DAG tests ran.
+
+**What it produces, and where it lives.** `as_of` is the evening's date, and `forecast_date` is the next day. The formats are the contracts in [docs/contracts/](../docs/contracts/): `forecast-file.md`, `data-manifest.md` and `predict.md`.
+
+| Output | Where it lives |
+|---|---|
+| The forecast file: one row per neighborhood, with its surge probability, its flag (`prediction`), the threshold, and the model and data versions | `gs://boston-resilience-twin-data/forecasts/<forecast_date>.parquet`. A rerun replaces it. |
+| The same rows as JSON, for anyone | `brt-web`: `GET /forecasts/<forecast_date>`, and the map page at `/` ([Serving README](../Serving/README.md), [Frontend README](../Frontend/README.md)) |
+| The data manifest | `gs://boston-resilience-twin-data/manifests/<as_of>.json`, copied to `manifests/latest.json` unless that file already names a newer evening. The forecast's `data_version` is `sha256:` plus the sha256 of this file. |
+| The labels, features and rows the manifest names | The DVC remote in the same bucket, at `dvc/files/md5/<2 hex>/<30 hex>`, uploaded by the run. Nothing in git points at them, so `dvc gc -c` must never run on that remote. |
+| Copies on the VM | `Data-Pipeline/data/forecast/<as_of>/`: `features.parquet` (the rows), `manifest.json`, `forecast.parquet`, and `brief_calls.json`, the evening's count of Gemini calls |
+| The daily brief | `gs://boston-resilience-twin-data/forecasts/<forecast_date>.brief.json`, which `brt-agent` writes once its critic passes the brief ([Agents README](../Agents/README.md)) |
+| The Slack summary and the brief's text | The channel of the `slack-alert-webhook` secret, which the alerts use too |
+| Task logs | `Data-Pipeline/logs/dag_id=daily_pipeline/run_id=<run>/task_id=<task>/` on the VM |
+
+**The first evenings.** Run `scheduled__2026-12-04T23:05:00+00:00` published `forecasts/2026-12-05.parquet` at 18:52 Boston. Run `scheduled__2026-12-05T23:05:00+00:00` published `forecasts/2026-12-06.parquet` at 18:28 Boston. The runbook's "Run a DAG from the CLI" has their task times.
+
+**Settings.** `config/evening_run.csv` holds the model and agent services' URLs and timeouts, the retry waits and the brief's call cap, and changes only by reviewed PR. The model service is Serving's (#161, ADR-038), and the agent service is `Agents/` (#173, ADR-044).
 
 ## Small run: one year
 

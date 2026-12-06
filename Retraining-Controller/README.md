@@ -18,7 +18,17 @@ The thresholds are frozen in [config/thresholds.yaml](config/thresholds.yaml). E
 
 ## The decide step
 
-`python -m retraining.decide --bucket <copy> --today <date> --model <folder> --out <dir>` runs in the Monitoring image in `.github/workflows/monitor.yml` (the image copies `src/retraining` and the thresholds file). It reads today's monitoring output and the earlier ones the drift test needs, and writes `monitoring/decisions/<date>.json` and `latest.json` under `--out`; the workflow uploads both, the dated file first. With no monitoring output for today it writes nothing. The workflow steps are in [docs/runbook/monitoring.md](../docs/runbook/monitoring.md#monitor-workflow-163).
+`python -m retraining.decide --bucket <copy> --today <date> --model <folder> --out <dir>` runs in the Monitoring image in `.github/workflows/monitor.yml` (the image copies `src/retraining` and the thresholds file). It reads today's monitoring output and the earlier ones the drift test needs, and writes `monitoring/decisions/<date>.json` and `latest.json` under `--out`; the workflow uploads both, the dated file first. With no monitoring output for today it writes nothing. The workflow steps are in [docs/runbook/monitoring.md](../docs/runbook/monitoring.md#monitor-workflow-163), and how to read and act on a decision in its [The retrain decision](../docs/runbook/monitoring.md#the-retrain-decision-170-adr-047).
+
+**Run it locally**, Docker only, from the repository root, with a copy of the bucket's monitoring outputs and the served version's folder in `model/`: with project 2 access `Serving/scripts/deploy.py --dry-run --keep model` writes it, and without it run 47440889548's artifacts give the same files ([The replay](#the-replay)). The step reads only the folder's `metadata.json` (`validation.f1`); with no folder it prints `no model folder, so no F1 test` and skips that test:
+
+```bash
+docker build -f Retraining-Controller/Dockerfile --target runtime -t brt-retrain:local .
+mkdir -p bucket/monitoring out && gcloud storage cp "gs://boston-resilience-twin-data/monitoring/*.json" bucket/monitoring/
+docker run --rm --network none -e HOME=/tmp -v "$PWD/bucket:/data:ro" -v "$PWD/model:/model:ro" -v "$PWD/out:/out" brt-retrain:local python -m retraining.decide --bucket /data --today "$(TZ=America/New_York date +%F)" --model /model --out /out
+```
+
+Run on main at `5f0d02a` on 2026-12-06, with the bucket's outputs of 2026-12-05 and 2026-12-06 and the champion's `metadata.json` (below), it printed `decision 2026-12-06: no retrain (F1 floor 0.2435; thresholds 2645e2cc0400); wrote 2026-12-06.json and latest.json`. That day's output had no final positive in its 30-day window yet (F1 null) and a drift share of 0.1935. With `--today 2026-12-07`, a date with no output, it printed `no monitoring output for 2026-12-07: no decision written` and exited 0.
 
 ## The replay
 
@@ -34,6 +44,24 @@ docker run --rm --network none -e HOME=/tmp -v "$PWD/bucket:/data:ro" -v "$PWD/m
 ```
 
 The run takes about eight minutes, most of it one Evidently report a day.
+
+The folder can come without project 2 access: run 47440889548's `model-artifacts` holds the same model (`runs/ci-lightgbm/model.joblib`, sha256 `80cb778e…`, since training is deterministic), and its `push.json` holds the metadata (`jq .metadata push.json > model/metadata.json`). The bucket copy needs the manifest at `manifests/2026-12-04.json` and its two files at the paths of their `content_path`s, under `dvc/files/md5/`. Run so on main at `5f0d02a` on 2026-12-06 (macOS, Docker 29.8.2), it took 8 min 51 s, printed `replay 2025-01-01 to 2026-06-30: 129 days fired, 14 dispatched`, and wrote `timeline.csv`, `replay.png` and `summary.json` byte for byte the committed ones.
+
+**Reading the timeline.** Two things make the replay differ from a live run:
+- The windows hold only rows from 2025-01-01 on, so the first days have short windows: on 2025-01-16, the first dispatch, the 30-day window covers 14 days, and its `fairness_gap` had 7 and 6 positives a group. Live windows are always full.
+- `drift_persistent` retrains a model whose F1 is fine: the dispatches of 2026-02-02, 2026-02-16 and 2026-03-02 had a 30-day F1 of 0.60 to 0.71, far above the floor of 0.2435. The promotion gate keeps the champion when the retrain does not beat it, so each costs one `model.yml` run (ADR-047, "Consequences").
+
+## What it produces and where results live
+
+- **Each evening's decision:** `monitoring/decisions/<date>.json` and `latest.json` (`docs/contracts/retrain-decision.md`): `retrain`, the `reasons`, `cooldown_until`, `source: live` and `thresholds_sha256`. The monitor's job summary says what it did with it, and the artifact `monitor-plan` holds the plan.
+- **The replay:** `timeline.csv` (one row a day: the window's positives, F1, recall gap, drift share and drifted features, the reasons, and whether it dispatched or the cooldown blocked it), `replay.png` and `summary.json` (the model's and the thresholds' sha256, the days that fired, the dispatches and the count of each reason).
+
+| Output | Location | Kept |
+|---|---|---|
+| Decisions | `gs://boston-resilience-twin-data/monitoring/decisions/` (project 1), uploaded by `monitor.yml` | Until deleted; a replaced `latest.json` is kept 30 days as a noncurrent version (`Deployment/terraform/storage.tf`) |
+| The plan of a monitor run | The run's artifact `monitor-plan` (`plan.json`, `runs.json`) | 90 days |
+| The replay the thresholds were frozen on | [replay/](replay/), committed | In git |
+| The thresholds | [config/thresholds.yaml](config/thresholds.yaml), committed; a decision names it by `thresholds_sha256` | In git |
 
 ## Tests
 

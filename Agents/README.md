@@ -146,6 +146,8 @@ Expected:
 - The `POST` prints `{"detail":"no credentials: DefaultCredentialsError"} 502` after a few seconds, while Google's auth library looks for credentials the container does not have.
 - `docker logs agents` (before the stop) holds one JSON line per request after uvicorn's startup lines, here `{"severity": "ERROR", "message": "brief 2026-11-26 failed: no credentials: DefaultCredentialsError", "event": "brief_error", "forecast_date": "2026-11-26", "service_revision": "local", "error": "no credentials: DefaultCredentialsError"}`.
 
+Run on 2026-12-06 on main at `aaf4883`, each command printed what is listed above.
+
 ## Tests
 
 The tests run in the `test` stage of the image, on the packages that ship, with no network, exactly as the Agents job of [`component-ci.yml`](../.github/workflows/component-ci.yml) runs them (the job is `agents` in [`ci.yml`](../.github/workflows/ci.yml)). They use the contract's fixtures, a fake bucket, a fake Gemini, and a stand-in critic or the real one, and check each brief they publish against the schema and the contract's critic rules. The fake bucket holds the fixtures as one consistent evening: the fixture manifest gives the forecast rows file an md5 and a size its bytes do not have, so the tests store that file under its own md5 and rewrite the manifest's entry and the forecast's `data_version` to match.
@@ -177,7 +179,7 @@ docker build --target test -f Agents/Dockerfile -t agents:test .
 docker run --rm --network none agents:test python -m pytest tests --cov=agents --cov-fail-under=70 --cov-report=term-missing
 ```
 
-The second command exits non-zero below 70 percent line coverage. Run on 2026-12-06, every test passed and the run ended with `Required test coverage of 70% reached`. The package-version tests in `tests/test_lock.py` check the image's installed packages, so they pass only in the image, as Serving's do.
+The second command exits non-zero below 70 percent line coverage. Run on 2026-12-06 on main at `aaf4883`, every test passed and the run ended with `Required test coverage of 70% reached`. The package-version tests in `tests/test_lock.py` check the image's installed packages, so they pass only in the image, as Serving's do.
 
 ## Deploy
 
@@ -195,6 +197,8 @@ A run that passes ends with two lines like these (the tests' values):
 brt-agent: revision brt-agent-00002-xyz serves us-east1-docker.pkg.dev/boston-resilience-twin-p2/brt-images/brt-agent@sha256:<64 hex> (commit 0123456789ab), in place of <the image it replaced>
 smoke test: /health {"status": "ok", "gemini_model": "gemini-3.8-flash", "critic": true}; the dry run for 2026-11-26 passed after 1 Gemini call(s)
 ```
+
+The first run, [47692920582](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47692920582), deployed main at `767da4d` (#226) on 2026-12-06 and passed every step, the smoke test included.
 
 A run that fails exits 2 with one line naming the step, such as `deploy failed at step smoke: ...`. The new revision serves as soon as it is ready, because the service sends all its traffic to the latest revision (Terraform's setting), so a failed smoke test leaves the new revision serving. The failure's last line then names the digest of the image it replaced. **To put that image back**, run "Agent deploy" from the Actions tab on `main` with the digest as `image_digest`. The script deploys a digest only if an earlier revision of `brt-agent` ran it, and reuses that revision's `git-commit` label.
 

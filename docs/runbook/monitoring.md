@@ -57,6 +57,43 @@ gcloud storage cat gs://boston-resilience-twin-data/monitoring/decisions/latest.
 - **The decision.** Before the first decision, gcloud fails with `matched no objects` and jq with a parse error.
 - **The metric points** are on the dashboard ([Alert policies and dashboard (#171)](#alert-policies-and-dashboard-171)), one point per metric per run.
 
+### The retrain decision (#170, ADR-047)
+
+The decide step writes one decision a monitored day; the rule and its thresholds are in [Retraining-Controller/README.md](../../Retraining-Controller/README.md#the-rule). [Read the results](#read-the-results) lists `decisions/` and prints the newest whole, and says what gcloud prints before the first one. The fields this section uses:
+
+```bash
+gcloud storage cat gs://boston-resilience-twin-data/monitoring/decisions/latest.json | jq '{date, retrain, reasons, cooldown_until, thresholds_sha256}'
+```
+
+On 2026-12-06 the bucket had no decision yet; the same step run locally on main at `5f0d02a`, with the bucket's outputs of 2026-12-05 and 2026-12-06 ([Run it locally](../../Retraining-Controller/README.md#the-decide-step)), wrote a `latest.json` that the filter prints as:
+
+```json
+{
+  "date": "2026-12-06",
+  "retrain": false,
+  "reasons": [],
+  "cooldown_until": null,
+  "thresholds_sha256": "2645e2cc04002b31210451a23fd7b6ad45ea5d68043f6eed0bc2b105256bd3d2"
+}
+```
+
+Check that it used the committed thresholds: the decision's `thresholds_sha256` is the sha256 of the file on main.
+
+```bash
+shasum -a 256 Retraining-Controller/config/thresholds.yaml
+```
+
+On 2026-12-06 it printed `2645e2cc04002b31210451a23fd7b6ad45ea5d68043f6eed0bc2b105256bd3d2`, the replay's `thresholds_sha256` in `Retraining-Controller/replay/summary.json`. Another value means the decision was made with other thresholds: find the commit that changed the file.
+
+**When a decision says retrain,** the dispatch rule above decides whether `model.yml` runs, and Slack posts "Retraining triggered". What to look at, by reason:
+- `f1_decay`: `windows.30d` in `monitoring/<date>.json` ([F1 decay](#f1-decay)).
+- `drift_persistent`: the drifted columns in `monitoring/drift/<date>.html` ([Drift above its threshold](#drift-above-its-threshold)). The model can still be fine: the promotion gate keeps the champion if the retrain does not beat it.
+- `fairness_gap`: `fairness` in `monitoring/<date>.json`, the recall of each poverty group and its positives.
+
+Until the model workflow's go-live, the dispatched retrain is refused and still opens the cooldown (above). Do not force a second retrain to make up for it: wait for go-live, then force one with a reason if it is still needed.
+
+**To change a threshold,** open a reviewed PR that edits `Retraining-Controller/config/thresholds.yaml` and commits a new replay run with it ([The replay](../../Retraining-Controller/README.md#the-replay)). Any byte changed, a comment included, changes `thresholds_sha256`. The alert policies hold copies: `drift_share_alert_threshold` (`alerts.drift_share`), `f1_decay_alert_threshold` (the champion's `validation.f1` minus `f1_decay.margin`) and `f1_decay_min_positives` (`f1_decay.min_positives`). A change to any of those, or a promotion that changes the champion's validation F1, also needs [Apply the alerting](#apply-the-alerting). Which values to use is the owner's decision, never a guess (`CLAUDE.md`, "Open").
+
 ### A forecast whose manifest was replaced
 
 "Grade" warns `skipped the forecast for <date>: it carries data_version <a>, but manifests/<as_of>.json is <b>`, and `grade.json` lists it under `skipped_forecasts`. The evening of `<as_of>` was rerun: the rerun wrote a new manifest, which changes its `data_version`, and failed before it rewrote the forecast (for example at `score_forecast`), so the forecast still carries the first run's version (`docs/contracts/data-manifest.md`, "A rerun for the same `as_of`"). The 20:00 `forecast_check` does not catch it, since the forecast file exists. The rest are graded, so the run still writes its output, drift and decision; that evening's 24 rows are left out of the windows.
