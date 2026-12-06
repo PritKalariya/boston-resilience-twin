@@ -241,7 +241,7 @@ docker compose down
 
 ### The evening run on airflow-vm (D8)
 
-Every evening airflow-vm publishes tomorrow's forecast for the 24 neighborhoods (#162, ADR-041). Only the VM does this. Its `.env` holds the live switch `BRT_EVENING_RUN='1'`, which the startup script renders. Anywhere else (a laptop, CI, the test service), `daily_pipeline` has no schedule and runs only when triggered, and its four publishing tasks (`write_manifest`, `score_forecast`, `evening_summary`, `evening_brief`) skip, so nothing there needs our cloud. `forecast_rows` still writes tomorrow's rows in a full-build run triggered between 18:00 and midnight Boston (#160).
+Every evening airflow-vm publishes tomorrow's forecast for the 24 neighborhoods (#162, ADR-041). Only the VM does this. Its `.env` holds the live switch `BRT_EVENING_RUN='1'`, which the startup script renders. Anywhere else (a laptop, CI, the test service), `daily_pipeline` has no schedule and runs only when triggered, and its four publishing tasks (`write_manifest`, `score_forecast`, `evening_summary`, `evening_brief`) skip, so nothing there needs our cloud. `forecast_rows` still writes tomorrow's rows in a full-build run triggered between 18:00 and midnight Boston (#160, [Evening forecast inputs](#evening-forecast-inputs)).
 
 **What it does,** in Boston time:
 
