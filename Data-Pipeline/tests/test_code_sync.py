@@ -2,6 +2,7 @@ import ast
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -42,12 +43,13 @@ class Host:
 
     def __init__(self, *, branch="main", head=OLD, new=NEW, pull_error="", changed=(), up=True,
                  runs=(NO_RUNS,), runs_error="", queued=(NO_RUNS,), queued_error="", ps_error="",
-                 build_error="", build_timeout=False, up_error="", unknown=()):
+                 build_error="", build_timeout=False, up_error="", up_timeout=False, unknown=()):
         self.branch, self.head, self.new = branch, head, new
         self.pull_error, self.changed = pull_error, list(changed)
         self.up, self.runs, self.runs_error, self.ps_error = up, list(runs), runs_error, ps_error
         self.queued, self.queued_error = list(queued), queued_error
         self.build_error, self.build_timeout, self.up_error = build_error, build_timeout, up_error
+        self.up_timeout = up_timeout
         self.unknown = set(unknown)
         self.calls = []
 
@@ -85,6 +87,8 @@ class Host:
                 raise subprocess.TimeoutExpired(args, kwargs["timeout"])
             return done(args, 1 if self.build_error else 0, stderr=self.build_error)
         if args[:5] == UP:
+            if self.up_timeout:
+                raise subprocess.TimeoutExpired(args, kwargs["timeout"])
             return done(args, 1 if self.up_error else 0, stderr=self.up_error)
         if args == PRUNE:
             return done(args, stdout="Total reclaimed space: 0B\n")
@@ -321,8 +325,39 @@ def test_a_hung_build_is_an_alert(repo, state):
     host = Host(changed=["airflow.Dockerfile"], build_timeout=True)
     post = recorder()
     assert sync(repo, run=host, post=post, state_dir=state) == 1
-    assert "`docker compose build` did not finish in 30 minutes" in post.sent[0][1]
+    assert "`docker compose build` did not finish in 25 minutes" in post.sent[0][1]
     assert not host.ups()
+
+
+# #162 (ADR-040, amended by ADR-048): on airflow-vm, the recreate ran past the old 5-minute limit on
+# 2026-12-01, the first after three weeks stopped, and on 2026-12-04, right after a build. A hung recreate
+# alerts and keeps the record, so the next 17:00 plans the same rebuild.
+def test_a_hung_recreate_is_an_alert_and_is_planned_again(repo, state):
+    host = Host(changed=["Data-Pipeline/requirements.txt"], up_timeout=True)
+    post = recorder()
+    assert sync(repo, run=host, post=post, state_dir=state) == 1
+    assert "`docker compose up -d --wait` did not finish in 10 minutes" in post.sent[0][1]
+    assert PRUNE not in host.docker()
+    assert built(state) == OLD
+    day2 = Host(head=NEW, changed=["Data-Pipeline/requirements.txt"])
+    assert sync(repo, run=day2, post=recorder(), state_dir=state) == 0
+    assert day2.docker() == [*CHECK, BUILD, *CHECK, UP, PRUNE]
+    assert built(state) == NEW
+
+
+# ADR-040, amended by ADR-048: from 17:00, a sync with every command at its limit, and then one Slack alert,
+# ends before 18:00 (the 18:05 run) and inside the service's TimeoutStartSec, so systemd never kills
+# it first. A rebuild runs every command the sync has, so it is the longest.
+def test_every_step_at_its_limit_ends_before_18_00(repo, state):
+    host = Host(changed=["Data-Pipeline/requirements.txt"])
+    assert sync(repo, run=host, post=recorder(), state_dir=state) == 0
+    assert host.docker() == [*CHECK, BUILD, *CHECK, UP, PRUNE]
+    longest = sum(kwargs["timeout"] for _, kwargs in host.calls) + alerts.SLACK_TIMEOUT_SECONDS
+    startup = Path(__file__).resolve().parents[2] / "Deployment" / "terraform" / "startup.sh"
+    backstop = re.search(r"^TimeoutStartSec=(\d+)min$", startup.read_text(encoding="utf-8"), re.MULTILINE)
+    assert backstop, "startup.sh's brt-code-sync.service has no TimeoutStartSec=<n>min line"
+    assert longest < 60 * 60
+    assert longest < int(backstop.group(1)) * 60
 
 
 @pytest.mark.parametrize("env", [None, ""])

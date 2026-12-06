@@ -1,6 +1,6 @@
 # ADR-041: The evening run on airflow-vm: schedule, live switch, manifest, scoring, forecast file and checks
 
-- Status: accepted; amends ADR-034 (the startup script's `.env` render also writes `BRT_EVENING_RUN=1`, the evening run's live switch) and ADR-031 (`forecast_rows` joins `heavy_memory`)
+- Status: accepted; amends ADR-034 (the startup script's `.env` render also writes `BRT_EVENING_RUN=1`, the evening run's live switch) and ADR-031 (`forecast_rows` joins `heavy_memory`); amended by ADR-048 (a run that starts at or after midnight Boston on the forecast day publishes nothing, and `validate_processed` joins `heavy_memory`)
 - Date: 2026-12-01
 - Owner: Pu1ni2
 - Phase: deploy
@@ -33,6 +33,8 @@ What #162 has to settle:
    - A scheduled run takes no conf, so it is a full build, the same run ADR-029 relies on to catch up the days the VM was stopped.
    - It starts after the 18:00 cutoff, so it is an evening run with #160's as-of date.
    - A VM that is off at 18:05 runs no evening run that day (`run_immediately` is off). A manual trigger before midnight Boston is still that evening's run; after midnight it is back-dated and publishes nothing.
+
+     Note (2026-12-05): the first sentence is wrong. With catchup off, Airflow 3.3.2 still starts the newest tick a DAG missed, so a VM that is off at 18:05 starts that evening's run once its scheduler is up. ADR-048 has the details, and what a run that starts after midnight publishes.
 
 2. **The live switch.** The evening tasks run, and `daily_pipeline` has its schedule, only where `BRT_EVENING_RUN=1`:
    - That is airflow-vm only. Its startup script renders the line into `.env` (this ADR amends ADR-034 for it), and `docker-compose.yaml` passes it into the Airflow containers, as 0 where `.env` lacks it.
@@ -118,10 +120,16 @@ What #162 has to settle:
 - **Bucket growth.** Each evening adds its three files under their md5 (labels and features are about 15 MB together, the rows a few KB, and an unchanged file is not uploaded again), a manifest and a forecast file. Replaced objects are kept as noncurrent versions for 30 days (`Deployment/terraform/storage.tf`).
 - **Timing.**
   - Every evening is a full build, 26 to 50 minutes on the VM (runbook, "Run a DAG from the CLI"), so the forecast lands around 18:35 to 19:05. The 20:00 check leaves about an hour of margin, or more than half an hour with scoring's worst case of about 17.5 minutes of retries.
+
+    Note (2026-12-05): timed on the VM, the build took 54 min 20 s on 2026-12-04, the first to fetch the bulletins, with the forecast at 18:52 Boston, and 32 min 07 s on 2026-12-05, with the forecast at 18:28. ADR-048's pool runs `validate_processed` and `forecast_rows` one after the other instead of side by side, so the forecast lands later by the shorter one's run time: `validate_processed`'s on both evenings, about 4 to 6 minutes.
   - The first live evening's memory low, recorded against ADR-031's 450 MiB line in #162 part 3, decides whether `validate_processed` joins `heavy_memory` too.
+
+    Note (2026-12-05): it joins. The lows were 340 MiB on 2026-12-04 and 319 MiB on the re-run of 2026-12-05, both while `validate_processed` and `forecast_rows` ran side by side (ADR-048, decision 3).
 - **Manual triggers and reruns.**
   - A manual trigger before 18:00 Boston is not an evening run: no rows, no manifest, no forecast.
   - A rerun of an evening replaces its manifest, `data_version` and forecast file. Readers key on `issued_at_utc` and `data_version`, as `forecast-file.md` says.
+
+    Note (2026-12-05): only a rerun that starts before 00:00 Boston on the forecast day (ADR-048).
 - **Containers.** `docker-compose.yaml` mounts `docs/contracts/` read-only into the Airflow services and passes `BRT_EVENING_RUN`. `Data-Pipeline/requirements.txt` pins the four packages the evening run imports (`google-auth`, `google-cloud-storage`, `jsonschema`, `requests`) at the Airflow constraints' versions, which the image already had. The code sync (ADR-040) rebuilds and recreates the stack after that merge.
 - **Terraform.** `startup.sh` changes, so the instance's `startup-script` metadata changes in place, and the running VM does not rerun it. After the apply, the runbook's closing commands under "Rotation" rerun it and recreate the stack when `.env` was rewritten. The containers get the switch once that and the first 17:00 sync after the merge, which brings the compose change, have both run (runbook, "The evening run"). Until then the evening tasks skip, and `forecast_check`, once unpaused, alerts at 20:00.
 - **No cloud elsewhere.** No laptop, CI or grader run of `daily_pipeline` needs the cloud: without the switch every evening task skips, and `daily_pipeline` never runs on its own. `forecast_check` starts paused and stays paused off the VM.
