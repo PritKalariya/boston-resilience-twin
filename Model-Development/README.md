@@ -169,7 +169,7 @@ The trade-off: raw lags tie on F1 (LightGBM +0.004 with raw, XGBoost +0.007 with
 
 | Item | Where |
 |---|---|
-| 7.1 Training on every model change | [`.github/workflows/model.yml`](../.github/workflows/model.yml): a pull request or push that touches `Model-Development/` (other than its Markdown files, #175), the workflow, [`in_image.sh`](../.github/scripts/in_image.sh), [`Data-Pipeline/dvc.lock`](../Data-Pipeline/dvc.lock) or the feature catalog trains in the image on GitHub Actions. [M9](#model-cicd-pipeline-and-training-image) |
+| 7.1 Training on every model change | [`.github/workflows/model.yml`](../.github/workflows/model.yml): a pull request or push that touches `Model-Development/` (other than its Markdown files, #175), the workflow, [`in_image.sh`](../.github/scripts/in_image.sh), [`pull_training_data.py`](../.github/scripts/pull_training_data.py), [`Data-Pipeline/dvc.lock`](../Data-Pipeline/dvc.lock) or the feature catalog trains in the image on GitHub Actions. [M9](#model-cicd-pipeline-and-training-image) |
 | 7.2 Automated validation with a threshold | [`scripts/gates.py`](scripts/gates.py): validation F1 at least the baseline's plus 0.05 ([`config/gates.csv`](config/gates.csv), ADR-026); a failure blocks the push on main |
 | 7.3 Automated bias detection | [`scripts/steps/step_evaluate.py`](scripts/steps/step_evaluate.py) runs the bias check on every candidate and the fairness gate (recall gap at most 0.15) blocks on main; the report is uploaded with the run's artifacts |
 | 7.4 Registry push | [`scripts/steps/step_registry_push.py`](scripts/steps/step_registry_push.py) on main, after the gates and the reload check; runs [43749795990](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/43749795990) and [43758289814](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/43758289814) |
@@ -768,7 +768,7 @@ Every change to the model code or its data inputs trains the baseline and the ca
 | Push to main with such a change (or a manual dispatch, which always runs) | The same, as `ci-writer`, plus: the image is pushed right after the build and its lock check; the champion re-score runs before the gates; after the gates and the reload check come the registry push and the champion step | A failed gate fails the run, so the reload check, the registry push and the champion step do not run; the image is already pushed and the re-score has run. A registry call that project 2 refuses fails the run. Slack says "training complete" or why not |
 | Any change outside those paths | `changes` only; `pipeline` is skipped | `model-ci` passes |
 
-**Which data it trains on** (#167, ADR-046). A dispatch's `manifest` (refused on main until go-live), else `DATA_SOURCE` in `model.yml`. Until go-live that is `dvc_lock`: the two files the git `Data-Pipeline/dvc.lock` names, as the block below does, the reference backtest, whose data version is the lock's sha256. After go-live it is `manifest`: the latest data manifest the evening run wrote, with each file checked against the manifest's md5, and its sha256 is the run's data version. There is no fallback between the two. The runbook's [Training data: a manifest or the git dvc.lock](../docs/runbook/model-ci.md#training-data-a-manifest-or-the-git-dvclock-167-adr-046) has the rules, the go-live steps and the failures.
+**Which data it trains on** (#167, ADR-046). A dispatch's `manifest` (refused on main until go-live), else `DATA_SOURCE` in `model.yml`: `dvc_lock` until go-live, the files the git `Data-Pipeline/dvc.lock` names, as the block below pulls them; `manifest` after it, the latest data manifest the evening run wrote. There is no fallback between the two. [Training data: a manifest or the git dvc.lock (D13)](#training-data-a-manifest-or-the-git-dvclock-d13) below has the details and a local run on a manifest.
 
 **Prerequisites.** Python 3.12 (ADR-013) with `uv`, Docker, DVC 3.67.1 with dvc-gs 3.1.0 (`requirements-pull.txt`, the versions `model.yml` installs) and `jq`. Reading CI also needs `gh` (2.46.0 here) logged in, and listing images needs `gcloud` with read access to project 2.
 
@@ -856,6 +856,63 @@ Fixing a failed gate never means editing `gates.csv`: ADR-026 froze it.
 **Registry steps (main only).** Three steps call `Model-Development/scripts/registry.py` (#111, ADR-006) with `ci-writer`'s credentials file, the only steps that get one (ADR-035). `step_rescore_champion.py` scores the version holding the `production` alias on this data version before the gates and writes it into `metrics.json` as `champion` (null with none). After the gates and the reload check, `step_registry_push.py` registers the winner as a new version of `surge-forecast` with the alias `candidate`, and `step_set_champion.py` moves `production` to it only on the decision `promote`. On main they run with `--require-access`: a refused project 2 call, a missing `GITHUB_SHA` or a missing registry digest of the image fails the run with exit 2, where off main the push skips with a log line. Run 43781040573 shows the whole path: the re-score found version 1, the gates decided `keep_champion` (the candidate's F1 0.343529 equals the champion's, so it did not beat it), version 4 was registered as `candidate`, and the champion stayed version 1. The procedures, aliases, rollback and failures of the registry are in the runbook's [Model registry (#111, ADR-006)](../docs/runbook/training.md#model-registry-111-adr-006) and are not repeated here.
 
 **Links.** [ADR-026](../docs/decisions/ADR-026-promotion-gates.md) (gates), [ADR-028](../docs/decisions/ADR-028-model-pipeline-workflow.md) (workflow shape), [ADR-032](../docs/decisions/ADR-032-model-pipeline-real-steps.md) (real steps, image, identities), [ADR-033](../docs/decisions/ADR-033-model-bias-check.md) (bias check), [ADR-006](../docs/decisions/ADR-006-model-registry.md) (registry), [ADR-035](../docs/decisions/ADR-035-registry-step-credentials.md) (credentials of the registry steps); the operating steps are in the runbook's [Model CI/CD pipeline (#123)](../docs/runbook/model-ci.md#model-cicd-pipeline-123).
+
+### Training data: a manifest or the git dvc.lock (D13)
+
+**What it does** (#167, ADR-046). The workflow's step "Pull the training data" runs [`.github/scripts/pull_training_data.py`](../.github/scripts/pull_training_data.py) on the runner, before the image is built. It picks the two files training reads and the run's data version:
+
+| The run gets | It trains on | Its data version |
+|---|---|---|
+| A dispatch's `manifest` (on main only after go-live) | That manifest's `labels.parquet` and `features.parquet` | `sha256:` plus the sha256 of the manifest's bytes |
+| `DATA_SOURCE: manifest`, after go-live | `manifests/latest.json`, which must be byte-identical to its dated file | The same |
+| `DATA_SOURCE: dvc_lock`, until go-live | The two files the git `Data-Pipeline/dvc.lock` names, the reference backtest | The sha256 of `Data-Pipeline/dvc.lock`, as before #167 |
+
+From a manifest, each file comes from the md5's object in the DVC remote and must have the manifest's md5 and size. Both replace the files in `Data-Pipeline/data/processed/` together, or neither does. With `split_policy` `rolling` in `training.csv`, the manifest also rolls the windows (ADR-043). A manifest's data version is the `data_version` of the forecasts that evening's run served, so a model trained on it can be traced to them.
+
+**How to run it locally on a manifest.** The block above, with the manifest's pull in place of `dvc pull`, and `--manifest` for every step that records or reads the data version, as `model.yml` does. It needs the same prerequisites and access, and reads the bucket with the same application default credentials:
+
+```bash
+source .venv/bin/activate && pip install -r Model-Development/requirements-pull.txt
+gcloud storage ls gs://boston-resilience-twin-data/manifests/
+export ARTIFACTS_DIR=$(mktemp -d)
+python .github/scripts/pull_training_data.py --source manifest --out "$ARTIFACTS_DIR/manifest.json"
+docker build -f Model-Development/Dockerfile -t brt-train:local .
+(
+  set -eu
+  export IMAGE=${IMAGE:-brt-train:local}
+  run() { bash .github/scripts/in_image.sh python "$@" || { echo "FAILED: $1 (exit $?)" >&2; exit 1; }; }
+  for s in pull_data train evaluate; do
+    run Model-Development/scripts/steps/step_$s.py --artifacts artifacts --manifest artifacts/manifest.json
+  done
+  run Model-Development/scripts/gates.py --metrics artifacts/metrics.json --out artifacts/gate_report.json
+  echo "gates exit 0"
+  run Model-Development/scripts/steps/step_reload_check.py --artifacts artifacts --manifest artifacts/manifest.json
+  cat "$ARTIFACTS_DIR/data_version.txt"
+)
+```
+
+`--source manifest` reads `latest.json`; add `--manifest gs://boston-resilience-twin-data/manifests/<as_of>.json` to train on another evening. Run on main at `8819a6b` on 2026-12-06 (macOS, Docker 29.8.2), the pull printed `data: the manifest gs://boston-resilience-twin-data/manifests/2026-12-05.json, data version sha256:8d75704b4e309a6276d87fd44d2ce5dee63679ec06e9f23fdb86a2a66200c337`, `step_pull_data` printed `labels and features match the manifest of 2026-12-05`, and every model printed `windows (rolling, from the manifest of 2026-12-05 (last final label day 2026-12-02))`. The block ended with `gates exit 0`, the reload check and the same data version. The forecasts for 2026-12-06 (`/forecasts/2026-12-06`, issued 2026-12-05 23:28:48 UTC) carry that `data_version`.
+
+The pull leaves the manifest's pair in `Data-Pipeline/data/processed/`, which DVC sees as changed files. To go back to the git lock's pair, the block above's `dvc pull` needs `--force`; without it, it stops with `Can't remove the following unsaved files without confirmation`:
+
+```bash
+dvc pull --force Data-Pipeline/data/processed/labels.parquet Data-Pipeline/data/processed/features.parquet
+```
+
+**What it produces:**
+- `manifest.json` in the artifacts: the manifest's exact bytes; none for a run from the git lock.
+- `data_version.txt`: the sha256 of `manifest.json`, or of `dvc.lock` without one. `run.json`, the gate report, the registry's `metadata.json` and the registry's `data_version` label (its first 32 hex characters, without `sha256:`) carry the same value.
+- The job summary's "Training data" lines: which source the run used, and a warning when the manifest was built with a different `feature_catalog.csv` than the checkout's.
+
+**Where results live:**
+
+| Output | Location | Kept |
+|---|---|---|
+| Data manifests | `gs://boston-resilience-twin-data/manifests/<as_of>.json` and `latest.json` (project 1), written by the evening run (#162) | Until deleted; a replaced `latest.json` is kept 30 days as a noncurrent version (`Deployment/terraform/storage.tf`) |
+| The manifest a run trained on | `manifest.json` in the run's `model-artifacts` | 90 days |
+| A registered model's data version | `metadata.json` in its files folder, and the version's `data_version` label | Until deleted |
+
+On main, `DATA_SOURCE` is still `dvc_lock`: run 47569444967 (2026-12-05, the push of `1b00fdf`) printed `data: the git dvc.lock (DATA_SOURCE dvc_lock)`. The rules, the go-live steps and every failure of the pull are in the runbook's [Training data: a manifest or the git dvc.lock](../docs/runbook/model-ci.md#training-data-a-manifest-or-the-git-dvclock-167-adr-046).
 
 ## Sensitivity analysis: SHAP and hyperparameter importance (M10)
 

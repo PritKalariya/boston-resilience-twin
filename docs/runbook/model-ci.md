@@ -12,7 +12,7 @@
 
 ```bash
 gh workflow run model.yml --ref main
-gh workflow run model.yml --ref main -f reason="<why>" -f manifest=gs://boston-resilience-twin-data/manifests/<as_of>.json   # a retrain on that evening's data, as monitor.yml sends it
+gh workflow run model.yml --ref main -f reason="<why>" -f manifest=gs://boston-resilience-twin-data/manifests/<as_of>.json   # a retrain on that evening's data, as monitor.yml sends it; refused on main until go-live (below)
 ```
 
 ```bash
@@ -53,7 +53,7 @@ gcloud storage ls gs://boston-resilience-twin-data/manifests/
 gcloud storage cat gs://boston-resilience-twin-data/manifests/latest.json | jq '.as_of, .files.labels.md5, .files.features.md5'
 ```
 
-On 2026-12-04 the first printed `One or more URLs matched no objects`: no evening run had written a manifest yet.
+On 2026-12-04 the first printed `One or more URLs matched no objects`: no evening run had written a manifest yet. On 2026-12-06 it listed `2026-12-04.json`, `2026-12-05.json` and `latest.json`, and the second printed `"2026-12-05"`, `"8ee96dd1385a41631549f363a8731c2d"` and `"8eed3805e8e28c75e416ada2ae63be0a"`. To train on a manifest from a laptop, without the workflow, see the Model-Development README's [Training data: a manifest or the git dvc.lock (D13)](../../Model-Development/README.md#training-data-a-manifest-or-the-git-dvclock-d13).
 
 ### The `model-ci` required check
 
