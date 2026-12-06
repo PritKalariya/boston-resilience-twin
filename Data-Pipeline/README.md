@@ -226,7 +226,7 @@ docker compose exec airflow-scheduler airflow dags test daily_pipeline --mark-su
 
 That is how the fresh-clone run was done on 2026-10-27: 227 seconds, run state `success`, with the downloads from an earlier run on disk. Every other task ran, `surge_labels` and `bias_slicing` included. That run also picked up the city's daily update: `ingest_311` logged `legacy_2026 updated 190904 190800` and replaced only `2026.csv` and `new_system.csv`.
 
-The DAG has 27 tasks, and all of them run code: `check_range`; the downloads `ingest_legacy_311`, `ingest_new_311`, `ingest_static_layers`, `ingest_noaa_logan`, `ingest_nws_forecasts`, `ingest_nws_alerts`, `ingest_tides`, `ingest_open_meteo` and `ingest_alert_history`; `validate_raw`; `parse_legacy_311` (one task instance per legacy year) and `merge_legacy_311`; `parse_new_311`, `combine_311`, `spatial_join`, `daily_counts`, `surge_labels`, `feature_table`, `validate_processed`, `schema_and_statistics`, `bias_slicing`; `push_data` and `forecast_rows` (#160); and the evening run's `write_manifest`, `score_forecast` and `evening_summary` (#162), which skip everywhere but airflow-vm. `PLANNED` in `scripts/pipeline_steps.py`, which held the placeholders, is now empty.
+The DAG has 27 tasks, and all of them run code: `check_range`; the downloads `ingest_legacy_311`, `ingest_new_311`, `ingest_static_layers`, `ingest_noaa_logan`, `ingest_nws_forecasts`, `ingest_nws_alerts`, `ingest_tides`, `ingest_open_meteo` and `ingest_alert_history`; `validate_raw`; `parse_legacy_311` (one task instance per legacy year) and `merge_legacy_311`; `parse_new_311`, `combine_311`, `spatial_join`, `daily_counts`, `surge_labels`, `feature_table`, `validate_processed`, `schema_and_statistics`, `bias_slicing`; `push_data` and `forecast_rows` (#160), which writes rows only in an evening run ([Evening forecast inputs](#evening-forecast-inputs)); and the evening run's `write_manifest`, `score_forecast` and `evening_summary` (#162), which skip everywhere but airflow-vm. `PLANNED` in `scripts/pipeline_steps.py`, which held the placeholders, is now empty.
 
 The `ingest_*` tasks retry twice on a network error, about 5 to 10 and then 10 to 15 minutes apart. A missing input or key fails a task at once, since a retry cannot fix it.
 
@@ -254,6 +254,59 @@ The counts step takes the same range on the host (2 seconds, 26,280 cells):
 ```bash
 python Data-Pipeline/scripts/daily_counts.py --start 2025-01-01 --end 2025-12-31 --out Data-Pipeline/data/slices/daily_counts_2025.parquet
 ```
+
+## Evening forecast inputs
+
+On the evening of an as-of date A, the pipeline builds the rows the model scores for tomorrow, D = A + 1, from what is known at the 18:00 Boston cutoff (`forecast_cutoff_local` in `config/labels_features.csv`; ADR-003, ADR-039).
+
+**One as-of date per run.** Every task reads the run's as-of date: the DAG's `as_of` param, or by default the Boston date when the run was triggered, so a run that crosses UTC midnight keeps one date. The downloads take it as `--as-of`, and the DVC stages as `--as-of` or `BRT_AS_OF`; a stage with neither stops instead of reading the clock.
+
+**What an evening run adds.** A run triggered from 18:00 up to midnight Boston is an evening run. It does three things no other run does:
+
+- `ingest_alert_history` checks the alert pull against the NWS snapshot `ingest_nws_alerts` took first (`--check-nws`, ADR-014). It fails if the pull or the snapshot is older than 18:00, or if a Boston alert the NWS sent before 18:00 is not in the pull yet, since a missing alert would count as zero.
+- `ingest_open_meteo` (`--evening`) stores the day-before GFS answer for A to A + 2 as the evening saw it, for the parity check. Every run already downloads that set through tomorrow, and tide predictions run to A + 2.
+- `forecast_rows` writes tomorrow's rows with `feature_table`'s own code and leakage checks. It stops, instead of writing a row, when the 311 counts end before D - 2, when the GFS files with D's hours were fetched before 18:00, or when a weather or tide value of D is missing.
+
+Any other run, earlier in the day or for an earlier as-of date, builds the history only, and `forecast_rows` logs `... is not an evening run of the full build, so tomorrow's rows are not written`.
+
+**Run it in Airflow** between 18:00 and midnight Boston, with the stack up and the keys in `.env` ([Run it in Airflow](#run-it-in-airflow)):
+
+```bash
+docker compose exec airflow-scheduler airflow dags trigger daily_pipeline -r evening-$(TZ=America/New_York date +%F)
+docker compose exec airflow-scheduler airflow tasks states-for-dag-run daily_pipeline evening-$(TZ=America/New_York date +%F)
+```
+
+On 2026-12-02 the run `evening-2026-12-02`, triggered at 21:37 Boston on main at e15e283 (before #162's three tasks), ended with every task `success`. In the local stack `push_data` skips, since compose mounts no Google credentials, and the data stays in the local DVC cache. `forecast_rows` wrote the 24 rows for 2026-12-03.
+
+**Run it by hand**, from the repo root with the venv active, after the full build's downloads and `dvc repro` for the same as-of date ([DVC and reproducibility](#dvc-and-reproducibility)):
+
+```bash
+export BRT_AS_OF=$(TZ=America/New_York date +%F)
+python Data-Pipeline/scripts/pipeline_steps.py ingest_nws_alerts
+python Data-Pipeline/scripts/alert_history.py --raw-dir Data-Pipeline/data/raw/nws_alerts --state-dir Data-Pipeline/data/state/nws_alerts --map docs/data/alert-map.csv --out Data-Pipeline/data/interim/nws_alerts.parquet --download --as-of $BRT_AS_OF --check-nws Data-Pipeline/data/raw/weather/nws_alerts --settings Data-Pipeline/config/labels_features.csv
+python Data-Pipeline/scripts/open_meteo.py --config Data-Pipeline/config/open_meteo.csv --raw-dir Data-Pipeline/data/raw/open_meteo --state-dir Data-Pipeline/data/state/open_meteo --attribution Data-Pipeline/data/state/open_meteo/open-meteo.csv --as-of $BRT_AS_OF --evening
+python Data-Pipeline/scripts/forecast_rows.py --as-of $BRT_AS_OF
+```
+
+`pipeline_steps.py` never runs a step as an evening run, so the last three are the scripts with the arguments the evening tasks pass. The same evening at 21:37, run by hand on a separate copy of the data, they wrote a `features.parquet` equal to the Airflow run's, value for value.
+
+**What it produces**, under `Data-Pipeline/data/`, gitignored and outside DVC:
+
+| File | Written by | Holds |
+|---|---|---|
+| `forecast/<as_of>/features.parquet` | `forecast_rows` | tomorrow's rows: one per neighborhood, all 24, sorted by `unit`; `unit`, `forecast_date`, `as_of` and the catalog's `use_in_model = yes` inputs, nothing else. These are the `/predict` request rows ([docs/contracts/predict.md](../docs/contracts/predict.md#the-forecast-rows-file)), sent as they are |
+| `state/open_meteo/day_before_ncep_gfs_global/evening/<as_of>.json` | `ingest_open_meteo --evening` | the GFS answer for A to A + 2, byte for byte |
+| `state/open_meteo/day_before_ncep_gfs_global/evening/_captures.jsonl` | `ingest_open_meteo --evening` | one line per answer: as-of date, fetch time, request URL, SHA-256 |
+
+The rows file is not a DVC output, so `push_data` does not wait for it. On airflow-vm the same files are under `/opt/boston-resilience-twin/Data-Pipeline/data/`, and the evening run's `write_manifest` (#162) sends the rows file to the bucket.
+
+**Parity.** Once D is over, `forecast_parity.py` compares each stored evening answer with the archive through the same availability rule, within 0.05 per daily value in its own unit:
+
+```bash
+python Data-Pipeline/scripts/forecast_parity.py
+```
+
+On 2026-12-02 it compared the laptop's evening answers of 2026-11-19 to 2026-11-29 with the archive. Ten matched exactly. The evening of 2026-11-29 gave 2026-11-30 18.4 mm of precipitation where the archive gives 9.2 mm, so the script exited 1 ([#160](https://github.com/PritKalariya/boston-resilience-twin/issues/160#issuecomment-7336427651)). Operating steps and every stop message: runbook, "Evening forecast inputs (#160, ADR-039)" ([docs/runbook/evening-inputs.md](../docs/runbook/evening-inputs.md)).
 
 ## Code structure
 
@@ -284,6 +337,8 @@ Data-Pipeline/
 │   ├── bias_slicing.py          bias slices and their tests (#32)
 │   ├── bias_mitigation.py       before and after numbers for the self-relative lags (#33)
 │   ├── feature_table.py         the cutoff-safe feature table (#16), with weather_features.py and tide_features.py
+│   ├── forecast_rows.py         tomorrow's rows for the evening forecast (#160)
+│   ├── forecast_parity.py       evening GFS answers against the archive (#160)
 │   ├── validate_data.py         Great Expectations checks, raw and processed
 │   ├── schema_stats.py          schema, statistics and drift of the processed tables
 │   ├── alerts.py                failure alert line, to the log and Slack
@@ -315,7 +370,7 @@ Data-Pipeline/
 │   └── validation_bounds.csv      Great Expectations bounds
 ├── reports/bias/                bias results: report.md, slices.csv, gaps.csv (#32); mitigation.md, mitigation.csv (#33)
 ├── tests/                       pytest, with small fixture files
-├── data/                        gitignored: raw/, state/, interim/, processed/, slices/
+├── data/                        gitignored: raw/, state/, interim/, processed/, slices/, forecast/
 ├── logs/                        gitignored: Airflow task logs
 ├── dvc.yaml, dvc.lock           DVC stages, generated from step_plan (#18), and their hashes
 └── requirements.txt             pinned from the Airflow 3.3.2 constraints
