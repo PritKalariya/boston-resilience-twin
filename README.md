@@ -31,13 +31,13 @@ Everything runs on Google Cloud, in two projects (ADR-009): project 1 (`boston-r
 | The serving and agent images | Artifact Registry `brt-images`, project 2: `brt-serving@sha256:<digest>` and `brt-agent@sha256:<digest>`, one per deploy | Project 2 roles |
 | The evening run (18:05 Boston) | `daily_pipeline` in Airflow on `airflow-vm`, project 1 | Project 1 roles (an IAP tunnel) |
 | Forecasts, data manifests, monitoring outputs, retrain decisions | `gs://boston-resilience-twin-data`, project 1: `forecasts/`, `manifests/`, `monitoring/` | Project 1 roles; `brt-web` reads `forecasts/` |
-| The dashboard and alert policies | Cloud Monitoring, project 1: the dashboard "brt: model health, drift and serving (#171)" and its alert policies, applied from `main` at `8819a6b` on 2026-12-06 (PR #218) | Project 1 roles |
+| The dashboard and alert policies | Cloud Monitoring, project 1: the dashboard "brt: model health, drift and serving (#171)" and five alert policies to Slack and email, from #218, #224 and #229, last applied from `main` at `a89d066` on 2026-12-06 ([Monitoring/README.md](Monitoring/README.md), [runbook](docs/runbook/monitoring.md#alert-policies-and-dashboard-171)) | Project 1 roles |
 | CI/CD | GitHub Actions: `ci.yml`, `model.yml`, `deploy.yml`, `monitor.yml`, `agent-deploy.yml` | The Actions tab |
 
 ### How it fits together
 
 1. **Each evening at 18:05 Boston**, `daily_pipeline` on the VM builds tomorrow's inputs, writes the data manifest (`manifests/<as_of>.json`), sends tomorrow's 24 rows to `brt-model`'s `/predict` and writes `forecasts/<date>.parquet`, which `brt-web` serves. Slack gets one summary. Then `evening_brief` asks `brt-agent` for the brief: Gemini writes the words, code puts in every number with its source, and a deterministic critic must pass it before it is stored as `forecasts/<date>.brief.json` and posted to Slack as "Daily brief". The VM caps Gemini at ten calls an evening ([ADR-044](docs/decisions/ADR-044-response-agent-brief.md); in the evening run since 2026-12-06, #227). At 20:00 `forecast_check` alerts if the file is missing ([ADR-041](docs/decisions/ADR-041-evening-run.md)).
-2. **At 20:30**, `monitor.yml` grades every stored forecast against final labels (7- and 30-day F1, precision, recall), computes the recall gap between poverty groups, checks drift with Evidently against the same weeks of earlier years, writes `monitoring/<date>.json` and the Cloud Monitoring points, and decides whether to retrain ([ADR-045](docs/decisions/ADR-045-live-grading-and-drift.md), [ADR-047](docs/decisions/ADR-047-retraining-rule.md)).
+2. **At 20:30**, `monitor.yml` grades every stored forecast against final labels (7- and 30-day F1, precision, recall), computes the recall gap between poverty groups, checks drift with Evidently against the same calendar days of each year from 2024 on, writes `monitoring/<date>.json` and the Cloud Monitoring points, and decides whether to retrain ([ADR-045](docs/decisions/ADR-045-live-grading-and-drift.md), [ADR-047](docs/decisions/ADR-047-retraining-rule.md)).
 3. **A retrain decision dispatches `model.yml`** with the evening's manifest. It trains on the files the manifest names (checked by md5, [ADR-046](docs/decisions/ADR-046-live-data-versions.md)) with the rolling split ([ADR-043](docs/decisions/ADR-043-rolling-split-for-retrains.md)), runs the gates, pushes a version to the registry and promotes it only if it beats the champion. Slack says "Retraining triggered", and then what the gates decided. Until go-live sets `DATA_SOURCE: manifest` in `model.yml`, main refuses such a dispatch (Known limitations, item 9).
 4. **A new champion dispatches `deploy.yml`**, which builds the image from the registry's `production` model, deploys it with no traffic, smoke-tests it, and moves traffic only on a pass; a failure puts `production` back ([ADR-042](docs/decisions/ADR-042-rollout-safety.md)). A push to `main` that changes `Serving/` or `Frontend/` deploys the same way. Slack says which.
 
@@ -60,7 +60,7 @@ curl -s -X POST -H "Authorization: Bearer $(gcloud auth print-identity-token)" -
 
 The deploy script can also be run by hand: [docs/runbook/serving.md, "Deploy"](docs/runbook/serving.md#deploy). What each check and each refusal means is in the same runbook.
 
-**In your own Google Cloud project.** Our projects' names are in a few committed settings, so a fresh project takes these steps.:
+**In your own Google Cloud project.** Our projects' names are in a few committed settings, so a fresh project takes these steps:
 
 1. Create the project, link billing, and create the Terraform state bucket (ADR-030, "Bootstrap").
 2. Copy `Deployment/terraform-project2/terraform.tfvars.example` to `terraform.tfvars` with your project id, billing account, admins and GitHub repository ids. `data_bucket_name` and `airflow_vm_sa_email` default to our project 1: set them to a bucket and a service account of yours. Point the backend in `Deployment/terraform-project2/versions.tf` at your state bucket.
@@ -87,11 +87,11 @@ From the repo root. The rest are in [Serving/README.md](Serving/README.md) and [
 
 - **Model decay.** `Monitoring/src/monitoring/grade.py` grades every forecast once its labels are final (48 hours): F1, precision and recall over 7 and 30 days, and per poverty group the recall and false-positive rate (Fairlearn).
 - **Data shift.** `Monitoring/src/monitoring/drift.py`: Evidently compares the last 14 days of model inputs, and the predicted probability, with the same calendar days of each year from 2024 on. The HTML report goes to `monitoring/drift/<date>.html`.
-- **Where to see it.** The metrics are custom metrics in Cloud Monitoring, project 1 ([metric-names.md](docs/contracts/metric-names.md)), on the dashboard and alert policies of #171.
+- **Where to see it.** The metrics are custom metrics in Cloud Monitoring, project 1 ([metric-names.md](docs/contracts/metric-names.md)), on the dashboard and alert policies of #171. The dashboard keeps the synthetic points written to fire the alerts on 2026-12-06, including the only 30-day F1 point so far, 0.24, which is not a decay ([runbook, "Fire and resolve each alert once"](docs/runbook/monitoring.md#fire-and-resolve-each-alert-once)).
 - **The trigger.** `Retraining-Controller/src/retraining/rule.py`, with the thresholds in [`Retraining-Controller/config/thresholds.yaml`](Retraining-Controller/config/thresholds.yaml), calibrated on [the replay](Retraining-Controller/README.md#the-replay). `monitor.yml` dispatches `model.yml` at most once a decision, never while one runs, and not inside a 14-day cooldown.
-- **Notifications.** Slack: the evening summary, a missing forecast, every failed task or workflow, "Retraining triggered", the gates' decision, and each rollout's outcome.
+- **Notifications.** Slack: the evening summary, a missing forecast, every failed task or workflow, "Retraining triggered", the gates' decision, and each rollout's outcome. Cloud Monitoring's five alert policies post to Slack `#resilience-twin` and email when they open and close (a missing forecast, a stopped monitor, drift, F1 decay, Cloud Run 5xx). Four were fired and resolved on 2026-12-06 ([runbook, "Fire and resolve each alert once"](docs/runbook/monitoring.md#fire-and-resolve-each-alert-once)); monitor stopped opens on its own after about 25 hours without points.
 
-Live evidence: deploy runs [47201639272](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47201639272) (dispatched, 2026-12-03), [47406300889](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47406300889) (started by a push to `main`, 2026-12-04) and [47691303406](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47691303406) (the map page's merge, PR #210, 2026-12-06); agent deploy run [47692920582](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47692920582) (2026-12-06, PR #226: revision `brt-agent-00002-bs6`, `/health` with the critic, and a dry run of the brief for 2026-12-06 after one Gemini call); monitor runs [47503589007](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47503589007) (2026-12-05: graded, drift, metrics written to project 1) and [47630738613](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47630738613) (2026-12-06); `model.yml` runs [47469460264](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47469460264), trained on `manifests/2026-12-04.json`, and [47629568503](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47629568503) (2026-12-06, `main`'s code), trained on `manifests/2026-12-05.json`.
+Live evidence: deploy runs [47201639272](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47201639272) (dispatched, 2026-12-03), [47406300889](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47406300889) (started by a push to `main`, 2026-12-04) and [47691303406](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47691303406) (the map page's merge, PR #210, 2026-12-06); agent deploy run [47692920582](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47692920582) (2026-12-06, PR #226: revision `brt-agent-00002-bs6`, `/health` with the critic, and a dry run of the brief for 2026-12-06 after one Gemini call); monitor runs [47503589007](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47503589007) (2026-12-05: graded, drift, metrics written to project 1) and [47630738613](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47630738613) (2026-12-06); `model.yml` runs [47469460264](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47469460264), trained on `manifests/2026-12-04.json`, and [47629568503](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47629568503) (2026-12-06, a branch run), trained on `manifests/2026-12-05.json`.
 
 **Screenshots.**
 
@@ -99,7 +99,13 @@ The Cloud Monitoring dashboard after #171's apply, 2026-12-06 about 01:40 Boston
 
 ![Cloud Monitoring dashboard, 2026-12-06](https://github.com/user-attachments/assets/b6197f0d-8ea8-4036-ba63-dadac0b4b07f)
 
-Slack's evening summary, "Retraining triggered" and rollout messages: to come, each dated.
+The drift alert in Slack `#resilience-twin`, fired by a synthetic `drift_share` of 0.36 on 2026-12-06: opened at 20:46 UTC and closed at 20:49 UTC after the real 0.1935 was written back ([#229](https://github.com/PritKalariya/boston-resilience-twin/pull/229#issuecomment-7464863310) has every alert's open and close, in Slack and email):
+
+![Drift alert opened in Slack, 2026-12-06 20:46 UTC](https://github.com/user-attachments/assets/19575874-af48-407e-9b5c-49bf5534cf51)
+
+![Drift alert closed in Slack, 2026-12-06 20:49 UTC](https://github.com/user-attachments/assets/772ed43e-bb7d-42d2-854a-4fe3c0387a86)
+
+Slack's evening summary and the retraining messages: to come, each dated.
 
 ### Known limitations
 
@@ -141,10 +147,10 @@ Each item of sections 2, 3, 5, 6, 7 and 8 of the Deployment guidelines, with whe
 | Item | Where |
 |---|---|
 | 5.1 Monitoring model decay | [`Monitoring/src/monitoring/grade.py`](Monitoring/src/monitoring/grade.py): 7- and 30-day F1, precision, recall; metric points in Cloud Monitoring ([`metrics.py`](Monitoring/src/monitoring/metrics.py)); [`monitor.yml`](.github/workflows/monitor.yml) each evening |
-| 5.2 Detecting data shift | [`Monitoring/src/monitoring/drift.py`](Monitoring/src/monitoring/drift.py): Evidently, inputs and predicted probability against the same weeks of earlier years ([ADR-045](docs/decisions/ADR-045-live-grading-and-drift.md)) |
+| 5.2 Detecting data shift | [`Monitoring/src/monitoring/drift.py`](Monitoring/src/monitoring/drift.py): Evidently, inputs and predicted probability against the same calendar days of each year from 2024 on ([ADR-045](docs/decisions/ADR-045-live-grading-and-drift.md)) |
 | 5.3 Thresholds for retraining | [`Retraining-Controller/config/thresholds.yaml`](Retraining-Controller/config/thresholds.yaml), applied by [`rule.py`](Retraining-Controller/src/retraining/rule.py), calibrated on [the replay](Retraining-Controller/replay) ([ADR-047](docs/decisions/ADR-047-retraining-rule.md)) |
 | 5.4 Automated retraining: new data, retrain, validate, deploy if better | `monitor.yml` dispatches [`model.yml`](.github/workflows/model.yml) with the evening's data manifest; it trains on that data ([ADR-046](docs/decisions/ADR-046-live-data-versions.md)), runs the gates and the bias check, promotes only a model that beats the champion, and then dispatches `deploy.yml`; otherwise the champion stays |
-| 5.5 Notifications | Slack from every workflow: [`Monitoring/src/monitoring/notify.py`](Monitoring/src/monitoring/notify.py) ("Retraining triggered"), `model.yml`'s gate and push messages, `deploy.yml`'s rollout outcome |
+| 5.5 Notifications | Slack from every workflow: [`Monitoring/src/monitoring/notify.py`](Monitoring/src/monitoring/notify.py) ("Retraining triggered"), `model.yml`'s gate and push messages, `deploy.yml`'s rollout outcome; Cloud Monitoring's alert policies to Slack and email ([`Deployment/terraform/monitoring.tf`](Deployment/terraform/monitoring.tf)) |
 
 **6. Code submission**
 
@@ -187,7 +193,7 @@ boston-resilience-twin/
 ├── Deployment/             Terraform for project 1 (VM, data bucket) and project 2 (Cloud Run, registry)
 ├── Frontend/               the forecast map page
 ├── .github/workflows/      CI/CD pipelines
-├── docs/                   project status, decision records, runbook
+├── docs/                   project spec, contracts, decision records, runbook
 ├── docker-compose.yaml     shared Airflow stack for every component (ADR-017)
 └── .env.example            local dev overrides only
 ```
