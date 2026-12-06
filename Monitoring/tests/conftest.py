@@ -26,6 +26,9 @@ def first_existing(*candidates: Path) -> Path:
 
 FIXTURES = first_existing(HERE.parent / "contracts" / "fixtures", HERE.parents[1] / "docs" / "contracts" / "fixtures")
 WORKFLOWS = first_existing(HERE.parent / ".github" / "workflows", HERE.parents[1] / ".github" / "workflows")
+# The alerting Terraform and its runbook (#171), read by test_alerting.py.
+TERRAFORM = first_existing(HERE.parent / "terraform", HERE.parents[1] / "Deployment" / "terraform")
+RUNBOOK = first_existing(HERE.parent / "runbook", HERE.parents[1] / "docs" / "runbook")
 
 
 class NetworkBlocked(RuntimeError):

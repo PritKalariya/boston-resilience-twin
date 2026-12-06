@@ -80,3 +80,114 @@ The last prints `dispatch (decision 2026-12-03: fairness_gap): the decision says
 ### Access
 
 `ci-writer` reads the data bucket through its `roles/storage.objectViewer` grant (#112) and gets `roles/storage.objectUser` conditioned to objects under `monitoring/` (`Deployment/terraform/iam.tf`, `ci_writer_monitoring`; #163, ADR-037 decision 8): `latest.json` and a rerun of the same date replace objects, which create alone cannot. #169 adds `roles/monitoring.metricWriter` on project 1 (`ci_writer_metric_writer`), for the custom metrics of `docs/contracts/metric-names.md`; until it is applied the run fails at "Write the metrics to Cloud Monitoring" with a 403. Prit applies both with the project 1 Terraform ([Project 1 infrastructure (Terraform)](project-1-terraform.md#project-1-infrastructure-terraform)); the grants cost nothing, and removing a resource takes its grant away. The served model comes from project 2's registry, read as `deploy.yml` reads it. The job's GitHub token has `actions: write`, to list `model.yml`'s runs and dispatch it, and no other write.
+
+## Alert policies and dashboard (#171)
+
+`Deployment/terraform/monitoring.tf` (ADR-008) puts these in project 1:
+- the metric descriptors of `docs/contracts/metric-names.md`, read from its descriptors file;
+- project 2 in project 1's metrics scope, so Cloud Run's metrics show beside the custom ones;
+- the email and Slack notification channels;
+- five alert policies;
+- the dashboard `brt: model health, drift and serving (#171)`, laid out in `Deployment/terraform/dashboard.json.tftpl`.
+
+Every policy notifies when it opens and when it closes. Its documentation field names the likely cause and the first thing to check, and links its section below. `Monitoring/tests/test_alerting.py` holds that shape.
+
+The dashboard shows:
+- the rolling F1, and precision and recall with their final positives, for both windows;
+- the poverty groups' recall gap beside their false-positive-rate gap, and each group's false-positive rate;
+- the drift share, the retrain decisions by source and the forecast freshness, each with its alert line;
+- the deploys: project 2's Cloud Run admin activity, and requests by revision. The admin activity panel reads project 2's audit log, so it is empty for anyone without log access in project 2; the requests by revision tile shows each deploy to everyone;
+- Cloud Run's requests, latency and 5xx rate.
+
+### Apply the alerting
+
+Prit applies, with the project 1 steps ([Apply](project-1-terraform.md#apply)). Alerting is not charged before September 1, 2027 (ADR-008; Google's pricing page, checked 2026-12-06), so the alerting costs nothing in the term; from then it is $0.35 a month per condition (8 here) plus $0.50 per million points returned. Before the plan:
+
+1. **Thresholds.** Copy `drift_share_alert_threshold` (`alerts.drift_share`), `f1_decay_alert_threshold` (the champion's `validation.f1` minus `f1_decay.margin`) and `f1_decay_min_positives` (`f1_decay.min_positives`) from #170's `Retraining-Controller/config/thresholds.yaml` into `terraform.tfvars`. `cloud_run_error_rate_alert_threshold` and `cloud_run_min_requests` are not in that file: Prit, who owns serving, sets them (#218). None has a default, and the example's placeholders fail validation, so the plan stops until all are set. A changed threshold is a new apply.
+2. **Email.** List the recipients in `alert_emails`.
+3. **Slack, in two applies.** Cloud Monitoring cannot post through the incoming webhook `slack-alert-webhook`. It posts with a Slack app token kept in the `slack-monitoring-token` secret.
+   - Leave `slack_channel_name = null` for the first apply, which creates the empty slot.
+   - Create the token. Google's own Slack app, which the console connects through a sign-in, gives no token Terraform can use. The token comes from the team's own app instead: the one behind the incoming webhook ([Pipeline alerts (Slack)](local-stack.md#pipeline-alerts-slack)). Its owner, at <https://api.slack.com/apps>:
+     - under OAuth & Permissions, adds the bot token scope `chat:write`;
+     - reinstalls the app to the workspace when Slack asks (the change of scope needs it);
+     - copies the Bot User OAuth Token (it starts `xoxb-`);
+     - in the alert channel, runs `/invite @<app name>`: the webhook posts without the app being a member, the token does not;
+     - sends one pipeline test alert to check the webhook still posts.
+   - A named secret writer adds that token as a version of `slack-monitoring-token` ([Adding a secret value](project-1-terraform.md#adding-a-secret-value)). Paste it at the prompt; never put it in a file, a message or a commit.
+   - Set `slack_channel_name` (for example `"#brt-alerts"`) and `slack_team_name` (the workspace's name, as Slack shows it at the top left) in `terraform.tfvars`. Without `team` the channel is created but delivers nothing (hashicorp/terraform-provider-google#11346), so the plan refuses a channel without it.
+   - Apply again with the token in the environment. The channel takes it through a write-only argument, so neither the plan file nor the state holds it (ADR-015), and the token never goes in `terraform.tfvars`. From then on every plan and apply needs it, and the plan stops with a message if it is missing. Before each one:
+
+     ```bash
+     export TF_VAR_slack_auth_token="$(gcloud secrets versions access latest --secret=slack-monitoring-token --project=boston-resilience-twin)"
+     ```
+
+     Run the plan and the apply ([Apply](project-1-terraform.md#apply)), then:
+
+     ```bash
+     unset TF_VAR_slack_auth_token
+     ```
+   - Rotation: the app's owner makes a new token and a secret writer adds it as a new version. The applier then raises `slack_auth_token_version` by one in `terraform.tfvars` and applies with the export above; Terraform sends a write-only value only when its version changes.
+   - Teardown: destroying the channel and the secret leaves the token valid in Slack. Revoke it in the Slack app.
+   - Check delivery: in project 1's Cloud Monitoring, Alerting, Edit notification channels, the Slack channel's Send test notification. The message arrives in the channel.
+4. **Metrics scope.** Linking project 2 needs `monitoring.metricsScopes.link` in both projects for the person who applies. Prit holds it in project 1. In project 2 it comes from `roles/monitoring.metricsScopesAdmin` for the project admins (`Deployment/terraform-project2/iam.tf`, #222); `roles/editor` does not have it. Order: #222 merges, Kirtan applies project 2, then Prit applies project 1.
+5. **Descriptors.** If a monitor run wrote the metrics before this apply, the descriptors already exist. If the apply then fails on one, bring it into the state instead of deleting it, because deleting a descriptor deletes its points: `terraform import 'google_monitoring_metric_descriptor.brt["<name>"]' projects/boston-resilience-twin/metricDescriptors/custom.googleapis.com/brt/<name>`. A descriptor the monitor created has a blank unit, where the contract says `1` or `h`, so after the imports run the plan again and stop if any descriptor says "must be replaced": a replace deletes its points.
+
+After the apply, open the dashboard in project 1's Cloud Monitoring and take a dated screenshot for the PR.
+
+### Fire and resolve each alert once
+
+The evidence for #171 is one open and one close notification per policy, in Slack and email. Each policy on a custom metric is fired with one point written to its real series, then resolved with a normal point. Points cannot be deleted, so the two points stay on the dashboard at that time.
+
+- Pick a time well before the 20:30 run: a series takes its points in time order, and the monitor's own point comes later.
+- Record the time and the values in the PR.
+- Write the point as `ci-writer` does, with the body `monitoring.metrics` builds (ADR-045 decision 7), on the `global` resource of project 1.
+
+| Policy | Fire with | Resolve with |
+|---|---|---|
+| no forecast for tomorrow | `forecast_freshness_hours` 30 | the last real value |
+| drift above its threshold | `drift_share` just above the threshold | the last real value |
+| F1 decay | `f1` with `window` `30d` just below the threshold | the last real value |
+| Cloud Run error rate | 5xx responses from one service for 5 minutes (below) | the responses stop; the next 5-minute window has none |
+| monitor stopped | fires on its own about 26 hours after a missed run; not fired by hand | the next run's points |
+
+The Cloud Run policy needs real 5xx responses, from a revision that takes no traffic. Removing its tag does not undo it: `Serving/scripts/deploy.py` builds every deploy from the service's current container with only the image changed, so an environment variable left on `brt-web`'s template would reach production at the next deploy, and the smoke test (`brt-web /health` only) would promote it. So the test runs in one sitting, before any deploy, with no merge touching `Serving/` or `Frontend/` until it ends:
+
+1. Prit (project 2 run rights) creates a `brt-web` revision with no traffic, tagged `fault` (not `candidate`, which `deploy.py` owns), with `FORECASTS_ROOT` pointing at a bucket that exists but `brt-serving` cannot read. `/forecasts/{date}` then answers 502.
+2. The tester sends requests to the `fault` tag URL's `/forecasts/<date>` for at least 5 minutes, well over `cloud_run_min_requests`, until the alert opens. The policy counts every revision in project 2, grouped by service. Then the requests stop, and the next 5-minute window closes it.
+3. Straight after, Prit puts `FORECASTS_ROOT` back with `--no-traffic`, removes the `fault` tag, and checks that `brt-web`'s template matches the serving revision.
+
+### No forecast for tomorrow
+
+Fires when the newest forecast file is more than 24 hours old at the 20:30 monitor run. A missed evening reads about 26.5 hours, a normal one about 2.5. The bound comes from the schedule, not from #170. It is Cloud Monitoring's copy of the VM's 20:00 `forecast_check`, and it still fires when the VM is down.
+
+- Likely cause: the evening run failed or did not run (the VM is stopped, Airflow is down, or a step failed).
+- First check: is `forecasts/<tomorrow>.parquet` in the bucket, and tonight's `daily_pipeline` run on the VM ([The evening run](airflow-vm.md#the-evening-run-162-adr-041)). A missed evening can be rerun only before midnight Boston.
+- No point (the monitor did not run) keeps the incident as it is; "Monitor stopped" covers that.
+
+### Monitor stopped
+
+Fires when `positives` (30-day window) or `forecast_freshness_hours` has no point for about 26 hours. Absence holds for at most 24 hours, over a 2-hour window, so a run that GitHub starts late does not fire it.
+
+- Likely cause: `monitor.yml` was not scheduled or was disabled, or it failed before its metric step. With freshness arriving and `positives` absent, grading or drift failed ([Read a run](#read-a-run)).
+- First check: `gh run list --workflow monitor.yml --limit 5` and the Slack message `Monitor workflow failed at: <step>`.
+
+### Cloud Run error rate
+
+Fires when more than the threshold share of one project 2 service's responses over 5 minutes are 5xx, and that service had `cloud_run_min_requests` or more requests in the window. Both conditions must hold for the same service (`AND_WITH_MATCHING_RESOURCE`), so one stray 5xx, or a failed request on a quiet service while another is busy, does not fire it. The services are `brt-model`, `brt-web` and `brt-agent`. No request means no error.
+
+- Likely cause: a revision that fails its model checks or its first requests, or a service that cannot read the data bucket.
+- First check: the service's logs in the incident's window and which revision has the traffic. Roll back by moving the traffic ([Roll back](serving.md#roll-back)).
+
+### Drift above its threshold
+
+Fires when tonight's `drift_share` is above #170's threshold. One day over is a warning; #170's rule retrains only when drift lasts several days. A null share (no point) closes the incident.
+
+- Likely cause: unusual weather or a storm, or a change in the 311 request mix (`docs/data/change-points.csv`).
+- First check: which columns drifted, in `monitoring/drift/<date>.html` and the `drift` block of `monitoring/<date>.json`.
+
+### F1 decay
+
+Fires when the 30-day F1 is below #170's threshold, the champion's validation F1 minus its margin. It also needs `f1_decay_min_positives` (#170's `f1_decay.min_positives`) or more final positives in the window, a second condition joined with AND: #170's rule counts no sparser window, and in its replay the off-season windows (5 to 19 positives, F1 mostly 0) were below the floor on most days. Below 5 positives F1 is null and writes no point. Either way the incident closes. After a promotion the champion's validation F1 changes, so the threshold is updated from #170's file and applied again.
+
+- Likely cause: the model has decayed, or a few late labels moved a window with few positives.
+- First check: `windows.30d` in `monitoring/<date>.json` (precision, recall, positives) and whether the decision says `f1_decay`.

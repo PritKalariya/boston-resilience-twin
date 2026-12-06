@@ -1,0 +1,587 @@
+{
+  "displayName": "brt: model health, drift and serving (#171)",
+  "mosaicLayout": {
+    "columns": 48,
+    "tiles": [
+      {
+        "xPos": 0,
+        "yPos": 0,
+        "width": 16,
+        "height": 16,
+        "widget": {
+          "title": "Rolling F1 (7 and 30 days)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"${prefix}f1\" AND resource.type=\"global\" AND metric.label.window=\"7d\"",
+                    "aggregation": {
+                      "alignmentPeriod": "86400s",
+                      "perSeriesAligner": "ALIGN_NEXT_OLDER"
+                    }
+                  }
+                },
+                "plotType": "LINE",
+                "legendTemplate": "F1, 7 days",
+                "minAlignmentPeriod": "86400s"
+              },
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"${prefix}f1\" AND resource.type=\"global\" AND metric.label.window=\"30d\"",
+                    "aggregation": {
+                      "alignmentPeriod": "86400s",
+                      "perSeriesAligner": "ALIGN_NEXT_OLDER"
+                    }
+                  }
+                },
+                "plotType": "LINE",
+                "legendTemplate": "F1, 30 days",
+                "minAlignmentPeriod": "86400s"
+              }
+            ],
+            "yAxis": {
+              "label": "F1",
+              "scale": "LINEAR"
+            },
+            "thresholds": [
+              {
+                "value": ${f1_decay_threshold},
+                "label": "decay alert (30 days)",
+                "targetAxis": "Y1"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "xPos": 16,
+        "yPos": 0,
+        "width": 16,
+        "height": 16,
+        "widget": {
+          "title": "Precision, recall and positives (30 days)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"${prefix}precision\" AND resource.type=\"global\" AND metric.label.window=\"30d\"",
+                    "aggregation": {
+                      "alignmentPeriod": "86400s",
+                      "perSeriesAligner": "ALIGN_NEXT_OLDER"
+                    }
+                  }
+                },
+                "plotType": "LINE",
+                "legendTemplate": "precision",
+                "minAlignmentPeriod": "86400s"
+              },
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"${prefix}recall\" AND resource.type=\"global\" AND metric.label.window=\"30d\"",
+                    "aggregation": {
+                      "alignmentPeriod": "86400s",
+                      "perSeriesAligner": "ALIGN_NEXT_OLDER"
+                    }
+                  }
+                },
+                "plotType": "LINE",
+                "legendTemplate": "recall",
+                "minAlignmentPeriod": "86400s"
+              },
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"${prefix}positives\" AND resource.type=\"global\" AND metric.label.window=\"30d\"",
+                    "aggregation": {
+                      "alignmentPeriod": "86400s",
+                      "perSeriesAligner": "ALIGN_NEXT_OLDER"
+                    }
+                  }
+                },
+                "plotType": "STACKED_BAR",
+                "legendTemplate": "final positives",
+                "minAlignmentPeriod": "86400s",
+                "targetAxis": "Y2"
+              }
+            ],
+            "yAxis": {
+              "label": "share",
+              "scale": "LINEAR"
+            },
+            "y2Axis": {
+              "label": "positives",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 32,
+        "yPos": 0,
+        "width": 16,
+        "height": 16,
+        "widget": {
+          "title": "Precision, recall and positives (7 days)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"${prefix}precision\" AND resource.type=\"global\" AND metric.label.window=\"7d\"",
+                    "aggregation": {
+                      "alignmentPeriod": "86400s",
+                      "perSeriesAligner": "ALIGN_NEXT_OLDER"
+                    }
+                  }
+                },
+                "plotType": "LINE",
+                "legendTemplate": "precision",
+                "minAlignmentPeriod": "86400s"
+              },
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"${prefix}recall\" AND resource.type=\"global\" AND metric.label.window=\"7d\"",
+                    "aggregation": {
+                      "alignmentPeriod": "86400s",
+                      "perSeriesAligner": "ALIGN_NEXT_OLDER"
+                    }
+                  }
+                },
+                "plotType": "LINE",
+                "legendTemplate": "recall",
+                "minAlignmentPeriod": "86400s"
+              },
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"${prefix}positives\" AND resource.type=\"global\" AND metric.label.window=\"7d\"",
+                    "aggregation": {
+                      "alignmentPeriod": "86400s",
+                      "perSeriesAligner": "ALIGN_NEXT_OLDER"
+                    }
+                  }
+                },
+                "plotType": "STACKED_BAR",
+                "legendTemplate": "final positives",
+                "minAlignmentPeriod": "86400s",
+                "targetAxis": "Y2"
+              }
+            ],
+            "yAxis": {
+              "label": "share",
+              "scale": "LINEAR"
+            },
+            "y2Axis": {
+              "label": "positives",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 16,
+        "width": 16,
+        "height": 16,
+        "widget": {
+          "title": "Poverty-group gaps: recall gap beside false-positive-rate gap (30 days)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"${prefix}fairness_gap\" AND resource.type=\"global\"",
+                    "aggregation": {
+                      "alignmentPeriod": "86400s",
+                      "perSeriesAligner": "ALIGN_NEXT_OLDER"
+                    }
+                  }
+                },
+                "plotType": "LINE",
+                "legendTemplate": "recall gap",
+                "minAlignmentPeriod": "86400s"
+              },
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"${prefix}fpr_gap\" AND resource.type=\"global\"",
+                    "aggregation": {
+                      "alignmentPeriod": "86400s",
+                      "perSeriesAligner": "ALIGN_NEXT_OLDER"
+                    }
+                  }
+                },
+                "plotType": "LINE",
+                "legendTemplate": "false-positive-rate gap",
+                "minAlignmentPeriod": "86400s"
+              }
+            ],
+            "yAxis": {
+              "label": "gap",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 16,
+        "yPos": 16,
+        "width": 16,
+        "height": 16,
+        "widget": {
+          "title": "False-positive rate by poverty group (30 days)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"${prefix}group_fpr\" AND resource.type=\"global\"",
+                    "aggregation": {
+                      "alignmentPeriod": "86400s",
+                      "perSeriesAligner": "ALIGN_NEXT_OLDER"
+                    }
+                  }
+                },
+                "plotType": "LINE",
+                "legendTemplate": "FPR, $${metric.labels.group} poverty",
+                "minAlignmentPeriod": "86400s"
+              }
+            ],
+            "yAxis": {
+              "label": "false-positive rate",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 32,
+        "yPos": 16,
+        "width": 16,
+        "height": 16,
+        "widget": {
+          "title": "Drift share (last 14 forecast dates)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"${prefix}drift_share\" AND resource.type=\"global\"",
+                    "aggregation": {
+                      "alignmentPeriod": "86400s",
+                      "perSeriesAligner": "ALIGN_NEXT_OLDER"
+                    }
+                  }
+                },
+                "plotType": "LINE",
+                "legendTemplate": "drift share",
+                "minAlignmentPeriod": "86400s"
+              }
+            ],
+            "yAxis": {
+              "label": "share of model inputs",
+              "scale": "LINEAR"
+            },
+            "thresholds": [
+              {
+                "value": ${drift_threshold},
+                "label": "drift alert",
+                "targetAxis": "Y1"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 32,
+        "width": 16,
+        "height": 16,
+        "widget": {
+          "title": "Retrain decisions (1 = retrain)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"${prefix}retrain_decision\" AND resource.type=\"global\"",
+                    "aggregation": {
+                      "alignmentPeriod": "86400s",
+                      "perSeriesAligner": "ALIGN_NEXT_OLDER"
+                    }
+                  }
+                },
+                "plotType": "STACKED_BAR",
+                "legendTemplate": "$${metric.labels.source}",
+                "minAlignmentPeriod": "86400s"
+              }
+            ],
+            "yAxis": {
+              "label": "decision",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 16,
+        "yPos": 32,
+        "width": 16,
+        "height": 16,
+        "widget": {
+          "title": "Deploys: Cloud Run service changes in project 2 (admin activity)",
+          "logsPanel": {
+            "filter": "logName=\"projects/${project_2_id}/logs/cloudaudit.googleapis.com%2Factivity\" AND protoPayload.serviceName=\"run.googleapis.com\" AND (protoPayload.methodName:\"CreateService\" OR protoPayload.methodName:\"UpdateService\" OR protoPayload.methodName:\"ReplaceService\")",
+            "resourceNames": [
+              "projects/${project_2_id}"
+            ]
+          }
+        }
+      },
+      {
+        "xPos": 32,
+        "yPos": 32,
+        "width": 16,
+        "height": 16,
+        "widget": {
+          "title": "Forecast freshness at the monitor run (hours)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"${prefix}forecast_freshness_hours\" AND resource.type=\"global\"",
+                    "aggregation": {
+                      "alignmentPeriod": "86400s",
+                      "perSeriesAligner": "ALIGN_NEXT_OLDER"
+                    }
+                  }
+                },
+                "plotType": "LINE",
+                "legendTemplate": "hours since the newest forecast",
+                "minAlignmentPeriod": "86400s"
+              }
+            ],
+            "yAxis": {
+              "label": "hours",
+              "scale": "LINEAR"
+            },
+            "thresholds": [
+              {
+                "value": ${freshness_alert_hours},
+                "label": "no-forecast alert",
+                "targetAxis": "Y1"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 48,
+        "width": 16,
+        "height": 16,
+        "widget": {
+          "title": "Cloud Run requests per second, by service and response class",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"run.googleapis.com/request_count\" AND resource.type=\"cloud_run_revision\" AND resource.label.project_id=\"${project_2_id}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_RATE",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "resource.label.service_name",
+                        "metric.label.response_code_class"
+                      ]
+                    }
+                  }
+                },
+                "plotType": "STACKED_BAR",
+                "legendTemplate": "$${resource.labels.service_name} $${metric.labels.response_code_class}",
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "requests/s",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 16,
+        "yPos": 48,
+        "width": 16,
+        "height": 16,
+        "widget": {
+          "title": "Cloud Run request latency (p50, p95, p99)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"run.googleapis.com/request_latencies\" AND resource.type=\"cloud_run_revision\" AND resource.label.project_id=\"${project_2_id}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_50",
+                      "groupByFields": [
+                        "resource.label.service_name"
+                      ]
+                    }
+                  }
+                },
+                "plotType": "LINE",
+                "legendTemplate": "$${resource.labels.service_name} p50",
+                "minAlignmentPeriod": "300s"
+              },
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"run.googleapis.com/request_latencies\" AND resource.type=\"cloud_run_revision\" AND resource.label.project_id=\"${project_2_id}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95",
+                      "groupByFields": [
+                        "resource.label.service_name"
+                      ]
+                    }
+                  }
+                },
+                "plotType": "LINE",
+                "legendTemplate": "$${resource.labels.service_name} p95",
+                "minAlignmentPeriod": "300s"
+              },
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"run.googleapis.com/request_latencies\" AND resource.type=\"cloud_run_revision\" AND resource.label.project_id=\"${project_2_id}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_99",
+                      "groupByFields": [
+                        "resource.label.service_name"
+                      ]
+                    }
+                  }
+                },
+                "plotType": "LINE",
+                "legendTemplate": "$${resource.labels.service_name} p99",
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "ms",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 32,
+        "yPos": 48,
+        "width": 16,
+        "height": 16,
+        "widget": {
+          "title": "Cloud Run 5xx error rate, by service",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilterRatio": {
+                    "numerator": {
+                      "filter": "metric.type=\"run.googleapis.com/request_count\" AND resource.type=\"cloud_run_revision\" AND resource.label.project_id=\"${project_2_id}\" AND metric.label.response_code_class=\"5xx\"",
+                      "aggregation": {
+                        "alignmentPeriod": "300s",
+                        "perSeriesAligner": "ALIGN_DELTA",
+                        "crossSeriesReducer": "REDUCE_SUM",
+                        "groupByFields": [
+                          "resource.label.service_name"
+                        ]
+                      }
+                    },
+                    "denominator": {
+                      "filter": "metric.type=\"run.googleapis.com/request_count\" AND resource.type=\"cloud_run_revision\" AND resource.label.project_id=\"${project_2_id}\"",
+                      "aggregation": {
+                        "alignmentPeriod": "300s",
+                        "perSeriesAligner": "ALIGN_DELTA",
+                        "crossSeriesReducer": "REDUCE_SUM",
+                        "groupByFields": [
+                          "resource.label.service_name"
+                        ]
+                      }
+                    }
+                  }
+                },
+                "plotType": "LINE",
+                "legendTemplate": "$${resource.labels.service_name}",
+                "minAlignmentPeriod": "300s"
+              }
+            ],
+            "yAxis": {
+              "label": "share of requests",
+              "scale": "LINEAR"
+            },
+            "thresholds": [
+              {
+                "value": ${error_rate_threshold},
+                "label": "error-rate alert",
+                "targetAxis": "Y1"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 64,
+        "width": 48,
+        "height": 12,
+        "widget": {
+          "title": "Cloud Run requests by revision (a new revision is a deploy)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"run.googleapis.com/request_count\" AND resource.type=\"cloud_run_revision\" AND resource.label.project_id=\"${project_2_id}\"",
+                    "aggregation": {
+                      "alignmentPeriod": "3600s",
+                      "perSeriesAligner": "ALIGN_DELTA",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "resource.label.service_name",
+                        "resource.label.revision_name"
+                      ]
+                    }
+                  }
+                },
+                "plotType": "STACKED_BAR",
+                "legendTemplate": "$${resource.labels.service_name} $${resource.labels.revision_name}",
+                "minAlignmentPeriod": "3600s"
+              }
+            ],
+            "yAxis": {
+              "label": "requests per hour",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "labels": {
+    "brt": ""
+  }
+}
