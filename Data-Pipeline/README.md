@@ -279,7 +279,7 @@ docker compose exec airflow-scheduler airflow dags trigger daily_pipeline -r eve
 docker compose exec airflow-scheduler airflow tasks states-for-dag-run daily_pipeline evening-$(TZ=America/New_York date +%F)
 ```
 
-T_AIRFLOW_RESULT
+On 2026-12-02 the run `evening-2026-12-02`, triggered at 21:37 Boston in the local stack on main at e15e283 (before #162's three tasks), ended with every task `success` (`states-for-dag-run`, rechecked on 2026-12-06). In the local stack `push_data` skips, since compose mounts no Google credentials, and the data stays in the local DVC cache. `forecast_rows` wrote the 24 rows for 2026-12-03.
 
 **Or run it by hand**, between 18:00 and midnight Boston, from the repo root with the venv active. `.env` reaches only the containers and the scripts read the keys from the environment (`credentials.py`), so the first two lines put the as-of date and the two keys in the shell. `dvc repro --force` then runs the full build for that date, the downloads included, and the last four lines are the evening steps:
 
@@ -293,7 +293,7 @@ python Data-Pipeline/scripts/open_meteo.py --config Data-Pipeline/config/open_me
 python Data-Pipeline/scripts/forecast_rows.py --as-of $BRT_AS_OF
 ```
 
-`pipeline_steps.py` never runs a step as an evening run, so the last three are the scripts with the arguments the evening tasks pass. `dvc repro` updates `dvc.lock` and `docs/data/` in your working copy; keep the committed ones with `git checkout Data-Pipeline/dvc.lock docs/data` ([DVC and reproducibility](#dvc-and-reproducibility)). T_HAND_RESULT
+`pipeline_steps.py` never runs a step as an evening run, so the last three are the scripts with the arguments the evening tasks pass. `dvc repro` updates `Data-Pipeline/dvc.lock` in your working copy; keep the committed one with `git checkout Data-Pipeline/dvc.lock` ([DVC and reproducibility](#dvc-and-reproducibility)). On 2026-12-02 at 21:37, the as-of export and the last four lines, run on a separate copy of the data after that evening's Airflow build, wrote a `features.parquet` equal to the Airflow run's, value for value. The key export and `dvc repro --force` came in with #208's review and have not been run with the rest as one block; the export alone, run on 2026-12-06, set both keys. It needs each value quoted when it has a space, as `.env.example` shows for `NWS_USER_AGENT`.
 
 **What it produces**, under `Data-Pipeline/data/`, gitignored and outside DVC:
 

@@ -6,7 +6,7 @@ What the inputs are, how to start an evening run and what it writes: [Data-Pipel
 
 On airflow-vm, `daily_pipeline` runs itself every day at 18:05 Boston (#162, ADR-041), so each scheduled run there is an evening run. Its publishing tasks, its 20:00 check and its alerts are in [The evening run (#162, ADR-041)](airflow-vm.md#the-evening-run-162-adr-041). Anywhere else the DAG is triggered by hand.
 
-The commands below run from the repo root: on a laptop with the stack up, and on airflow-vm from `/opt/boston-resilience-twin` with `sudo` before `docker compose`. Python runs inside the scheduler container, which has `pandas` and `pyarrow`.
+The commands below run from the repo root: on a laptop with the stack up, and on airflow-vm from `/opt/boston-resilience-twin` with `sudo` before `jq` and `docker compose`. `jq` runs on the host (airflow-vm has it); Python runs inside the scheduler container, which has `pandas` and `pyarrow`.
 
 ### Is it an evening run?
 
@@ -15,18 +15,30 @@ A run is the evening run of its as-of date A when its `run_after`, the time it w
 `check_range` logs the run's as-of date, and ` (evening run)` after it for an evening run. Airflow 3 writes task logs as JSON lines, so print the `event` field of each line:
 
 ```bash
-python3 -c 'import json, sys; [print(e) for line in open(sys.argv[2]) if sys.argv[1] in (e := str(json.loads(line).get("event", "")))]' "as of" "Data-Pipeline/logs/dag_id=daily_pipeline/run_id=<run id>/task_id=check_range/attempt=1.log"
+jq -r 'select(.event | tostring | contains("as of")) | .event' "Data-Pipeline/logs/dag_id=daily_pipeline/run_id=<run id>/task_id=check_range/attempt=1.log"
 ```
 
-T_CHECK_RANGE
+Run on airflow-vm on 2026-12-06 for the scheduled run `scheduled__2026-12-05T23:05:00+00:00`, it printed:
+
+```
+full build 2015-01-01_latest, as of 2026-12-05 (evening run): legacy years [2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026], outputs in /opt/airflow/repo/Data-Pipeline/data
+```
 
 A run triggered before 18:00, after midnight, or with `as_of` set to an earlier date builds the history only. So does a slice (`start` or `end` set), even though `check_range` logs ` (evening run)` for it. In all of these `forecast_rows` writes nothing and still ends `success`: it logs `<range> is not an evening run of the full build, so tomorrow's rows are not written` and returns. A green `forecast_rows` is not proof of rows; read its line below. To get tomorrow's rows, trigger a new run in the evening. Clearing a task of the earlier run keeps that run's as-of date and its `run_after`, so it stays a history run.
 
 ### Check tomorrow's rows
 
-When it writes the file, `forecast_rows` logs one line. Read it with the command above, `"rows for"` and `task_id=forecast_rows`:
+When it writes the file, `forecast_rows` logs one line:
 
-T_ROWS_LINE
+```bash
+jq -r 'select(.event | tostring | contains("rows for")) | .event' "Data-Pipeline/logs/dag_id=daily_pipeline/run_id=<run id>/task_id=forecast_rows/attempt=1.log"
+```
+
+For the same run it printed:
+
+```
+24 rows for 2026-12-06 (as of 2026-12-05), 31 inputs, 311 days up to 2026-12-04, cutoff 2026-12-05 23:00:00+00:00; wrote /opt/airflow/repo/Data-Pipeline/data/forecast/2026-12-05/features.parquet
+```
 
 The file must match the contract fixture's schema exactly (`docs/contracts/predict.md`, "The forecast rows file"). Set the run's as-of date first:
 
@@ -40,7 +52,7 @@ print(rows.num_rows, 'rows;', 'schema matches the contract fixture' if rows.sche
 " $BRT_AS_OF
 ```
 
-T_SCHEMA
+On airflow-vm on 2026-12-06, with `BRT_AS_OF=2026-12-05`, it printed `24 rows; schema matches the contract fixture`. On 2026-12-02 it printed the same for the local stack's file of `evening-2026-12-02` and for the by-hand one.
 
 ### Parity
 
@@ -58,6 +70,14 @@ It leaves out an answer it cannot compare and prints why, one line each:
 - `left out <A>: the year files were not fetched after ... yet (rerun open_meteo.py)`: D's archive is not final yet. The next evening run fetches it.
 - `no evening to compare yet`: no answer can be compared yet. It exits 0.
 
+airflow-vm has stored its own answers since the evening of 2026-12-04. Run there on 2026-12-06, before that evening's run, it printed:
+
+```
+left out 2026-12-04: the year files were not fetched after 2026-12-06 12:00:00+00:00 yet (rerun open_meteo.py)
+left out 2026-12-05: the year files were not fetched after 2026-12-07 12:00:00+00:00 yet (rerun open_meteo.py)
+no evening to compare yet
+```
+
 The answers of 2026-11-19 to 2026-12-01 came from a scheduled job on a team laptop, with the request `--evening` sends, before the evening run stored its own; the job is not in the repo (#197). Those of 2026-11-19 to 2026-11-29 are attached to [#160](https://github.com/PritKalariya/boston-resilience-twin/issues/160#issuecomment-7296148149), so the result below can be rerun: unzip them into `Data-Pipeline/data/state/open_meteo/day_before_ncep_gfs_global/` and run the command above.
 
 On 2026-12-02, with the GFS year file fetched at 05:52 UTC, it printed the two evenings it left out, a table with one row per evening, and this summary:
@@ -72,11 +92,11 @@ left out 2026-12-01: the year files were not fetched after 2026-12-03 12:00:00+0
 1 evenings differ by more than 0.05: 2026-11-29
 ```
 
-Ten evenings were within the tolerance, the largest difference among them 0.000 at three decimals. The evening of 2026-11-29 was over it: 9.2 mm of precipitation more on 2026-11-30 than the archive. `raw_day1_differ` and `raw_day2_differ` count the hourly values that changed after the evening; the daily columns are what the model reads. Hours can differ and the day still match, when they fall outside the hours the availability rule takes from that column. What caused 2026-11-29 is on [#160](https://github.com/PritKalariya/boston-resilience-twin/issues/160#issuecomment-7336427651).
+Ten evenings were within the tolerance, each 0.000 at three decimals. The evening of 2026-11-29 was over it: 9.2 mm of precipitation more on 2026-11-30 than the archive. Rerun on 2026-12-06 in the local stack, with the year file fetched on 2026-12-04, it also compared 2026-11-30 and 2026-12-01: twelve evenings within the tolerance, each 0.000, and 2026-11-29 over it again, so it exited 1. `raw_day1_differ` and `raw_day2_differ` count the hourly values that changed after the evening; the daily columns are what the model reads. Hours can differ and the day still match, when they fall outside the hours the availability rule takes from that column. What caused 2026-11-29 is on [#160](https://github.com/PritKalariya/boston-resilience-twin/issues/160#issuecomment-7336427651).
 
 **When it exits 1.** The evening run is not stopped or failed: parity runs by hand, outside the DAG. A day over the tolerance means the evening run fed the model other weather than the history shows: the API filled an hour the availability rule uses, or a GFS run arrived later than `forecast_issue_margin_hours` (7, in `labels_features.csv`) allows. That is ADR-039's first "Revisit when": post the output on [#160](https://github.com/PritKalariya/boston-resilience-twin/issues/160), where 2026-11-29 is tracked, before the live forecasts are relied on.
 
-`evening/2026-11-29.json` stays, so every run from now on exits 1, and its last line names 2026-11-29. A new failure is any other date on that line.
+`evening/2026-11-29.json` stays on the laptop that stored it (airflow-vm's answers start on 2026-12-04), so every run there from now on exits 1, and its last line names 2026-11-29. A new failure is any other date on that line.
 
 ### When an evening run fails
 
@@ -84,17 +104,17 @@ Each failure stops the task before it writes, so no row is built from missing or
 
 | Task | Message | Cause and fix |
 |---|---|---|
-| `ingest_alert_history` | `FreshnessError: the IEM pull from ... is older than the cutoff ...` or `the NWS snapshot from ... is older than the cutoff ...` | Not seen in an Airflow run: an evening run pulls again (`--download`) after `ingest_nws_alerts` took a new snapshot. By hand, it comes from `alert_history.py` without `--download`, or without `pipeline_steps.py ingest_nws_alerts` after 18:00 first. Run both again in the evening. |
+| `ingest_alert_history` | `FreshnessError: the IEM pull from ... is older than the cutoff ...` or `the NWS snapshot from ... is older than the cutoff ...` | Not seen in an Airflow run: no `daily_pipeline` log in #160's local stack or on airflow-vm has a `FreshnessError` (checked 2026-12-06). An evening run pulls again (`--download`) after `ingest_nws_alerts` took a new snapshot. By hand, it comes from `alert_history.py` without `--download`, or without `pipeline_steps.py ingest_nws_alerts` after 18:00 first. Run both again in the evening. |
 | `ingest_alert_history` | `FreshnessError: the IEM pull from ... lacks n NWS message(s) sent before the cutoff ...` | IEM has not published an alert the NWS sent before 18:00. The task retries on its own; if it keeps failing, check https://mesonet.agron.iastate.edu and clear the task later. Never skip the check: a missing alert would count as zero. |
 | `ingest_alert_history` | `FreshnessError: no NWS alert snapshot in ...` | The snapshot folder has no snapshot file: a by-hand run before `pipeline_steps.py ingest_nws_alerts`, or a new clone. Run it first. In Airflow a failed `ingest_nws_alerts` leaves this task `upstream_failed` instead, with no message: fix `ingest_nws_alerts` (often `NWS_USER_AGENT is not set`) and clear it with its downstream tasks. |
 | `ingest_alert_history` | `FreshnessError: .../_downloads.json has no pull time for [...]; run with --download` | A by-hand `alert_history.py` without `--download` on a state folder that never pulled those years. Run it with `--download`. |
 | `ingest_open_meteo` | `... evening answer for <as_of> not stored: ... is after ..., when <D> began` (a warning; the task succeeds) | The task ran at or after midnight Boston, so its answer would not show the evening. Nothing to fix for the rows; that evening has no parity row. |
 | `forecast_rows` | `forecast_rows cannot start: missing ...` | An input is missing; the message ends with the steps to run: the full build's `daily_counts`, `ingest_alert_history`, `ingest_open_meteo` and `ingest_tides` for the same as-of date. |
-| `forecast_rows` | `.../day_before_ncep_gfs_global/_manifest.json not found; run ingest_open_meteo in the evening run` | The GFS set was never downloaded on this machine. Clear `ingest_open_meteo` and its downstream tasks. |
+| `forecast_rows` | `.../state/open_meteo/day_before_ncep_gfs_global/_manifest.json not found; run ingest_open_meteo in the evening run` | The GFS set was never downloaded on this machine. Clear `ingest_open_meteo` and its downstream tasks. |
 | `forecast_rows` | `daily counts end on ..., but the features of <D> read 311 days up to ...; rerun the 311 downloads and daily_counts (an export is behind)` | A 311 export is behind D - 2. Check the two 311 downloads' logs; clear `ingest_legacy_311`, `ingest_new_311` and their downstream tasks once the city's files have the days. |
 | `forecast_rows` | `day_before_ncep_gfs_global/<year>.json was fetched ..., before the cutoff ...; run ingest_open_meteo after the cutoff` | The GFS year file holding D's hours was fetched before 18:00. Clear `ingest_open_meteo` and its downstream tasks. |
 | `forecast_rows` | `<D> has no <features>; check the evening's Open-Meteo and tide downloads` | A weather or tide value of D is missing. Read the `ingest_open_meteo` and `ingest_tides` logs (a failed year, a short answer) and clear them once the source has the hours. |
 | `forecast_rows` | `.../feature_catalog.csv has no use_in_model = yes feature` or `the feature table has no ..., which the catalog marks use_in_model = yes` | `Data-Pipeline/config/feature_catalog.csv` and the feature code disagree, which a PR changed. The inputs are the `/predict` contract (`docs/contracts/predict.md`): open an issue with the message; rerunning does not help. |
 | `forecast_rows` | `AssertionError: N rows for M units` | The rows of D are not one per unit: a bug, not the data. Open an issue with the log. |
 
-The parity table, the stored answers and the rows file stay under `Data-Pipeline/data/`, gitignored. Delete nothing in `evening/`: the parity check reads every answer in it.
+The stored answers and the rows file stay under `Data-Pipeline/data/`, gitignored; the parity check only prints its table. Delete nothing in `evening/`: the parity check reads every answer in it.
