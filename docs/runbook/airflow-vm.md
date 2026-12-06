@@ -381,7 +381,13 @@ New DAGs start paused (`DAGS_ARE_PAUSED_AT_CREATION`), and a run triggered on a 
 
 A full build of `daily_pipeline` on a fresh airflow-vm (e2-medium, empty `Data-Pipeline/data/`, `main` at `1a46550`, started 2026-11-07 01:59 UTC) takes about 34 minutes: 4.5 to download everything (1.7 GB of 311 files), 7 for `validate_raw`, 5.5 for the 12 legacy years, 2 for merging, combining, `spatial_join` and `daily_counts`, 7 for labels, features and `validate_processed`, 7.5 for statistics and bias slicing, and under 1 for `push_data`. A second full build right after takes about 26 minutes, since the downloads skip what is settled, and writes byte-identical outputs to `interim/` and `processed/` (#39). Memory is tightest while `schema_and_statistics` and `bias_slicing` run together: 42 MB available at the low point of the first build, with no task killed.
 
-These times predate #107. A first build now also fetches the alert bulletins (1,134 on 2026-11-11) ("Alert history" in [Weather and tide downloads](data-pipeline.md#weather-and-tide-downloads)), about 20 minutes by that estimate, not yet timed on the VM. The downloads run side by side before `validate_raw`, so `ingest_alert_history` becomes the longest of them, and a first build should take about 15 minutes more, roughly 50 in all. A second build fetches only new bulletins, so its time should not change.
+These times predate #107. A first build now also fetches the alert bulletins (1,134 on 2026-11-11) ("Alert history" in [Weather and tide downloads](data-pipeline.md#weather-and-tide-downloads)), about 20 minutes by that estimate (timed on the VM below). The downloads run side by side before `validate_raw`, so `ingest_alert_history` becomes the longest of them, and a first build should take about 15 minutes more, roughly 50 in all. A second build fetches only new bulletins, so its time should not change.
+
+Timed on the VM in the evening runs of #162. Each started from the `Data-Pipeline/data/` that earlier builds left, so the 311 downloads skipped what was settled:
+- `scheduled__2026-12-04T23:05:00+00:00`, the first to fetch the bulletins: 54 min 20 s, from 23:06:33 to 00:00:53 UTC, with the forecast published at 23:52:25 (18:52 Boston). `ingest_alert_history`'s first try failed after 15 s on a connection reset, and its retry, about 7 minutes later, fetched the bulletins in 14 min 10 s.
+- `scheduled__2026-12-05T23:05:00+00:00`: 32 min 07 s, from 23:05:00 to 23:37:07 UTC, with the forecast published at 23:28:48 (18:28 Boston). `ingest_alert_history` fetched only the new bulletins, in 7 s.
+
+In both, `validate_processed` and `forecast_rows` ran side by side. Since ADR-048 they share the `heavy_memory` pool, so the forecast also waits for `validate_processed`, which took 3 min 54 s on 2026-12-05 and 5 min 42 s on 2026-12-04.
 
 ### Troubleshooting
 
@@ -404,7 +410,7 @@ The budget and its reasons: ADR-031 (it amends ADR-016's parallelism note by ref
 | airflow-init | `mem_limit: 768m` |
 | postgres | no limit; `oom_score_adj: -500`, so the kernel kills a task before the database |
 
-`AIRFLOW__CORE__PARALLELISM` stays 4. Five tasks share the one-slot pool `heavy_memory`: `ingest_alert_history`, `ingest_static_layers`, `schema_and_statistics`, `bias_slicing` and, since #162 (ADR-041), `forecast_rows` (the constant `HEAVY_MEMORY_TASKS` in `daily_pipeline.py`). `airflow-init` creates the pool on every start (`airflow pools set` updates an existing pool). With the pool, then holding the first four, run 2 took 25 min 00 s, 39 s faster than the baseline, because the heavy tasks no longer contend.
+`AIRFLOW__CORE__PARALLELISM` stays 4. Six tasks share the one-slot pool `heavy_memory`, named in the constant `HEAVY_MEMORY_TASKS` in `daily_pipeline.py`: `ingest_alert_history`, `ingest_static_layers`, `schema_and_statistics`, `bias_slicing` and, since #162, `forecast_rows` (ADR-041) and `validate_processed` (ADR-048). When several are ready at once, Airflow runs the one with the highest priority weight, by default one plus the number of tasks downstream. In an evening run that is `validate_processed`, then `forecast_rows`, then the two reports, so the forecast never waits for the reports. `airflow-init` creates the pool on every start (`airflow pools set` updates an existing pool). With the pool, then holding the first four, run 2 took 25 min 00 s, 39 s faster than the baseline, because the heavy tasks no longer contend.
 
 If the pool does not exist, the scheduler does not run the tasks that name it: it logs `Tasks using non-existent pool 'heavy_memory' will not be scheduled` (Airflow 3.3.2, `jobs/scheduler_job_runner.py`, line 788), and the run waits without failing. Fix: `docker compose run --rm airflow-init`.
 
@@ -423,6 +429,10 @@ Baseline lows, before the pool and the limits (MiB available, 3908 MiB host, no 
 | push_data | 2211 |
 
 Container peaks before the limits (`memory.peak`, includes page cache): scheduler 2805 MiB, dag-processor 446, apiserver 380, postgres 89. With the limits in place, the scheduler's `memory.peak` reads about its limit once page cache fills, so judge it by the anonymous peak. With the pool and the limits (run `mem-20261110`, `ba08086`, 2026-11-10): host low 463 MiB (485 MB) for about 3 s during `combine_311` alone, 15 MB short of the 500 MB target and accepted (ADR-031); scheduler anonymous peak 2219 MiB; `oom_kill 0` in every container; 1.58 s stalled for memory. The `combine_311` window varies by about 160 MiB between runs (623 MiB in the baseline).
+
+The evening runs of #162, measured with the sampler below from 17:45 Boston, without its recreate. The Airflow containers had run since that day's 17:00 sync recreated them, so their `memory.peak` and counters also cover the sync:
+- `scheduled__2026-12-04T23:05:00+00:00`: host low 340 MiB at 23:44:40 UTC, while `validate_processed` and `forecast_rows` ran side by side (1790 and 464 MiB RSS). Scheduler anonymous peak 2391 MiB, 169 under its limit, so flagged. `oom_kill 0` in every container; 5.5 s stalled for memory. The low was under 450 MiB, so the next evening re-ran it.
+- `scheduled__2026-12-05T23:05:00+00:00`, the re-run: host low 319 MiB at 23:24:21 UTC, again while `validate_processed` and `forecast_rows` ran side by side (1810 and 481 MiB RSS). Scheduler anonymous peak 2370 MiB, 190 under its limit, so flagged. `oom_kill 0` in every container; 4.7 s stalled for memory. The re-run confirmed the low, so `validate_processed` joined the pool (ADR-048). Alone, it had a 723 MiB low in the baseline (the table above).
 
 **When to re-measure.** A service or DAG joins the VM, a task becomes heavy (it needs about 1 GiB or more), or a check below fails. A new heavy task also joins the pool and its constant.
 

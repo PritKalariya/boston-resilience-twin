@@ -1,6 +1,6 @@
 # ADR-031: Memory budget on airflow-vm: a one-slot pool for heavy tasks, per-service memory limits, parallelism 4
 
-- Status: accepted; amended by ADR-041 (`forecast_rows` joins `heavy_memory`, #162)
+- Status: accepted; amended by ADR-041 (`forecast_rows` joins `heavy_memory`, #162) and ADR-048 (`validate_processed` joins it too, #162)
 - Date: 2026-11-10
 - Owner: PritKalariya
 - Phase: deploy
@@ -44,6 +44,8 @@ The budget covers today's stack only: Postgres plus the four Airflow services. m
 ## Decision
 
 1. **A pool.** `airflow-init` creates the pool `heavy_memory` with 1 slot (`airflow pools set`, which updates an existing pool, so a rerun of init exits 0). Four tasks use it: `ingest_alert_history`, `ingest_static_layers`, `schema_and_statistics` and `bias_slicing`. Their names are one constant in `daily_pipeline.py`. Every other task stays in the default pool. The step table in `pipeline_steps.py` carries no pool data, since DVC has no pools.
+
+   Note (2026-12-05): ADR-041 added `forecast_rows` and ADR-048 added `validate_processed` (#162), so six tasks use the pool: `ingest_alert_history`, `ingest_static_layers`, `validate_processed`, `schema_and_statistics`, `bias_slicing` and `forecast_rows`.
 2. **Limits**, set per service in `docker-compose.yaml` (not in the shared anchor):
 
 | Service | Setting |
