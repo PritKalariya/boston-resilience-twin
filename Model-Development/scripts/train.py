@@ -113,7 +113,7 @@ def train(model_name: str, settings: training_data.Settings, run_id: str | None 
           runs_dir: str | Path | None = None) -> Path:
     """Train model_name under settings, write its run folder, log it to MLflow and return the folder."""
     table, counts = training_data.load_table(settings)
-    version = training_data.data_version(settings.dvc_lock)
+    version = training_data.run_data_version(settings)
     git = git_state(training_data.ROOT)
     model = models.build(model_name, table, settings)
     created = datetime.now(timezone.utc)
@@ -188,8 +188,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", default=str(training_data.DEFAULT_CONFIG), help="training.csv path")
     parser.add_argument("--runs-dir", help="write the run here instead of the config's runs_dir")
     parser.add_argument("--run-id", help="the run folder's name (default: UTC time and model)")
-    parser.add_argument("--manifest", help="a data manifest (D13, #167): with split_policy rolling, the windows "
-                                           "roll with its last_final_label_date (#168); default: training.csv's dates")
+    parser.add_argument("--manifest", help="the data manifest whose files the run trains on (#167): its sha256 is the "
+                                           "data version, and with split_policy rolling the windows roll with its "
+                                           "last_final_label_date (#168); default: the git dvc.lock and training.csv's dates")
     args = parser.parse_args(argv)
     try:
         settings = training_data.load_settings(args.config, manifest=args.manifest)

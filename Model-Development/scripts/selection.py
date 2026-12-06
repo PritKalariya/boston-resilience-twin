@@ -294,7 +294,7 @@ def run_selection(settings: training_data.Settings, selection_id: str | None = N
     baseline_name, margin = gate_rule()
     selection_id = selection_id or f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-selection"
     out = Path(reports_dir or settings.reports_dir)
-    tags = {"purpose": "model selection (#107)", "data_version": training_data.data_version(settings.dvc_lock)}
+    tags = {"purpose": "model selection (#107)", "data_version": training_data.run_data_version(settings)}
     with mlflow_runs.tracked_run(settings, selection_id, tags):
         entries = {}
         for name in (baseline_name, *settings.candidates):
@@ -339,8 +339,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", default=str(training_data.DEFAULT_CONFIG), help="training.csv path")
     parser.add_argument("--id", help="the selection's name, also the prefix of its run folders (default: UTC time)")
     parser.add_argument("--reports-dir", help="write the reports here instead of the config's reports_dir")
-    parser.add_argument("--manifest", help="a data manifest (D13, #167): with split_policy rolling, every run's "
-                                           "windows roll with its last_final_label_date (#168); default: "
+    parser.add_argument("--manifest", help="the data manifest whose files the runs train on (#167): its sha256 is the "
+                                           "data version, and with split_policy rolling every run's windows roll with "
+                                           "its last_final_label_date (#168); default: the git dvc.lock and "
                                            "training.csv's dates, as the DVC stage runs it")
     args = parser.parse_args(argv)
     try:

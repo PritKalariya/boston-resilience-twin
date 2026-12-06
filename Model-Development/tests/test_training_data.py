@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sys
 from pathlib import Path
 
@@ -133,7 +134,10 @@ def test_a_run_given_the_d5_manifest_rolls_its_windows_from_the_last_final_label
     assert (test_last - test_first).days + 1 == 30 and (validation_last - validation_first).days + 1 == 365
     assert settings.split_policy == "rolling"
     assert settings.manifest == {"as_of": "2026-11-25", "last_final_label_date": "2026-11-22",
-                                 "sha256": "sha256:" + hashlib.sha256(H.FIXTURE_MANIFEST.read_bytes()).hexdigest()}
+                                 "sha256": "sha256:" + hashlib.sha256(H.FIXTURE_MANIFEST.read_bytes()).hexdigest(),
+                                 "files": {"labels": {"md5": "e5d138e757d082a0702353761a4d4a3a", "size_bytes": 3150976},
+                                           "features": {"md5": "41b7640ca7f5feb4b27f3c38437a6546",
+                                                        "size_bytes": 11534336}}}
     assert settings.inner_fold_years == (2019, 2022, 2023) and settings.down_weight_years == (2020, 2021)
 
 
@@ -154,6 +158,39 @@ def test_split_policy_fixed_keeps_training_csv_dates_even_with_a_manifest(tmp_pa
 def test_a_manifest_that_breaks_the_contract_is_refused(tmp_path, fields, message):
     with pytest.raises(D.SettingsError, match=message):
         D.load_settings(manifest=H.write_manifest(tmp_path, **fields))
+
+
+MD5 = "e5d138e757d082a0702353761a4d4a3a"
+
+
+@pytest.mark.parametrize("entry", [None, {"md5": MD5}, {"md5": "short", "size_bytes": 1},
+                                   {"md5": MD5.upper(), "size_bytes": 1}, {"md5": MD5, "size_bytes": True},
+                                   {"md5": MD5, "size_bytes": 0}, {"md5": MD5, "size_bytes": -5},
+                                   {"md5": MD5, "size_bytes": 1.5}])
+def test_a_manifest_whose_training_files_lack_an_md5_or_a_size_is_refused(tmp_path, entry):
+    files = json.loads(H.FIXTURE_MANIFEST.read_text(encoding="utf-8"))["files"]
+    files["labels"] = entry
+    if entry is None:
+        del files["labels"]
+    with pytest.raises(D.SettingsError, match="files.labels needs an md5 of 32 lowercase hex and a positive size_bytes"):
+        D.load_settings(manifest=H.write_manifest(tmp_path, files=files))
+
+
+def test_the_run_data_version_is_the_manifests_sha256_or_the_git_dvc_locks(tmp_path):
+    config, manifest = H.write_repo(tmp_path), H.write_manifest(tmp_path)
+    given, without = D.load_settings(config, manifest=manifest), D.load_settings(config)
+    assert D.run_data_version(given) == "sha256:" + hashlib.sha256(manifest.read_bytes()).hexdigest()
+    assert D.run_data_version(without) == D.data_version(without.dvc_lock) != D.run_data_version(given)
+    fixed = D.load_settings(H.write_repo(tmp_path, split_policy="fixed"), manifest=manifest)
+    assert D.run_data_version(fixed) == D.run_data_version(given)  # the data is the manifest's whatever the windows
+
+
+def test_the_run_data_version_of_the_shared_fixture_manifest_is_its_data_version_txt(tmp_path):
+    # The same fixture and data_version.txt that Monitoring's test reads (#212), so a model's training data
+    # version and a forecast's live one are computed the same way.
+    expected = (H.FIXTURE_MANIFEST.parent / "data_version.txt").read_text(encoding="utf-8").strip()
+    settings = D.load_settings(H.write_repo(tmp_path), manifest=H.FIXTURE_MANIFEST)
+    assert D.run_data_version(settings) == expected
 
 
 def test_a_file_that_is_not_a_manifest_is_refused(tmp_path):

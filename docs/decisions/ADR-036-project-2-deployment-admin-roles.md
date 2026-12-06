@@ -1,6 +1,6 @@
 # ADR-036: Project 2 admins get Cloud Run and service account IAM for Deployment
 
-- Status: accepted 2026-11-20
+- Status: accepted 2026-11-20; amended by [ADR-049](ADR-049-project-2-metrics-scope-role.md) (`roles/monitoring.metricsScopesAdmin`, and three roles to drop when Deployment ends)
 - Date: 2026-11-20
 - Owner: Kirtan10
 - Phase: deploy

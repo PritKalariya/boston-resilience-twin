@@ -1,4 +1,4 @@
-"""Checks on .github/workflows/monitor.yml and the dispatch inputs it sends to model.yml (#163).
+"""Checks on .github/workflows/monitor.yml and the dispatch inputs it sends to model.yml (#163, #169).
 
 ci-writer can be used on main only (ADR-030), so the monitor workflow cannot run on a pull request; these tests
 hold its shape until it runs on main. Each check is a function that returns the problems it finds, and the
@@ -111,23 +111,67 @@ def check_no_splicing(text: str) -> list[str]:
     return problems
 
 
+DATA_STEPS = ["build", "download", "inputs", "fetch", "grade", "drift", "output", "upload", "decide", "decisions",
+              "metrics", "publish", "runs", "plan", "dispatch"]
+NEEDS_GOOGLE = ("download", "fetch", "upload", "decisions", "publish")  # the steps that call gcloud
+
+
 def check_order(workflow: dict) -> list[str]:
     """The data steps in order; the build before the auth, which writes credentials into the build context;
-    the auth before the downloads, which need it."""
+    the auth before every step that calls Google Cloud."""
     ids = [s.get("id") for s in steps(workflow)]
-    wanted = ["build", "download", "grade", "drift", "decide", "decisions", "runs", "plan", "dispatch"]
-    present = [i for i in ids if i in wanted]
-    problems = [] if present == wanted else [f"steps run in the order {present}, not {wanted}"]
+    present = [i for i in ids if i in DATA_STEPS]
+    problems = [] if present == DATA_STEPS else [f"steps run in the order {present}, not {DATA_STEPS}"]
     if "auth" not in ids:
         return problems + ["no auth step"]
     auth = ids.index("auth")
     if "build" in ids and ids.index("build") > auth:
         problems.append("the image is built after the auth step, with its credentials file in the build context")
-    late = [i for i in ("download", "decisions") if i in ids and ids.index(i) < auth]
+    late = [i for i in NEEDS_GOOGLE if i in ids and ids.index(i) < auth]
     if late:
         problems.append(f"{late} run before the auth step")
     if steps(workflow)[-1].get("name") != "Notify Slack" or steps(workflow)[-1].get("if") != "always()":
         problems.append("Notify Slack is not the last step, run always")
+    return problems
+
+
+def check_dry_run_writes_nothing(workflow: dict) -> list[str]:
+    """A dry run writes nothing to the bucket or Cloud Monitoring and dispatches nothing (ADR-045 decision 9)."""
+    return [f"step {i} runs on a dry run" for i in ("upload", "publish", "dispatch")
+            if "env.DRY_RUN != 'true'" not in str(step(workflow, i).get("if", ""))]
+
+
+FRESHNESS_AFTER_A_FAILURE = {
+    "metrics": "always() && steps.download.outcome == 'success'",
+    "publish": "always() && env.DRY_RUN != 'true' && steps.metrics.outcome == 'success'",
+}
+
+
+def check_freshness_after_a_failure(workflow: dict) -> list[str]:
+    """A failed step after the downloads still writes forecast_freshness_hours (ADR-045 decision 7): the metric
+    steps run always() once the forecasts are downloaded, and the build passes --freshness-only when the job
+    has failed so far."""
+    problems = [f"step {i} has if {step(workflow, i).get('if')!r}, not {want!r}"
+                for i, want in FRESHNESS_AFTER_A_FAILURE.items() if step(workflow, i).get("if") != want]
+    build = step(workflow, "metrics")
+    if (build.get("env") or {}).get("JOB_STATUS") != "${{ job.status }}":
+        problems.append("the metric build does not read the job status")
+    if "set -- --freshness-only" not in build["run"] or '"$@"' not in build["run"]:
+        problems.append("the metric build does not pass --freshness-only after a failure")
+    return problems
+
+
+def check_writes_stay_under_monitoring(workflow: dict) -> list[str]:
+    """Every upload goes under $BUCKET/monitoring/, the prefix ci-writer may write (iam.tf)."""
+    problems = []
+    for s in steps(workflow):
+        for line in str(s.get("run", "")).splitlines():
+            if "gcloud storage cp" not in line:
+                continue
+            targets = line.split("gcloud storage cp", 1)[1].split(";")[0].split()[1:]  # after the source
+            for target in targets:
+                if target.startswith('"$BUCKET') and not target.startswith('"$BUCKET/monitoring/'):
+                    problems.append(f"step {s.get('id')} uploads outside monitoring/: {line.strip()}")
     return problems
 
 
@@ -204,13 +248,52 @@ def test_it_lists_model_runs_on_main_with_their_conclusion(monitor):
     assert check_runs_list(monitor) == []
 
 
-def test_the_stubs_and_the_plan_run_in_the_image_with_no_network(monitor):
-    for step_id, module in [("grade", "monitoring.stubs grade"), ("drift", "monitoring.stubs drift"),
-                            ("decide", "monitoring.stubs decide"), ("plan", "monitoring.dispatch")]:
-        script = step(monitor, step_id)["run"]
-        assert "docker run --rm --network none" in script and f"python -m {module}" in script, step_id
-        assert '-v "$PWD/bucket:/data:ro"' in script, f"{step_id} must read the bucket copy read-only"
-        assert '--user "$(id -u):$(id -g)"' in script, f"{step_id} must run as the user who owns the copy"
+IMAGE_STEPS = [("inputs", "monitoring.inputs"), ("grade", "monitoring.grade"), ("drift", "monitoring.drift"),
+               ("output", "monitoring.output"), ("decide", "monitoring.stubs decide"),
+               ("metrics", "monitoring.metrics"), ("plan", "monitoring.dispatch")]
+
+
+@pytest.mark.parametrize(("step_id", "module"), IMAGE_STEPS)
+def test_the_monitoring_code_runs_in_the_image_with_no_network(monitor, step_id, module):
+    script = step(monitor, step_id)["run"]
+    assert "docker run --rm --network none" in script and f"python -m {module}" in script
+    assert '--user "$(id -u):$(id -g)"' in script, "must run as the user who owns the copy"
+    if step_id != "output":  # output reads only grade.json and drift.json from out/
+        assert '-v "$PWD/bucket:/data:ro"' in script, "must read the bucket copy read-only"
+    assert "gcloud" not in script and "GOOGLE" not in script
+
+
+def test_drift_reads_the_served_model_read_only(monitor):
+    assert '-v "$PWD/model:/model:ro"' in step(monitor, "drift")["run"]
+    assert "--model /model" in step(monitor, "drift")["run"]
+
+
+def test_the_model_comes_from_deploy_py_dry_run(monitor):
+    fetch = step(monitor, "fetch")["run"]
+    assert 'python Serving/scripts/deploy.py --dry-run --version "$version" --keep model' in fetch
+    deploy = yaml.safe_load((WORKFLOWS / "deploy.yml").read_text(encoding="utf-8"))
+    deploy_steps = [s for j in deploy["jobs"].values() for s in j["steps"]]
+    setup = next(s["uses"] for s in deploy_steps if str(s.get("uses", "")).startswith("actions/setup-python@"))
+    assert step(monitor, "python")["uses"] == setup, "the same pinned setup-python as deploy.yml"
+    assert step(monitor, "install")["run"] == \
+        "pip install -r Serving/requirements-deploy.txt -c Model-Development/requirements.lock"
+
+
+def test_a_dry_run_writes_nothing(monitor):
+    assert check_dry_run_writes_nothing(monitor) == []
+
+
+def test_a_failed_step_still_writes_the_freshness_point(monitor):
+    assert check_freshness_after_a_failure(monitor) == []
+
+
+def test_uploads_stay_under_monitoring(monitor):
+    assert check_writes_stay_under_monitoring(monitor) == []
+
+
+def test_the_metrics_go_to_project_1(monitor):
+    assert job(monitor)["env"]["PROJECT_1"] == "boston-resilience-twin"
+    assert '"https://monitoring.googleapis.com/v3/projects/$PROJECT_1/timeSeries"' in step(monitor, "publish")["run"]
 
 
 def test_it_reads_the_latest_decision_from_the_bucket(monitor):
@@ -282,6 +365,10 @@ def auth_index(workflow: dict) -> int:
     return next(n for n, s in enumerate(steps(workflow)) if s.get("id") == "auth")
 
 
+def index_of(workflow: dict, step_id: str) -> int:
+    return next(n for n, s in enumerate(steps(workflow)) if s.get("id") == step_id)
+
+
 def mutated(workflow: dict, change) -> dict:
     copied = copy.deepcopy(workflow)
     change(copied)
@@ -307,7 +394,7 @@ def test_the_checks_catch_their_mistakes(monitor, model, text):
     # the build moved back after the auth, the auth after the downloads, the auth removed
     assert check_order(mutated(monitor, lambda w: steps(w).insert(auth_index(w), steps(w).pop(auth_index(w) - 1))))
     assert check_order(mutated(monitor, lambda w: steps(w).insert(
-        auth_index(w) + 2, steps(w).pop(auth_index(w)))))
+        index_of(w, "download"), steps(w).pop(auth_index(w)))))
     assert check_order(mutated(monitor, lambda w: steps(w).pop(auth_index(w))))
     for utc in ("date +%F", "TZ=UTC date +%F", "date -u +%F"):
         assert check_today_is_boston(mutated(monitor, lambda w, utc=utc: step(w, "build").update(
@@ -316,6 +403,15 @@ def test_the_checks_catch_their_mistakes(monitor, model, text):
         run=step(w, "runs")["run"].replace(" --branch main", ""))))
     assert check_runs_list(mutated(monitor, lambda w: step(w, "runs").update(
         run=step(w, "runs")["run"].replace("conclusion,", ""))))
+    for step_id in ("upload", "publish", "dispatch"):
+        assert check_dry_run_writes_nothing(mutated(monitor, lambda w, i=step_id: step(w, i).pop("if")))
+    for step_id in ("metrics", "publish"):
+        assert check_freshness_after_a_failure(mutated(monitor, lambda w, i=step_id: step(w, i).pop("if")))
+    assert check_freshness_after_a_failure(mutated(monitor, lambda w: step(w, "metrics").pop("env")))
+    assert check_freshness_after_a_failure(mutated(monitor, lambda w: step(w, "metrics").update(
+        run=step(w, "metrics")["run"].replace(' "$@"', ""))))
+    assert check_writes_stay_under_monitoring(mutated(monitor, lambda w: step(w, "upload").update(
+        run=step(w, "upload")["run"].replace('"$BUCKET/monitoring/graded/"', '"$BUCKET/forecasts/"'))))
     assert check_notify_wiring(mutated(monitor, lambda w: steps(w)[-1]["env"].pop("DISPATCHED")))
     assert check_notify_wiring(mutated(monitor, lambda w: steps(w)[-1]["env"].update(
         DISPATCHED="${{ steps.dispatch.outputs.model_run_url }}")))
