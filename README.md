@@ -105,7 +105,19 @@ The drift alert in Slack `#resilience-twin`, fired by a synthetic `drift_share` 
 
 ![Drift alert closed in Slack, 2026-12-06 20:49 UTC](https://github.com/user-attachments/assets/772ed43e-bb7d-42d2-854a-4fe3c0387a86)
 
-Slack's evening summary and the retraining messages: to come, each dated.
+No retrain had been dispatched by 2026-12-06, so Slack has no live "Retraining triggered" yet. Without a webhook the notifier prints the message it would send ([runbook, "Slack"](docs/runbook/monitoring.md#slack)); run on 2026-12-06 with a sample plan, it printed:
+
+```
+::warning::SLACK_ALERT_WEBHOOK is empty: no Slack message sent. It would have said:
+Retraining triggered
+Reason: decision 2026-12-03: fairness_gap
+Model run: https://github.com/PritKalariya/boston-resilience-twin/actions/runs/1
+Forced: no
+Manifest: none yet
+Monitor run: https://github.com/PritKalariya/boston-resilience-twin/actions/runs/2
+```
+
+Slack's evening summary and "Daily brief", the gates' message and a rollout's outcome: to come, each dated.
 
 ### Known limitations
 
