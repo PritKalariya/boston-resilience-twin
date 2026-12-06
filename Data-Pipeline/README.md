@@ -241,7 +241,7 @@ docker compose down
 
 ### The evening run on airflow-vm (D8)
 
-Every evening airflow-vm publishes tomorrow's forecast for the 24 neighborhoods (#162, ADR-041). Only the VM does this. Its `.env` holds the live switch `BRT_EVENING_RUN='1'`, which the startup script renders. Anywhere else (a laptop, CI, the test service), `daily_pipeline` has no schedule and runs only when triggered, and its evening tasks skip, so nothing there needs our cloud.
+Every evening airflow-vm publishes tomorrow's forecast for the 24 neighborhoods (#162, ADR-041). Only the VM does this. Its `.env` holds the live switch `BRT_EVENING_RUN='1'`, which the startup script renders. Anywhere else (a laptop, CI, the test service), `daily_pipeline` has no schedule and runs only when triggered, and its four publishing tasks (`write_manifest`, `score_forecast`, `evening_summary`, `evening_brief`) skip, so nothing there needs our cloud. `forecast_rows` still writes tomorrow's rows in a full-build run triggered between 18:00 and midnight Boston (#160).
 
 **What it does,** in Boston time:
 
@@ -255,8 +255,8 @@ Every evening airflow-vm publishes tomorrow's forecast for the 24 neighborhoods 
 | Beside the summary | `evening_brief` | Asks `brt-agent` for the brief of the forecast just written, and posts it to Slack under "Daily brief". It keeps the evening's count of Gemini calls: at most 3 a request and 10 an evening (#173, ADR-044). |
 | 20:00 | `forecast_check` | Fails, and so alerts, when tomorrow's forecast file is not in the bucket. |
 
-- The evening tasks wait for neither `push_data` nor the reports, so a failed report does not hold up the forecast. A brief that is not published fails `evening_brief` alone: the forecast and the summary stand.
-- A run that starts at or after midnight Boston publishes nothing (ADR-048). So a VM that was off all evening does not publish that forecast the next morning.
+- The four publishing tasks wait for neither `push_data` nor the reports, so a failed report does not hold up the forecast. A brief that is not published fails `evening_brief` alone: the forecast and the summary stand.
+- Only that evening's full-build run, started before midnight Boston, publishes. A daytime or back-dated run, a slice, and a run that starts at or after midnight (ADR-048) publish nothing. So a VM that was off all evening does not publish that forecast the next morning.
 - A failed task alerts Slack, as every task does.
 
 **How to run it.** On airflow-vm it runs itself. The runbook has the operating steps: "Update after a merge to main" for the code sync, and "The evening run (#162, ADR-041)" for the schedule, turning it on and off, a missed evening, a rerun and reading an evening's outputs. Without our cloud, the tests run each part against fakes of the bucket, the model and agent services, the metadata server and Slack. Run them in the compose `test` service, so the DAG tests run too:
