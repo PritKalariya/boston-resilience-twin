@@ -152,6 +152,7 @@ together:
 | `serving` | `Serving` | `.github/workflows/component-ci.yml` on `Serving` (build context: the repository root), with `cov_source: serving /app/scripts` |
 | `agents` | `Agents` | `component-ci.yml` on `Agents/` (#173, build context: the repository root), with `cov_source: agents`: the daily brief with a fake Gemini, and the offline eval set |
 | `monitoring` | `Monitoring` | `component-ci.yml` on `Monitoring/` (#163): the monitor workflow's dispatch rule, stubs and Slack message |
+| `frontend` | `Frontend` | Node's built-in test runner on `Frontend/tests` (#172): the map page's data loading and the files it ships, in a pinned Node image (below) |
 | `ci` | `ci` | Always runs, after the others; fails unless every job in its `needs` succeeded |
 
 Each component has its own image (a Dockerfile with a `runtime` and a `test` stage), its
@@ -190,6 +191,24 @@ docker run --rm --network none component-template:test python -m pytest tests --
 
 For another component, replace the folder, the tag and the `--cov` package. The second
 command exits non-zero below 70 percent.
+
+**The map page's tests (#172).** `Frontend/` has no Python, so it is not a
+`component-ci.yml` caller. The `frontend` job runs Node's built-in test runner in
+`node:26.14.0-slim`, pinned by digest, with the checkout mounted read-only and no
+network, and fails below 70 percent line coverage of the page's modules the tests load
+(`forecast.mjs`; `map.mjs` draws in the browser, and the local run in
+[Frontend/README.md](../../Frontend/README.md#run-it-locally) is its check). The same
+command on a laptop, from the repo root:
+
+```bash
+docker run --rm --network none -v "$PWD:/repo:ro" -w /repo \
+  node:26.14.0-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 \
+  node --test --experimental-test-coverage --test-coverage-include='Frontend/*.mjs' \
+  --test-coverage-lines=70 'Frontend/tests/*.test.mjs'
+```
+
+It exits non-zero on a failing test or below 70 percent. To move to a newer Node, change
+the tag and the digest in `ci.yml`, here and in `Frontend/README.md` together.
 
 **Making the check required (repo admin, once).** After the workflow has run
 once on a pull request, open Settings, Branches, the rule for `main`, tick
