@@ -83,6 +83,7 @@ Commands live in the READMEs and the runbook, not here. Use only commands docume
 |---|---|
 | Local Airflow stack, hello DAG, venv, tests, lint | `README.md` "Local Airflow stack"; `docs/runbook/local-stack.md` "Local Airflow stack (Docker Compose)"; `docs/runbook/tests-and-ci.md` "Tests", "CI" |
 | Run the DAG, a slice, one task | `Data-Pipeline/README.md` "Run it in Airflow", "Small run: one year"; `docs/runbook/local-stack.md` "Run the data pipeline DAG" |
+| Evening forecast inputs: tomorrow's forecast rows, parity, evening failures | `Data-Pipeline/README.md` "Evening forecast inputs"; `docs/runbook/evening-inputs.md` "Evening forecast inputs (#160, ADR-039)"; the evening run's schedule and publishing on the VM: `docs/runbook/airflow-vm.md` "The evening run (#162, ADR-041)" |
 | Data step scripts (parse, map, spatial join, counts, labels, features, validation, stats) | `Data-Pipeline/README.md` "Run it step by step", "Code structure"; `docs/runbook/data-pipeline.md` "Daily counts", "Surge labels and features (#16)", "Schema and statistics (every run)" |
 | Downloads (311, weather, tides, alerts, static layers) | `Data-Pipeline/README.md` "Get the raw data"; `docs/runbook/data-pipeline.md` "311 ingestion (issue #6)", "Weather and tide downloads", "Weather download (Open-Meteo, issue #8)", "Static layers" |
 | Analyses behind ADRs (baselines, after-switch, units) | `docs/runbook/data-pipeline.md` "Surge baseline re-check (ADR-005)", "After-switch policy (ADR-021)", "Spatial join (311 requests to tracts and neighborhoods)" |
@@ -99,6 +100,7 @@ Commands live in the READMEs and the runbook, not here. Use only commands docume
 | Agent service (daily brief): run locally, tests, deploy, roll back | `Agents/README.md` "Run it locally without our cloud", "Tests", "Deploy"; `docs/runbook/project-2-terraform.md` "The agent service (#173)" |
 | MLflow server and local store | `Model-Development/README.md` "MLflow tracking server (M1)"; `docs/runbook/mlflow.md` "MLflow tracking server (#104)"; `docs/runbook/training.md` "MLflow tracking (#107)" |
 | Terraform, VM power, Airflow on the VM | `docs/runbook/project-1-terraform.md` "Project 1 infrastructure (Terraform)"; `docs/runbook/project-2-terraform.md` "Project 2 infrastructure (Terraform)"; `docs/runbook/project-1-terraform.md` "Stop the VM when idle"; `docs/runbook/airflow-vm.md` "Airflow on the VM"; `Deployment/terraform/README.md` "Testing the .env render", "Testing the code-sync units" |
+| The evening run on airflow-vm: code sync, schedule, forecast, manifest, an evening's outputs | `Data-Pipeline/README.md` "The evening run on airflow-vm (D8)"; `docs/runbook/airflow-vm.md` "Update after a merge to main", "The evening run (#162, ADR-041)" |
 | Serving: run locally, tests, deploy, check a deploy, roll back, logs | `Serving/README.md` "Run it locally without our cloud", "Run it locally with project 2 read access", "Tests"; `docs/runbook/serving.md` "Deploy", "Check a deploy", "Roll back", "Read the logs" |
 | Forecast map page: run locally, tests, boundaries | `Frontend/README.md` "Run it locally", "Tests", "Rebuild the boundaries"; `docs/runbook/tests-and-ci.md` "CI" |
 
