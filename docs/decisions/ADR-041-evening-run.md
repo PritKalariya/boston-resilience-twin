@@ -94,6 +94,8 @@ What #162 has to settle:
 
 10. **Code on the VM.** The VM pulls `main` at 17:00 Boston and rebuilds the stack only when its inputs changed (ADR-040, #162 part 1).
 
+11. **The brief (added by #173 part 3, ADR-044).** A new evening task, `evening_brief`, follows `score_forecast` beside the summary. It asks the agent service `brt-agent` for the brief of the forecast just written, and posts the brief to Slack under its own title, "Daily brief" (ADR-044 decision 1). It keeps the evening's count of Gemini calls in `Data-Pipeline/data/forecast/<as_of>/brief_calls.json`, at most 10, and 3 a request (decision 8). It skips like the other evening tasks and is never retried, since a retry would spend more of the cap. A brief that is not published fails it, and its alert names the agent's status and failures (decision 9). The forecast, the summary and the 20:00 check are unchanged.
+
 ## Alternatives considered
 
 | Option | Cost | Effort | Failure behavior |
