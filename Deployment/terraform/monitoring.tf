@@ -200,10 +200,10 @@ resource "google_monitoring_alert_policy" "forecast_missing" {
 }
 
 # metric-names.md: positives is always written by a run that graded, forecast_freshness_hours by every run once
-# a forecast exists, so their absence means the monitor stopped. The API takes an absence duration of at most
-# 23h30m ("Durations longer than 23h30m are not supported", Prit's apply on #171); over a 2-hour window it
-# fires about 25.5 hours after the last point, so a run that GitHub starts up to about 1.5 hours late does not
-# fire it.
+# a forecast exists, so their absence means the monitor stopped. The API caps the horizon, the absence duration
+# plus the alignment period, at 25 hours ("Horizons (duration + alignment period) longer than 25h are not
+# supported", Prit's apply of #224 on #171). 23 hours over a 2-hour window is that 25: it fires about 25 hours
+# after the last point, so a run that GitHub starts up to about an hour late does not fire it.
 resource "google_monitoring_alert_policy" "monitor_stopped" {
   project      = var.project_id
   display_name = "brt: monitor stopped"
@@ -211,10 +211,10 @@ resource "google_monitoring_alert_policy" "monitor_stopped" {
   severity     = "ERROR"
 
   conditions {
-    display_name = "no 30-day positives point for 25.5 hours"
+    display_name = "no 30-day positives point for 25 hours"
     condition_absent {
       filter   = "${local.metric_filter.positives} AND metric.label.window=\"30d\""
-      duration = "84600s" # 23h30m, the API's longest absence
+      duration = "82800s" # 23h: with the 2-hour window, the API's 25-hour horizon
 
       aggregations {
         alignment_period   = "7200s"
@@ -228,10 +228,10 @@ resource "google_monitoring_alert_policy" "monitor_stopped" {
   }
 
   conditions {
-    display_name = "no forecast_freshness_hours point for 25.5 hours"
+    display_name = "no forecast_freshness_hours point for 25 hours"
     condition_absent {
       filter   = local.metric_filter.forecast_freshness_hours
-      duration = "84600s" # 23h30m, the API's longest absence
+      duration = "82800s" # 23h: with the 2-hour window, the API's 25-hour horizon
 
       aggregations {
         alignment_period   = "7200s"
@@ -254,7 +254,7 @@ resource "google_monitoring_alert_policy" "monitor_stopped" {
     mime_type = "text/markdown"
     subject   = "brt: monitor stopped"
     content   = <<-EOT
-      The monitor workflow wrote no point for about 25.5 hours: no grading, drift, decision or freshness tonight.
+      The monitor workflow wrote no point for about 25 hours: no grading, drift, decision or freshness tonight.
 
       **Likely cause:** `monitor.yml` did not run (GitHub skipped the schedule, or the workflow was disabled) or it failed before its metric step. With `forecast_freshness_hours` still arriving and `positives` absent, grading or drift failed.
 

@@ -13,6 +13,7 @@ The service is built in three parts of #173: this component (the code, its tests
 - [Settings](#settings)
 - [Run it locally without our cloud](#run-it-locally-without-our-cloud)
 - [Tests](#tests)
+- [Deploy](#deploy)
 - [What it produces and where results live](#what-it-produces-and-where-results-live)
 
 ## What it does
@@ -29,7 +30,7 @@ Without the critic (`src/agents/critic.py`, D20) the service answers `no_critic`
 
 | Route | Who may call it | Status codes |
 |---|---|---|
-| `GET /health` | On Cloud Run, a caller with `roles/run.invoker` on the service (part 2 grants it to `airflow-vm-sa` only) or `roles/run.admin`, with its identity token | 200 `{"status":"ok","gemini_model":"<id>","critic":true\|false}` |
+| `GET /health` | On Cloud Run, a caller with `roles/run.invoker` on the service (part 2 grants it to `airflow-vm-sa` only), `roles/run.developer` (`ci-writer`, for the deploy's smoke test) or `roles/run.admin`, with its identity token | 200 `{"status":"ok","gemini_model":"<id>","critic":true\|false}` |
 | `POST /brief` | The same | 200 for every outcome, with the status in the body (below); 422 for a body that is not a request; 502 when the service has no Google credentials or the bucket cannot be read or written |
 
 `POST /brief` takes:
@@ -178,6 +179,27 @@ docker run --rm --network none agents:test python -m pytest tests --cov=agents -
 
 The second command exits non-zero below 70 percent line coverage. Run on 2026-12-06, every test passed and the run ended with `Required test coverage of 70% reached`. The package-version tests in `tests/test_lock.py` check the image's installed packages, so they pass only in the image, as Serving's do.
 
+## Deploy
+
+This needs our cloud. The workflow [`agent-deploy.yml`](../.github/workflows/agent-deploy.yml) runs [`scripts/deploy.py`](scripts/deploy.py) as `ci-writer`, which only `main` can use (ADR-030), so it cannot run on a pull request. It runs after each merge to `main` that changes what the image is built from (`Agents/` apart from this README and the tests, `docs/contracts/schemas`, `Model-Development/requirements.lock`) or the workflow itself, and from the Actions tab. The script:
+
+1. refuses uncommitted changes under `Agents`, `docs/contracts/schemas` and `Model-Development/requirements.lock`, and a `HEAD` that is not the tip of `origin/main`;
+2. builds the `runtime` stage, tagged `brt-agent:<the commit's first 12 characters>` in the `brt-images` repository of project 2 ([`deploy.csv`](deploy.csv));
+3. pushes it and reads its digest;
+4. points `brt-agent` at the image by digest with one Cloud Run Admin API PATCH of the container and the template labels (`git-commit`), the fields `agent.tf`'s `ignore_changes` lists, and waits until the new revision is ready;
+5. smoke-tests it: `GET /health` must answer `"status":"ok"` and `"critic":true`, then a dry run of `POST /brief` for the newest `forecasts/<date>.parquet` in the data bucket, with that forecast's own `data_version` and `model_version`. Gemini writes a text and the agent checks it, but no critic runs and nothing is written (ADR-044 decision 11), so `/health` is where the smoke test sees the critic: a revision without it would end every brief `no_critic`. The dry run passes only on the status `dry_run`.
+
+A run that passes ends with two lines like these (the tests' values):
+
+```text
+brt-agent: revision brt-agent-00002-xyz serves us-east1-docker.pkg.dev/boston-resilience-twin-p2/brt-images/brt-agent@sha256:<64 hex> (commit 0123456789ab), in place of <the image it replaced>
+smoke test: /health {"status": "ok", "gemini_model": "gemini-3.8-flash", "critic": true}; the dry run for 2026-11-26 passed after 1 Gemini call(s)
+```
+
+A run that fails exits 2 with one line naming the step, such as `deploy failed at step smoke: ...`. The new revision serves as soon as it is ready, because the service sends all its traffic to the latest revision (Terraform's setting), so a failed smoke test leaves the new revision serving. The failure's last line then names the digest of the image it replaced. **To put that image back**, run "Agent deploy" from the Actions tab on `main` with the digest as `image_digest`. The script deploys a digest only if an earlier revision of `brt-agent` ran it, and reuses that revision's `git-commit` label.
+
+A dry run costs about 1.3 cents of Gemini, and at most about 10 cents if it takes all three calls (ADR-044, "Consequences"). The images and their cost are in the runbook's [The agent service (#173)](../docs/runbook/project-2-terraform.md#the-agent-service-173).
+
 ## What it produces and where results live
 
 - **Briefs** at `gs://boston-resilience-twin-data/forecasts/<date>.brief.json`, beside the forecast they describe, in the [agent brief contract](../docs/contracts/agent-brief.md)'s format. The object's custom metadata holds `critic` (`pass`), `critic_checked_at_utc`, `gemini_model`, `model_calls` and `service_revision` (the Cloud Run revision, which names the image and so the code, prompt and settings that wrote it). A rerun of the same date overwrites it.
@@ -187,4 +209,4 @@ The second command exits non-zero below 70 percent line coverage. Run on 2026-12
   - It also holds `attempts`, one record per Gemini call: its number, its result (`passed`, `gemini_error`, `checks_failed`, `schema_failed`, `critic_failed` or `critic_crashed`), the failures, the tokens, the call's time and, when rejected, Gemini's text. So the first-call pass rate and the failures per check come straight from the logs.
   - A `brief_error` line means the service had no Google credentials or the bucket failed.
   - No log line holds a credential or the prompt.
-- **It writes nothing else.** It posts nothing to Slack: the evening run does that from the service's answer (part 3).
+- **It writes nothing else.** It posts nothing to Slack: the evening run's `evening_brief` task does that from the service's answer, and keeps the evening's count of Gemini calls (`Data-Pipeline/scripts/agent_brief.py`, part 3).

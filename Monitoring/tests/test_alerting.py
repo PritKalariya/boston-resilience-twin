@@ -238,7 +238,11 @@ def test_a_stopped_monitor_is_caught_by_absence_on_positives_and_freshness():
     assert "local.metric_filter.positives" in joined and "local.metric_filter.forecast_freshness_hours" in joined
     for condition in absent:
         duration = int(re.search(r'duration\s*=\s*"(\d+)s"', condition).group(1))
-        assert 120 <= duration <= 84600  # the API's floor and ceiling: 23h30m (Prit's apply on #171)
+        alignment = int(re.search(r'alignment_period\s*=\s*"(\d+)s"', condition).group(1))
+        # The API's limits, both found at Prit's applies on #171: an absence of 2 minutes to 23h30m, and a
+        # horizon (duration plus alignment period) of at most 25 hours.
+        assert 120 <= duration <= 84600
+        assert duration + alignment <= 90000
 
 
 @pytest.mark.parametrize("name", ["forecast_missing", "cloud_run_errors", "drift", "f1_decay"])
