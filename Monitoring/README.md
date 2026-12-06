@@ -1,21 +1,37 @@
 # Monitoring (#163, #169, ADR-037, ADR-045)
 
-The code of the monitor workflow, `.github/workflows/monitor.yml`. Each evening at 20:30 Boston (01:30 UTC) the workflow grades the forecasts, checks drift, decides whether to retrain and, when the decision says so, dispatches a retrain of `model.yml`. This component holds the part that makes the call; the workflow does the downloads, the GitHub calls and the Slack post around it. The operating steps are in [docs/runbook/monitoring.md](../docs/runbook/monitoring.md#monitor-workflow-163).
+The code of the monitor workflow, `.github/workflows/monitor.yml`. Each evening at 20:30 Boston (01:30 UTC) the workflow grades the forecasts, checks drift, decides whether to retrain and, when the decision says so, dispatches a retrain of `model.yml`. This component holds the part that makes the call; the workflow does the downloads, the GitHub calls and the Slack post around it. It first ran on main after #169 on 2026-12-05 (run `47503589007`). The operating steps are in [docs/runbook/monitoring.md](../docs/runbook/monitoring.md#monitor-workflow-163).
 
-## What it does today
+## What it does
 
-| Step | Module | Now | Replaced by |
-|---|---|---|---|
-| Inputs | `monitoring.inputs` | lists the DVC files grading and drift read and the model version that issued the newest forecast | stays |
-| Grade | `monitoring.grade` | grades every stored forecast against the latest manifest's final labels: the 7- and 30-day windows, the poverty-group fairness, `graded/<forecast_date>.parquet`; skips, lists in `skipped_forecasts` and warns about a forecast that carries another `data_version` than its evening's manifest (runbook, "A forecast whose manifest was replaced") | stays |
-| Drift | `monitoring.drift` | Evidently drift of the last 14 forecast dates against the same dates from 2024 on, the day-level inputs on one value per date; and of the probability, which the served model scores on the reference days after its train window; `drift.html` | stays |
-| Output | `monitoring.output` | `monitoring/<date>.json` (monitoring/v1), checked against its schema and rules | stays |
-| Metrics | `monitoring.metrics` | the Cloud Monitoring points of metric-names/v1, which the workflow posts to project 1; after a failed step, `forecast_freshness_hours` only (`--freshness-only`) | stays |
-| Decide | `retraining.decide` (#170, `Retraining-Controller/`, copied into this image) | the retraining rule on today's `monitoring/<date>.json` and the earlier ones: `monitoring/decisions/<date>.json` and `latest.json` | stays |
-| Plan the dispatch | `monitoring.dispatch` | dispatch or not, and why (below) | stays |
-| Slack | `monitoring.notify` | "Retraining triggered" on a dispatch, nothing on a quiet day, the failed step on a failure | stays |
+| Step | Module | What it does |
+|---|---|---|
+| Inputs | `monitoring.inputs` | lists the DVC files grading and drift read and the model version that issued the newest forecast |
+| Grade | `monitoring.grade` | grades every stored forecast against the latest manifest's final labels: the 7- and 30-day windows, the poverty-group fairness, `graded/<forecast_date>.parquet`; skips, lists in `skipped_forecasts` and warns about a forecast that carries another `data_version` than its evening's manifest (runbook, "A forecast whose manifest was replaced") |
+| Drift | `monitoring.drift` | Evidently drift of the last 14 forecast dates against the same dates from 2024 on, the day-level inputs on one value per date; and of the probability, which the served model scores on the reference days after its train window; `drift.html` |
+| Output | `monitoring.output` | `monitoring/<date>.json` (monitoring/v1), checked against its schema and rules |
+| Metrics | `monitoring.metrics` | the Cloud Monitoring points of metric-names/v1, which the workflow posts to project 1; after a failed step, `forecast_freshness_hours` only (`--freshness-only`) |
+| Decide | `retraining.decide` (#170, `Retraining-Controller/`, copied into this image) | the retraining rule on today's `monitoring/<date>.json` and the earlier ones: `monitoring/decisions/<date>.json` and `latest.json` |
+| Plan the dispatch | `monitoring.dispatch` | dispatch or not, and why (below) |
+| Slack | `monitoring.notify` | "Retraining triggered" on a dispatch, nothing on a quiet day, the failed step on a failure |
 
-Every module but `notify` reads a local copy of the data bucket's layout (`docs/contracts/README.md`, "Where files live") and checks each contract file it reads against its JSON Schema in `docs/contracts/schemas/`. They call no service, so the image runs them with no network; the workflow does the downloads, the uploads and the metric write on the runner. `monitoring.notify` runs on the runner, not in the image, reads only the plan, and posts to Slack. The choices behind grading and drift are in [ADR-045](../docs/decisions/ADR-045-live-grading-and-drift.md); #188 documents the steps.
+Every module but `notify` reads a local copy of the data bucket's layout (`docs/contracts/README.md`, "Where files live") and checks each contract file it reads against its JSON Schema in `docs/contracts/schemas/`. They call no service, so the image runs them with no network; the workflow does the downloads, the uploads and the metric write on the runner. `monitoring.notify` runs on the runner, not in the image, reads only the plan, and posts to Slack. The choices behind grading and drift are in [ADR-045](../docs/decisions/ADR-045-live-grading-and-drift.md), and the retraining rule in ADR-047 (`Retraining-Controller/README.md`).
+
+## What it produces and where it lives
+
+Each run writes for its Boston date `<date>`. A rerun of the same date replaces that date's files.
+
+| Output | Where | Read by |
+|---|---|---|
+| The monitoring output: both windows, fairness, drift (monitoring/v1, `docs/contracts/monitoring-output.md`) | `gs://boston-resilience-twin-data/monitoring/<date>.json` | the decide step, the evening brief (`Agents/`), the metric points |
+| The graded rows: the forecast's columns plus `label`, `outcome` and `labels_manifest`, one file per forecast date | `monitoring/graded/<forecast_date>.parquet` | people; nothing reads them in code |
+| The Evidently drift report | `monitoring/drift/<date>.html` | people (download it and open it in a browser) |
+| The retrain decision (retrain-decision/v1) | `monitoring/decisions/<date>.json` and `latest.json` | the dispatch rule, the `retrain_decision` metric |
+| The metric points (metric-names/v1) | Cloud Monitoring, project 1, `custom.googleapis.com/brt/*` | the dashboard and alert policies (runbook, "Alert policies and dashboard (#171)") |
+| The run's working folder: `inputs.json`, `grade.json`, `drift.json`, `timeseries.json`, `runs.json`, `plan.json` and the run's copies of the files above | the run's artifact `monitor-plan` | people: why the run did what it did |
+| A summary: dispatch or not and why, F1, the two gaps, the drift share | the run's job summary; Slack on a dispatch or a failure | people |
+
+All bucket paths are under `gs://boston-resilience-twin-data/`, in project 1. Until a forecast is due (labels final through its date), both windows count 0 and every metric is null with `insufficient data`: the first forecast is for 2026-12-05, and the 2026-12-06 output still graded nothing. The runbook's [Read the results](../docs/runbook/monitoring.md#read-the-results) shows how to read each one.
 
 ## The dispatch rule
 
@@ -67,4 +83,4 @@ docker build --target test -f Monitoring/Dockerfile -t brt-monitor:test .
 docker run --rm --network none brt-monitor:test python -m pytest tests --cov=monitoring --cov-fail-under=70 --cov-report=term-missing
 ```
 
-The runbook's [The plan on a laptop](../docs/runbook/monitoring.md#the-plan-on-a-laptop) runs the plan on D5's fixtures.
+The runbook runs two steps on a laptop: [Grade on a laptop](../docs/runbook/monitoring.md#grade-on-a-laptop), on a read-only copy of the real bucket, and [The plan on a laptop](../docs/runbook/monitoring.md#the-plan-on-a-laptop), on D5's fixtures. On main the workflow runs every step each evening, or by hand ([Run it by hand](../docs/runbook/monitoring.md#run-it-by-hand)).
