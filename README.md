@@ -99,7 +99,7 @@ The Cloud Monitoring dashboard after #171's apply, 2026-12-06 about 01:40 Boston
 
 ![Cloud Monitoring dashboard, 2026-12-06](https://github.com/user-attachments/assets/b6197f0d-8ea8-4036-ba63-dadac0b4b07f)
 
-Slack's evening summary, "Retraining triggered" and rollout messages: to come before the 2026-12-06 freeze, each dated.
+Slack's evening summary, "Retraining triggered" and rollout messages: to come, each dated.
 
 ### Known limitations
 
