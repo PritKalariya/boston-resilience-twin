@@ -37,7 +37,7 @@ All bucket paths are under `gs://boston-resilience-twin-data/`, in project 1. Un
 
 The metric points are read by a dashboard and five alert policies in project 1's Cloud Monitoring (ADR-008). They are not code in this folder: they are Terraform, in `Deployment/terraform/monitoring.tf` and `dashboard.json.tftpl`, applied by Prit with the rest of project 1. This image's tests read that Terraform (`tests/test_alerting.py`).
 
-**What it does.** Each policy watches one series and notifies Slack `#resilience-twin` and email when it opens and when it closes. Its notification names the likely cause and the first thing to check, and links its runbook section.
+**What it does.** Each policy watches one or two series and notifies Slack `#resilience-twin` and email when it opens and when it closes. Its notification names the likely cause and the first thing to check, and links its runbook section.
 
 | Policy | Opens when | Runbook |
 |---|---|---|
@@ -49,7 +49,7 @@ The metric points are read by a dashboard and five alert policies in project 1's
 
 The thresholds are Terraform variables with no default, copied from `Retraining-Controller/config/thresholds.yaml` (#170), except the Cloud Run ones, which Prit sets (#218).
 
-**How to run it.** Nothing to run each evening: the policies read each point as the monitor writes it. Changing the alerting means editing the Terraform in a PR and asking Prit to apply it ([Apply the alerting](../docs/runbook/monitoring.md#apply-the-alerting)). Each policy was fired and resolved once on 2026-12-06 ([Fire and resolve each alert once](../docs/runbook/monitoring.md#fire-and-resolve-each-alert-once)).
+**How to run it.** Nothing to run each evening: the policies read each point as it is written. Changing the alerting means editing the Terraform in a PR and asking Prit to apply it ([Apply the alerting](../docs/runbook/monitoring.md#apply-the-alerting)). Four of the five were fired and resolved once on 2026-12-06; `brt: monitor stopped` is not fired by hand, since it opens on its own after about 25 hours without points ([Fire and resolve each alert once](../docs/runbook/monitoring.md#fire-and-resolve-each-alert-once)).
 
 **What it produces and where it lives.**
 
