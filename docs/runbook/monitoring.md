@@ -2,7 +2,7 @@
 
 ## Monitor workflow (#163)
 
-`.github/workflows/monitor.yml` (ADR-037, decisions 4 and 5) runs each evening at 01:30 UTC, which is 20:30 in Boston through the winter: after the 18:05 evening run and the 20:00 missing-forecast check, on the same Boston date. It grades, checks drift, decides, and dispatches a retrain of `model.yml` when the decision says so. Its code is the `Monitoring/` component (`Monitoring/README.md`). It runs as `ci-writer` on main only (ADR-030), so it cannot run on a pull request. Until it runs on main, `Monitoring/tests/test_monitor_workflow.py` holds its shape and `Monitoring/tests/test_workflow_steps.py` runs the scripts of its download, fetch, upload, decision, metric-write, runs-list and dispatch steps against a fake `gcloud`, `gh` and `curl`.
+`.github/workflows/monitor.yml` (ADR-037, decisions 4 and 5) runs each evening at 01:30 UTC, which is 20:30 in Boston through the winter: after the 18:05 evening run and the 20:00 missing-forecast check, on the same Boston date. It grades, checks drift, decides, and dispatches a retrain of `model.yml` when the decision says so. Its code is the `Monitoring/` component (`Monitoring/README.md`). It runs as `ci-writer` on main only (ADR-030), so it cannot run on a pull request. It first ran on main after #169 on 2026-12-05 (run `47503589007`, every step green, the metric write included). On a pull request, `Monitoring/tests/test_monitor_workflow.py` holds its shape and `Monitoring/tests/test_workflow_steps.py` runs the scripts of its download, fetch, upload, decision, metric-write, runs-list and dispatch steps against a fake `gcloud`, `gh` and `curl`.
 
 **The steps.** Build the Monitoring image (before the Google auth, which writes a credentials file into the build context); authenticate as `ci-writer`; download every manifest and forecast file and every earlier `monitoring/<date>.json`; list and download the DVC files grading and drift read, and the served model with `Serving/scripts/deploy.py --dry-run --keep model`; grade, drift and write `monitoring/<date>.json` (#169, ADR-045); upload it with the graded rows and the drift report under `monitoring/`; decide (#170, `Retraining-Controller/README.md`: the rule writes `monitoring/decisions/<date>.json` and `latest.json`, or nothing when there is no monitoring output for today); upload today's decision, the dated file and then `latest.json`, and download every decision under `monitoring/decisions/`; build the metric points and write them to Cloud Monitoring in project 1 (these two also run after a failed step, once the forecasts are downloaded, and then write `forecast_freshness_hours` only, so a missed evening still shows; the run still fails); list `model.yml`'s recent runs on main; plan the dispatch; dispatch; write the job summary; upload the plan as the artifact `monitor-plan`; post to Slack. A file not in the bucket yet is fine (gcloud says `matched no objects`, which the step logs and passes); any other gcloud error fails the step. Before the first manifest and forecast file the monitor writes no output, no metric point and no decision. A `dry_run` uploads nothing (it plans with today's decision from the local copy), writes no metric and dispatches nothing.
 
@@ -19,7 +19,7 @@
 
 ### Run it by hand
 
-After the merge (`workflow_dispatch` works only from main):
+`workflow_dispatch` works only from main. With `gh` signed in:
 
 ```bash
 gh workflow run monitor.yml --ref main -f dry_run=true                                   # the plan and the job summary only: no dispatch, no Slack
@@ -38,7 +38,24 @@ The job summary says `retraining triggered` (or `would dispatch a retrain` on a 
 D=$(mktemp -d); gh run download <run id> -D "$D"; jq . "$D/monitor-plan/plan.json"
 ```
 
-`why` gives the reason in words, for example `the decision says no retrain`, `a model.yml run is in progress (<url>): retry tomorrow, or force it with a reason` or `inside the cooldown of an earlier retrain until <date>`. `runs.json` beside it is the run list the plan read.
+The artifact holds the run's whole working folder: besides `plan.json`, `inputs.json` (the files and model version used), `grade.json` (with `skipped_forecasts`), `drift.json`, `timeseries.json` (the metric points sent) and the run's copies of the files it uploaded. `why` gives the reason in words, for example `the decision says no retrain`, `a model.yml run is in progress (<url>): retry tomorrow, or force it with a reason` or `inside the cooldown of an earlier retrain until <date>`. `runs.json` beside it is the run list the plan read.
+
+### Read the results
+
+What each output is, and who reads it, is in `Monitoring/README.md` ("What it produces and where it lives"). With read access to the data bucket (project 1), from any folder:
+
+```bash
+gcloud storage ls gs://boston-resilience-twin-data/monitoring/ gs://boston-resilience-twin-data/monitoring/drift/
+gcloud storage cat gs://boston-resilience-twin-data/monitoring/<date>.json | jq '{date, model_version, f1_30d: .windows["30d"].f1, drift: .drift.share, drifted: .drift.drifted_features}'
+D=$(mktemp -d); gcloud storage cp gs://boston-resilience-twin-data/monitoring/drift/<date>.html "$D/" && open "$D/<date>.html"
+gcloud storage cat gs://boston-resilience-twin-data/monitoring/decisions/latest.json | jq .
+```
+
+- **The listing.** One `<date>.json` and one `drift/<date>.html` per evening that ran, the first `2026-12-05`. `graded/` and `decisions/` appear once there is something in them: graded rows from the first forecast that is due, a decision from the first run of the retraining rule (#170).
+- **The output.** On 2026-12-06 the second command printed model version `1`, F1 null with `insufficient data` (no forecast was due yet) and a drift share of `0.1935`, with six inputs drifted. A null value always comes with its reason.
+- **The drift report.** It is about 5 MB of HTML. `open` is macOS; elsewhere, open the file in a browser. `drift.json` in the run's artifact holds its results as numbers ([Read a run](#read-a-run)).
+- **The decision.** Before the first decision, gcloud fails with `matched no objects` and jq with a parse error.
+- **The metric points** are on the dashboard ([Alert policies and dashboard (#171)](#alert-policies-and-dashboard-171)), one point per metric per run.
 
 ### A forecast whose manifest was replaced
 
@@ -64,6 +81,21 @@ env -u SLACK_ALERT_WEBHOOK PYTHONPATH=Monitoring/src python3 -m monitoring.notif
 ```
 
 It prints the warning `SLACK_ALERT_WEBHOOK is empty` and the message it would have sent, starting `Retraining triggered`.
+
+### Grade on a laptop
+
+The "Grade" step on a read-only copy of the real bucket, in the image with no network. It needs read access to the data bucket and copies about 5 MB (2026-12-06): the manifests, the forecasts and the four DVC files `monitoring.inputs` lists. Drift also needs the served model from project 2, so it runs only in the workflow. In zsh, `path` is the shell's `PATH`, so the loop reads into `file`:
+
+```bash
+docker build -f Monitoring/Dockerfile --target runtime -t brt-monitor:local .
+B=$(mktemp -d); O=$(mktemp -d); mkdir -p "$B/manifests" "$B/forecasts"
+gcloud storage cp 'gs://boston-resilience-twin-data/manifests/*.json' "$B/manifests/" && gcloud storage cp 'gs://boston-resilience-twin-data/forecasts/*.parquet' "$B/forecasts/"
+docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$B:/data:ro" -v "$O:/out" brt-monitor:local python -m monitoring.inputs --bucket /data --out /out/inputs.json
+jq -r '.files[] | [.uri, .path] | @tsv' "$O/inputs.json" | while IFS=$'\t' read -r uri file; do mkdir -p "$B/$(dirname "$file")"; gcloud storage cp "$uri" "$B/$file"; done
+docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$B:/data:ro" -v "$O:/out" brt-monitor:local python -m monitoring.grade --bucket /data --today <date> --out /out
+```
+
+On 2026-12-06 the inputs step printed `inputs: 4 files, model version 1 (newest forecast 2026-12-06)`, and the grade printed `grade: 0 rows graded, labels final to 2026-12-02; 7d 2026-11-26 to 2026-12-02: 0 positives, 30d: 0 positives`, the same windows as that evening's `monitoring/2026-12-06.json`. `$O/grade.json` and `$O/graded/` hold what the step would upload. `--today` is the Boston date of the run to reproduce. The labels come from the copy's `manifests/latest.json`, so the result matches the run of the evening that manifest is from.
 
 ### The plan on a laptop
 
