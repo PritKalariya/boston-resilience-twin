@@ -4,11 +4,12 @@ The agent service of Boston Resilience Twin: each evening's brief for the person
 
 This page is for a teammate or grader who has the repository and may have no access to our Google Cloud projects. Every command below runs without them. The design and its reasons are in [ADR-044](../docs/decisions/ADR-044-response-agent-brief.md); the brief's format is the [agent brief contract](../docs/contracts/agent-brief.md).
 
-The service is built in three parts of #173: this component (the code, its tests and its CI job), then its Cloud Run service, account and deploy script in project 2, then the evening run's call to it. The critic is D20 (#174).
+The service is built in three parts of #173: this component (the code, its tests and its CI job), then its Cloud Run service, account and deploy script in project 2, then the evening run's call to it. The critic is D20 (#174), in this component: see [The critic](#the-critic).
 
 - [What it does](#what-it-does)
 - [Endpoints](#endpoints)
 - [How a brief is made](#how-a-brief-is-made)
+- [The critic](#the-critic)
 - [Settings](#settings)
 - [Run it locally without our cloud](#run-it-locally-without-our-cloud)
 - [Tests](#tests)
@@ -22,7 +23,7 @@ The service is built in three parts of #173: this component (the code, its tests
 - **It checks the text** (the agent's own checks, then the contract schema, then the critic), sends what failed back to Gemini, and tries again within the request's call budget.
 - **It stores** a brief that passes as `forecasts/<date>.brief.json`, beside the forecast, with the critic's result in the object's metadata. A brief that does not pass is never stored.
 
-Until the critic (D20) is installed, the service answers `no_critic`, calls Gemini zero times and stores nothing: no brief is published unchecked.
+Without the critic (`src/agents/critic.py`, D20) the service answers `no_critic`, calls Gemini zero times and stores nothing: no brief is published unchecked.
 
 ## Endpoints
 
@@ -86,7 +87,26 @@ The 200 body is `{"status", "forecast_date", "brief_uri", "text", "failures", "m
    - **The worst case** is three calls of up to 60 s plus 15 s of waits, about 3 minutes 15 seconds. That is inside part 2's 300-second request timeout.
    - **Some failures stop at once:** any other Gemini error, or a critic that crashes, since no other text can fix them.
 
-The critic is found at startup as `agents.critic` with a function `check(brief, read)`, where `read(uri)` returns a source file's bytes, and it returns a list of failures (empty means pass). D20 adds the module.
+The critic is found at startup as `agents.critic` with a function `check(brief, read)`, where `read(uri)` returns a source file's bytes, and it returns a list of failures (empty means pass). [The critic](#the-critic) says what it checks.
+
+## The critic
+
+`src/agents/critic.py` (D20, #174) is the last check before a brief is stored, and a deterministic one: no model is involved, so the same brief and files always get the same answer. The service runs it after the agent's own checks and the schema, and `/health` shows `"critic":true` when it is installed. It reads every file a claim cites, and the manifest that names the forecast rows file, through `read`. It shares no code with `inputs.py`, `brief.py` or `checks.py`, so a mistake in making a brief is not repeated in checking it. It checks the brief against the [agent brief contract](../docs/contracts/agent-brief.md):
+
+- **Every number matches its cited source exactly.**
+  - Each claim cites one of the contract's three files: the forecast file of the brief's date; a monitoring file dated on or before it; or the forecast rows file named by the manifest of the day before, whose sha256 must be the forecast's `data_version`. A claim on the forecast file or the forecast rows file names its row (the unit and the forecast date); a claim on a monitoring file names none. A file outside these is never read.
+  - The contract's rule for every claim: `value` is the source's value exactly; `display` is that value at the display's decimals (0.1873 shows as 0.19); and `display` stands in the text as a whole number (0.1 does not match inside 0.14). Claim ids are unique.
+  - Every number in the text is a claim's `display`, which the contract's v1 leaves to #174. Every association has a claim on the forecast rows file with its unit, input and value, and every `model_health` value has a claim on that metric's field of a monitoring file.
+- **The flagged neighborhoods match the forecast file.** `flagged` is the forecast's rows with `prediction` 1, most probable first and then by unit, with their probabilities. `data_version` and `model_version` are the forecast's. The text names every flagged neighborhood and no other, with names read longest first.
+- **No input is described as a cause.** A sentence that names an input (its column, or the number of a claim on the forecast rows file) or a neighborhood may use no cause word, apart from the phrase "not causes". The critic's cause words are `config/brief.csv`'s plus the other forms of the same verbs (drive, lead to, result in, trigger); a test fails when `brief.csv` gains a word the critic lacks. A cause word in a sentence that names neither passes, as in the contract's example: "Model health is not measured yet because no forecast has been graded." A brief with associations must also say they are associations, "not causes".
+
+It returns the failures as a list; an empty list is a pass. A failure about a claim begins with the claim's id, such as `c3`, which the service turns into the key Gemini wrote (`{f3}`) when it asks for a revision. A cited file that does not exist is a failure, and without the forecast file the critic checks nothing else. Any other storage error passes up, and the service answers 502.
+
+What it does not catch:
+
+- **A changed forecast rows file.** The critic does not hash it: the agent checks its md5 and size against the manifest when it builds the brief, and the DVC remote names each object by its md5.
+- **Null health while a monitoring file exists.** A brief whose three health metrics are null is not compared with the monitoring files: the critic is given a reader, not a listing, so it cannot tell that one exists.
+- **A cause word in a sentence that names no input or neighborhood,** such as "Because of this, ..." after a sentence about a gust. The agent's own checks refuse every cause word anywhere, so such a text does not reach the critic from this service.
 
 ## Settings
 
@@ -120,13 +140,13 @@ docker stop agents
 Expected:
 
 - The first `docker run` prints `agents: GEMINI_PROJECT is ''; set it to the project 2 id` and exits 2.
-- `/health` prints `{"status":"ok","gemini_model":"gemini-3.8-flash","critic":false}`.
+- `/health` prints `{"status":"ok","gemini_model":"gemini-3.8-flash","critic":true}`.
 - The `POST` prints `{"detail":"no credentials: DefaultCredentialsError"} 502` after a few seconds, while Google's auth library looks for credentials the container does not have.
 - `docker logs agents` (before the stop) holds one JSON line per request after uvicorn's startup lines, here `{"severity": "ERROR", "message": "brief 2026-11-26 failed: no credentials: DefaultCredentialsError", "event": "brief_error", "forecast_date": "2026-11-26", "service_revision": "local", "error": "no credentials: DefaultCredentialsError"}`.
 
 ## Tests
 
-The tests run in the `test` stage of the image, on the packages that ship, with no network, exactly as the Agents job of [`component-ci.yml`](../.github/workflows/component-ci.yml) runs them (the job is `agents` in [`ci.yml`](../.github/workflows/ci.yml)). They use the contract's fixtures, a fake bucket, a fake Gemini and a fake critic, and check each brief they publish against the schema and the contract's critic rules. The fake bucket holds the fixtures as one consistent evening: the fixture manifest gives the forecast rows file an md5 and a size its bytes do not have, so the tests store that file under its own md5 and rewrite the manifest's entry and the forecast's `data_version` to match.
+The tests run in the `test` stage of the image, on the packages that ship, with no network, exactly as the Agents job of [`component-ci.yml`](../.github/workflows/component-ci.yml) runs them (the job is `agents` in [`ci.yml`](../.github/workflows/ci.yml)). They use the contract's fixtures, a fake bucket, a fake Gemini, and a stand-in critic or the real one, and check each brief they publish against the schema and the contract's critic rules. The fake bucket holds the fixtures as one consistent evening: the fixture manifest gives the forecast rows file an md5 and a size its bytes do not have, so the tests store that file under its own md5 and rewrite the manifest's entry and the forecast's `data_version` to match.
 
 The offline eval set (`tests/scenarios.py`, run by `tests/test_scenarios.py`) builds five evenings in memory from the fixtures, by rewriting the forecast's threshold and picking a monitoring file:
 
@@ -142,6 +162,12 @@ For each evening, the tests check three things:
 - a text that follows every rule is published and keeps the schema and the contract's rules;
 - each typical model mistake is caught by its own check and no other. The mistakes are a preamble, a title, markdown, a list, a date, a cause word, a neighborhood that is not flagged (the example's East Boston included), a near-miss name (West Roxbury for Roxbury, South Boston for South Boston Waterfront) and a key left out.
 
+The critic's tests (`tests/test_critic.py`) check it on its own and inside the service:
+
+- the contract's example brief passes against the D5 files as they are, and so does a copy of it with model health measured;
+- one broken copy per failure kind fails with that failure and no other: each check in [The critic](#the-critic), a missing or unreadable file, and a brief out of shape;
+- the service finds this critic at startup and publishes through it, every evening of the eval set included, and a forecast replaced while Gemini writes is caught, so nothing is stored.
+
 From the repo root:
 
 ```bash
@@ -149,7 +175,7 @@ docker build --target test -f Agents/Dockerfile -t agents:test .
 docker run --rm --network none agents:test python -m pytest tests --cov=agents --cov-fail-under=70 --cov-report=term-missing
 ```
 
-The second command exits non-zero below 70 percent line coverage. Run on 2026-12-04, every test passed and the run ended with `Required test coverage of 70% reached`. The package-version tests in `tests/test_lock.py` check the image's installed packages, so they pass only in the image, as Serving's do.
+The second command exits non-zero below 70 percent line coverage. Run on 2026-12-05, every test passed and the run ended with `Required test coverage of 70% reached`. The package-version tests in `tests/test_lock.py` check the image's installed packages, so they pass only in the image, as Serving's do.
 
 ## What it produces and where results live
 
