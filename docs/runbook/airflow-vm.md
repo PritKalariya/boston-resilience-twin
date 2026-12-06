@@ -387,7 +387,7 @@ Timed on the VM in the evening runs of #162. Each started from the `Data-Pipelin
 - `scheduled__2026-12-04T23:05:00+00:00`, the first to fetch the bulletins: 54 min 20 s, from 23:06:33 to 00:00:53 UTC, with the forecast published at 23:52:25 (18:52 Boston). `ingest_alert_history`'s first try failed after 15 s on a connection reset, and its retry, about 7 minutes later, fetched the bulletins in 14 min 10 s.
 - `scheduled__2026-12-05T23:05:00+00:00`: 32 min 07 s, from 23:05:00 to 23:37:07 UTC, with the forecast published at 23:28:48 (18:28 Boston). `ingest_alert_history` fetched only the new bulletins, in 7 s.
 
-In both, `validate_processed` and `forecast_rows` ran side by side. Since ADR-048 they share the `heavy_memory` pool, so the forecast also waits for `validate_processed`, which took 3 min 54 s on 2026-12-05 and 5 min 42 s on 2026-12-04.
+In both, `validate_processed` and `forecast_rows` ran side by side, and `write_manifest`, which waits for both, started when the longer one ended. Since ADR-048 they share the `heavy_memory` pool and run one after the other, so the forecast lands later by the shorter one's run time. On both evenings that was `validate_processed`: 5 min 42 s on 2026-12-04 and 3 min 54 s on 2026-12-05, against 8 min 17 s and 5 min 07 s for `forecast_rows`.
 
 ### Troubleshooting
 

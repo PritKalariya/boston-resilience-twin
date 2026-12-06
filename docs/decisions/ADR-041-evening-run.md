@@ -121,7 +121,7 @@ What #162 has to settle:
 - **Timing.**
   - Every evening is a full build, 26 to 50 minutes on the VM (runbook, "Run a DAG from the CLI"), so the forecast lands around 18:35 to 19:05. The 20:00 check leaves about an hour of margin, or more than half an hour with scoring's worst case of about 17.5 minutes of retries.
 
-    Note (2026-12-05): timed on the VM, the build took 54 min 20 s on 2026-12-04, the first to fetch the bulletins, with the forecast at 18:52 Boston, and 32 min 07 s on 2026-12-05, with the forecast at 18:28. ADR-048's pool puts about 4 to 6 more minutes before the forecast.
+    Note (2026-12-05): timed on the VM, the build took 54 min 20 s on 2026-12-04, the first to fetch the bulletins, with the forecast at 18:52 Boston, and 32 min 07 s on 2026-12-05, with the forecast at 18:28. ADR-048's pool runs `validate_processed` and `forecast_rows` one after the other instead of side by side, so the forecast lands later by the shorter one's run time: `validate_processed`'s on both evenings, about 4 to 6 minutes.
   - The first live evening's memory low, recorded against ADR-031's 450 MiB line in #162 part 3, decides whether `validate_processed` joins `heavy_memory` too.
 
     Note (2026-12-05): it joins. The lows were 340 MiB on 2026-12-04 and 319 MiB on the re-run of 2026-12-05, both while `validate_processed` and `forecast_rows` ran side by side (ADR-048, decision 3).
