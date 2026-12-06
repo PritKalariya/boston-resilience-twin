@@ -11,11 +11,11 @@ The code of the monitor workflow, `.github/workflows/monitor.yml`. Each evening 
 | Drift | `monitoring.drift` | Evidently drift of the last 14 forecast dates against the same dates from 2024 on, the day-level inputs on one value per date; and of the probability, which the served model scores on the reference days after its train window; `drift.html` | stays |
 | Output | `monitoring.output` | `monitoring/<date>.json` (monitoring/v1), checked against its schema and rules | stays |
 | Metrics | `monitoring.metrics` | the Cloud Monitoring points of metric-names/v1, which the workflow posts to project 1; after a failed step, `forecast_freshness_hours` only (`--freshness-only`) | stays |
-| Decide | `monitoring.stubs decide` | reads today's `monitoring/<date>.json` and `monitoring/decisions/latest.json`, writes nothing | #170: `monitoring/decisions/<date>.json` and `latest.json` |
+| Decide | `retraining.decide` (#170, `Retraining-Controller/`, copied into this image) | the retraining rule on today's `monitoring/<date>.json` and the earlier ones: `monitoring/decisions/<date>.json` and `latest.json` | stays |
 | Plan the dispatch | `monitoring.dispatch` | dispatch or not, and why (below) | stays |
 | Slack | `monitoring.notify` | "Retraining triggered" on a dispatch, nothing on a quiet day, the failed step on a failure | stays |
 
-Every module but `notify` reads a local copy of the data bucket's layout (`docs/contracts/README.md`, "Where files live") and checks each contract file it reads against its JSON Schema in `docs/contracts/schemas/`. They call no service, so the image runs them with no network; the workflow does the downloads, the uploads and the metric write on the runner. `monitoring.notify` runs on the runner, not in the image, reads only the plan, and posts to Slack. The decide stub writes nothing, so the workflow never puts a made-up decision in the bucket. The choices behind grading and drift are in [ADR-045](../docs/decisions/ADR-045-live-grading-and-drift.md); #188 documents the steps.
+Every module but `notify` reads a local copy of the data bucket's layout (`docs/contracts/README.md`, "Where files live") and checks each contract file it reads against its JSON Schema in `docs/contracts/schemas/`. They call no service, so the image runs them with no network; the workflow does the downloads, the uploads and the metric write on the runner. `monitoring.notify` runs on the runner, not in the image, reads only the plan, and posts to Slack. The choices behind grading and drift are in [ADR-045](../docs/decisions/ADR-045-live-grading-and-drift.md); #188 documents the steps.
 
 ## The dispatch rule
 
@@ -42,14 +42,15 @@ Exit codes: 0 the plan was written, 2 a contract file that does not match its sc
 ## Layout
 
 ```
-Dockerfile                runtime stage (ships: packages, schemas, metric-names.json, the feature catalog and poverty groups, src/)
+Dockerfile                runtime stage (ships: packages, schemas, metric-names.json, the feature catalog and poverty groups, src/,
+                          and #170's src/retraining and thresholds.yaml for the decide step)
                           and test stage (adds jq, fixtures, the three workflow files, tests/)
 Dockerfile.dockerignore   the build context is the repo root, minus what the Dockerfile does not copy
 requirements.txt          Evidently, Fairlearn, scikit-learn, LightGBM, jsonschema and what they need, pinned; installed
                           with -c Model-Development/requirements.lock
 requirements-test.txt     pytest, pytest-cov, PyYAML
 src/monitoring/           contracts.py, data.py, inputs.py, grade.py, model.py, drift.py, output.py, metrics.py,
-                          dispatch.py, stubs.py, notify.py
+                          dispatch.py, notify.py
 tests/                    each module (builders.py makes a synthetic bucket and model), checks on monitor.yml and
                           model.yml, and monitor.yml's step scripts run against a fake gcloud, gh and curl
                           (test_workflow_steps.py)

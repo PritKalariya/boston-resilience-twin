@@ -1,0 +1,22 @@
+# Build context for Retraining-Controller/Dockerfile: the repository root, minus everything it does not copy.
+*
+!Retraining-Controller/requirements.txt
+!Retraining-Controller/requirements-test.txt
+!Retraining-Controller/config/thresholds.yaml
+!Retraining-Controller/src
+!Retraining-Controller/tests
+!Monitoring/requirements.txt
+!Monitoring/src
+!Model-Development/requirements.lock
+!Model-Development/config/poverty_groups.csv
+!Data-Pipeline/config/feature_catalog.csv
+!docs/contracts/schemas
+!docs/contracts/fixtures/metrics/metric-names.json
+!docs/contracts/fixtures/monitoring
+!docs/contracts/fixtures/manifests
+!.github/workflows/monitor.yml
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.gitkeep
+**/gha-creds-*.json
