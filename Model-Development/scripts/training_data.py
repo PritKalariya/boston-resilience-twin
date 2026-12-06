@@ -13,7 +13,8 @@ last_final_label_date, the newest day with final labels: test is the last rollin
 to it, validation the rolling_validation_days days before, and train every day from train_start
 before that. The newer days, whose labels are still provisional, fall in no split. A rolling run
 whose labels end before the manifest's last final label day fails, since test would end early. A run
-from the git dvc.lock always keeps the fixed dates.
+from the git dvc.lock always keeps the fixed dates. The data version a run records is the manifest's
+sha256 when it was given one, whose files it trains on (#167), and the git dvc.lock's otherwise.
 
 Validation and test take their weather from the day-before forecast (ADR-003). A day of theirs with
 no forecast, one missing any of forecast_inputs, cannot be forecast live either, so its rows are not
@@ -30,6 +31,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -58,6 +60,8 @@ SETTING_NAMES = (*PATH_SETTINGS, *DATE_SETTINGS, "split_policy", "rolling_test_d
 # day with final labels is at least this many days before the evening the data was built for.
 MANIFEST_CONTRACT = "manifest/v1"
 MANIFEST_FINAL_AT_LEAST_DAYS = 2
+MANIFEST_FILES = ("labels", "features")  # the entries a run trains on, the settings of the same names
+MANIFEST_MD5 = re.compile(r"[0-9a-f]{32}")  # DVC's md5, the rule .github/scripts/pull_training_data.py applies too
 
 
 class SettingsError(ValueError):
@@ -76,7 +80,7 @@ class Settings:
     mlflow_store: Path  # mlflow_runs.py: the local MLflow store when MLFLOW_TRACKING_URI is unset
     splits: dict[str, tuple[pd.Timestamp, pd.Timestamp]]  # split -> (first day, last day), both inclusive
     split_policy: str  # the policy splits follow: fixed (training.csv's dates) or rolling (the manifest's, #168)
-    manifest: dict | None  # the data manifest the run was given: as_of, last_final_label_date, sha256; or None
+    manifest: dict | None  # the data manifest the run was given: as_of, last_final_label_date, sha256, files; or None
     down_weight_years: tuple[int, ...]
     down_weight: float
     inner_fold_years: tuple[int, ...]  # inner_folds.py: the train years a candidate picks its own settings on
@@ -143,10 +147,11 @@ def _train_years(name: str, value: str, train: tuple[pd.Timestamp, pd.Timestamp]
 
 
 def read_manifest(path: str | Path) -> dict:
-    """What a data manifest (docs/contracts/data-manifest.md) says about the windows: as_of and
-    last_final_label_date, checked by the contract's rules, and the sha256 of its bytes for the record.
-    Only the dates are read: D13 (#167) pulls the files it names, checks their md5 and sets the data version.
-    Fails, naming the problem, on a file that is not a manifest/v1 manifest or a date that breaks the rules."""
+    """What a data manifest (docs/contracts/data-manifest.md) says about a run: as_of and
+    last_final_label_date, checked by the contract's rules, the md5 and size of the labels and features
+    it names (files), and the sha256 of its bytes, the run's data version (#167).
+    Fails, naming the problem, on a file that is not a manifest/v1 manifest, a date that breaks the rules
+    or a labels or features entry without its md5 and size."""
     path = Path(path)
     try:
         raw = path.read_bytes()
@@ -160,8 +165,17 @@ def read_manifest(path: str | Path) -> dict:
     if last_final > as_of - pd.Timedelta(days=MANIFEST_FINAL_AT_LEAST_DAYS):
         raise SettingsError(f"{path.name}: last_final_label_date {last_final.date()} must be at least "
                             f"{MANIFEST_FINAL_AT_LEAST_DAYS} days before as_of {as_of.date()}")
+    files = {}
+    for name in MANIFEST_FILES:
+        entry = (data.get("files") or {}).get(name) or {}
+        md5, size = entry.get("md5"), entry.get("size_bytes")
+        if (not isinstance(md5, str) or not MANIFEST_MD5.fullmatch(md5) or not isinstance(size, int)
+                or isinstance(size, bool) or size <= 0):
+            raise SettingsError(f"{path.name}: files.{name} needs an md5 of 32 lowercase hex and a positive "
+                                f"size_bytes, got {md5!r} and {size!r}")
+        files[name] = {"md5": md5, "size_bytes": size}
     return {"as_of": as_of.date().isoformat(), "last_final_label_date": last_final.date().isoformat(),
-            "sha256": "sha256:" + hashlib.sha256(raw).hexdigest()}
+            "sha256": "sha256:" + hashlib.sha256(raw).hexdigest(), "files": files}
 
 
 def rolling_windows(train_start: pd.Timestamp, last_final: pd.Timestamp, test_days: int,
@@ -360,6 +374,12 @@ def data_version(dvc_lock: str | Path) -> str:
     checkout (core.autocrlf) and a Linux one give the same version for the same lock."""
     text = Path(dvc_lock).read_bytes().replace(b"\r\n", b"\n")
     return "sha256:" + hashlib.sha256(text).hexdigest()
+
+
+def run_data_version(settings: Settings) -> str:
+    """The data version a run records: the sha256 of the data manifest it was given, whose labels and
+    features it trains on (#167), or without one the git dvc.lock's (data_version)."""
+    return settings.manifest["sha256"] if settings.manifest else data_version(settings.dvc_lock)
 
 
 def _keyed(frame: pd.DataFrame, columns: list[str], name: str) -> pd.DataFrame:

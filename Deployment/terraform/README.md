@@ -1,8 +1,8 @@
 # Project 1 infrastructure (Terraform)
 
 Provisions the Project 1 half of the Boston Resilience Twin (ADR-009): the Airflow
-VM, the data bucket (raw data and DVC remote), a VM service account, nine empty
-Secret Manager slots (three API keys, five Airflow secrets, the Slack webhook), and team IAM. Scoped to project boston-resilience-twin, region
+VM, the data bucket (raw data and DVC remote), a VM service account, ten empty
+Secret Manager slots (three API keys, five Airflow secrets, the Slack webhook, the alert policies' Slack token), team IAM, and the Cloud Monitoring dashboard and alert policies (#171, `monitoring.tf`). Scoped to project boston-resilience-twin, region
 us-east1. State lives in gs://boston-resilience-twin-tfstate, created by hand and
 never destroyed by Terraform.
 
