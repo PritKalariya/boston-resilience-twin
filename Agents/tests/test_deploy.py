@@ -242,6 +242,21 @@ def test_a_dry_run_that_does_not_pass_fails_the_deploy(capsys):
             "no claim holds") in err
 
 
+@pytest.mark.parametrize("health", [
+    {"status": "ok", "gemini_model": "gemini-3.8-flash", "critic": False},
+    {"status": "ok", "gemini_model": "gemini-3.8-flash"},  # an image from before the critic
+    {"status": "ok", "gemini_model": "gemini-3.8-flash", "critic": "true"},
+])
+def test_a_revision_without_the_critic_fails_the_smoke_test_before_the_dry_run(capsys, health):
+    result = deploy_run(agent=FakeAgent(health=health))
+    assert result.code == 2
+    err = capsys.readouterr().err
+    assert (f"deploy failed at step smoke: /health answered {json.dumps(health)}: without the critic every "
+            "brief ends no_critic and nothing is published") in err
+    assert f"run the Agent deploy workflow with image_digest {OLD_DIGEST}" in err
+    assert [call["url"] for call in result.agent.calls] == [f"{URL}/health"]
+
+
 def test_a_refused_health_check_fails_the_deploy(capsys):
     result = deploy_run(agent=FakeAgent(status_code=403, health={"error": "Forbidden"}))
     assert result.code == 2

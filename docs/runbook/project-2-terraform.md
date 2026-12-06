@@ -196,7 +196,9 @@ Until a deploy puts the agent's image on it, the service runs the placeholder im
 It needs no apply: `ci-writer` already pushes to `brt-images`, holds `roles/run.developer` (which calls the
 service too) and may act as `brt-agent`. The new revision serves as soon as it is ready. To put back the image a
 deploy replaced, run "Agent deploy" from the Actions tab on `main` with the digest that the run's last line
-names as `image_digest`.
+names as `image_digest`. A run that fails at step `tree` with "is not the tip of origin main" started before a
+newer merge to `main`; if that merge did not change the image, no later run follows, so run "Agent deploy" again
+from the Actions tab on `main`.
 
 **Cost** (ADR-044, "Consequences"):
 

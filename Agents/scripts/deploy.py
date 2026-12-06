@@ -6,8 +6,9 @@
 Steps: (1) refuse a tree with uncommitted changes under what the image copies, and a HEAD that is not the tip of
 origin/main, (2) docker build the runtime stage, tagged with the commit, (3) docker push and read the digest,
 (4) point brt-agent at the image by digest and wait until its new revision is ready, (5) the smoke test: GET
-/health, then a dry run of POST /brief for the newest forecast in the data bucket. A dry run calls Gemini and
-checks its text, but runs no critic and writes nothing (ADR-044 decision 11).
+/health, which must show the critic installed, then a dry run of POST /brief for the newest forecast in the
+data bucket. A dry run calls Gemini and checks its text, but runs no critic and writes nothing (ADR-044
+decision 11), so /health is where the deploy sees the critic.
 
 The new revision serves as soon as it is ready: brt-agent's traffic is Terraform's, all of it to the latest
 revision (agent.tf), so a failed smoke test leaves the new revision serving. A rollback puts an earlier image
@@ -411,11 +412,14 @@ def call_service(http, method: str, url: str, token: str, timeout: int, **kwargs
 
 
 def smoke(http, bucket, settings: Settings, url: str, token: str) -> dict:
-    """GET /health, then a dry run of the brief for the newest forecast, with the forecast's own data_version and
-    model_version, as the evening run sends them."""
+    """GET /health, which must show the critic installed, then a dry run of the brief for the newest forecast,
+    with the forecast's own data_version and model_version, as the evening run sends them."""
     health = call_service(http, "GET", f"{url}/health", token, REQUEST_TIMEOUT_SECONDS)
     if health.get("status") != "ok":
         raise DeployError("smoke", f"/health answered {json.dumps(health)}")
+    if health.get("critic") is not True:  # the dry run skips the critic, so this is the one place to see it
+        raise DeployError("smoke", f"/health answered {json.dumps(health)}: without the critic every brief ends "
+                                   "no_critic and nothing is published")
     try:
         day = newest_forecast(bucket)
         forecast = read_forecast(bucket, day)

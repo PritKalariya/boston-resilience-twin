@@ -187,7 +187,7 @@ This needs our cloud. The workflow [`agent-deploy.yml`](../.github/workflows/age
 2. builds the `runtime` stage, tagged `brt-agent:<the commit's first 12 characters>` in the `brt-images` repository of project 2 ([`deploy.csv`](deploy.csv));
 3. pushes it and reads its digest;
 4. points `brt-agent` at the image by digest with one Cloud Run Admin API PATCH of the container and the template labels (`git-commit`), the fields `agent.tf`'s `ignore_changes` lists, and waits until the new revision is ready;
-5. smoke-tests it: `GET /health`, then a dry run of `POST /brief` for the newest `forecasts/<date>.parquet` in the data bucket, with that forecast's own `data_version` and `model_version`. Gemini writes a text and the agent checks it, but no critic runs and nothing is written (ADR-044 decision 11). It passes only on the status `dry_run`.
+5. smoke-tests it: `GET /health` must answer `"status":"ok"` and `"critic":true`, then a dry run of `POST /brief` for the newest `forecasts/<date>.parquet` in the data bucket, with that forecast's own `data_version` and `model_version`. Gemini writes a text and the agent checks it, but no critic runs and nothing is written (ADR-044 decision 11), so `/health` is where the smoke test sees the critic: a revision without it would end every brief `no_critic`. The dry run passes only on the status `dry_run`.
 
 A run that passes ends with two lines like these (the tests' values):
 

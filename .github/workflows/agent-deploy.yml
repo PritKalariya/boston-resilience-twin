@@ -1,6 +1,7 @@
 # Deploy the agent service (#173, ADR-044 decision 11): build the image from this commit, push it, put it on
-# brt-agent by digest, and smoke-test it with a dry run of the newest forecast's brief (Gemini writes a text and
-# the agent checks it; no critic runs and nothing is written). Agents/scripts/deploy.py does every step.
+# brt-agent by digest, and smoke-test it: /health must show the critic installed, then a dry run of the newest
+# forecast's brief (Gemini writes a text and the agent checks it; no critic runs and nothing is written).
+# Agents/scripts/deploy.py does every step.
 #
 # brt-agent's traffic is Terraform's, all of it to the latest revision (agent.tf), so the new revision serves as
 # soon as it is ready, and a failed smoke test leaves it serving. The failure's last line names the digest of the
