@@ -281,19 +281,18 @@ docker compose exec airflow-scheduler airflow tasks states-for-dag-run daily_pip
 
 On 2026-12-02 the run `evening-2026-12-02`, triggered at 21:37 Boston in the local stack on main at e15e283 (before #162's three tasks), ended with every task `success` (`states-for-dag-run`, rechecked on 2026-12-06). In the local stack `push_data` skips, since compose mounts no Google credentials, and the data stays in the local DVC cache. `forecast_rows` wrote the 24 rows for 2026-12-03.
 
-**Or run it by hand**, between 18:00 and midnight Boston, from the repo root with the venv active. `.env` reaches only the containers and the scripts read the keys from the environment (`credentials.py`), so the first two lines put the as-of date and the two keys in the shell. `dvc repro --force` then runs the full build for that date, the downloads included, and the last four lines are the evening steps:
+**Or run it by hand**, between 18:00 and midnight Boston, from the repo root with the venv active. `.env` reaches only the containers and the scripts read the keys from the environment (`credentials.py`), so the first two lines put the as-of date and the two keys in the shell. With the data for that date built as [DVC and reproducibility](#dvc-and-reproducibility) shows, the last four lines are the evening steps:
 
 ```bash
 export BRT_AS_OF=$(TZ=America/New_York date +%F)
 eval "$(grep -E '^(NOAA_CDO_TOKEN|NWS_USER_AGENT)=' .env)" && export NOAA_CDO_TOKEN NWS_USER_AGENT
-(cd Data-Pipeline && dvc repro --force)
 python Data-Pipeline/scripts/pipeline_steps.py ingest_nws_alerts
 python Data-Pipeline/scripts/alert_history.py --raw-dir Data-Pipeline/data/raw/nws_alerts --state-dir Data-Pipeline/data/state/nws_alerts --map docs/data/alert-map.csv --out Data-Pipeline/data/interim/nws_alerts.parquet --download --as-of $BRT_AS_OF --check-nws Data-Pipeline/data/raw/weather/nws_alerts --settings Data-Pipeline/config/labels_features.csv
 python Data-Pipeline/scripts/open_meteo.py --config Data-Pipeline/config/open_meteo.csv --raw-dir Data-Pipeline/data/raw/open_meteo --state-dir Data-Pipeline/data/state/open_meteo --attribution Data-Pipeline/data/state/open_meteo/open-meteo.csv --as-of $BRT_AS_OF --evening
 python Data-Pipeline/scripts/forecast_rows.py --as-of $BRT_AS_OF
 ```
 
-`pipeline_steps.py` never runs a step as an evening run, so the last three are the scripts with the arguments the evening tasks pass. `dvc repro` updates `Data-Pipeline/dvc.lock` in your working copy; keep the committed one with `git checkout Data-Pipeline/dvc.lock` ([DVC and reproducibility](#dvc-and-reproducibility)). On 2026-12-02 at 21:37, the as-of export and the last four lines, run on a separate copy of the data after that evening's Airflow build, wrote a `features.parquet` equal to the Airflow run's, value for value. The key export and `dvc repro --force` came in with #208's review and have not been run with the rest as one block; the export alone, run on 2026-12-06, set both keys. It needs each value quoted when it has a space, as `.env.example` shows for `NWS_USER_AGENT`.
+`pipeline_steps.py` never runs a step as an evening run, so the last three are the scripts with the arguments the evening tasks pass. `dvc repro` updates `Data-Pipeline/dvc.lock` in your working copy; keep the committed one with `git checkout Data-Pipeline/dvc.lock` ([DVC and reproducibility](#dvc-and-reproducibility)). On 2026-12-02 at 21:37, the as-of export and the last four lines, run on a separate copy of the data after that evening's Airflow build, wrote a `features.parquet` equal to the Airflow run's, value for value. The key export came in with #208's review; run on 2026-12-06, it set both keys. It needs each value quoted when it has a space, as `.env.example` shows for `NWS_USER_AGENT`.
 
 **What it produces**, under `Data-Pipeline/data/`, gitignored and outside DVC:
 
