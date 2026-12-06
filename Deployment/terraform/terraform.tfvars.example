@@ -24,3 +24,27 @@ vm_admins = [
   "user:member-one@northeastern.edu",
   "user:member-two@northeastern.edu",
 ]
+
+# Alert policies (#171). Email recipients of every alert.
+alert_emails = [
+  "member-one@northeastern.edu",
+]
+
+# Null until the slack-monitoring-token secret has a version (runbook,
+# "Alert policies and dashboard (#171)"); then the channel, for example "#brt-alerts",
+# and the Slack workspace's name. The token itself never goes in this file: export
+# TF_VAR_slack_auth_token for each plan and apply. Bump slack_auth_token_version
+# after a new version of the secret.
+slack_channel_name       = null
+slack_team_name          = null
+slack_auth_token_version = 1
+
+# Alert thresholds. No defaults: the plan stops until they are set. The values
+# below are placeholders, not thresholds.
+# From #170's Retraining-Controller/config/thresholds.yaml:
+drift_share_alert_threshold = 0.0 # alerts.drift_share
+f1_decay_alert_threshold    = 0.0 # the champion's validation.f1 minus f1_decay.margin
+f1_decay_min_positives      = 0   # f1_decay.min_positives
+# Not #170's: set by Prit, who owns serving (#218).
+cloud_run_error_rate_alert_threshold = 0.0
+cloud_run_min_requests               = 0

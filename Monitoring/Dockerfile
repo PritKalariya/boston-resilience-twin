@@ -65,6 +65,9 @@ COPY docs/contracts/fixtures/forecast-rows /app/contracts/fixtures/forecast-rows
 # The workflow tests check monitor.yml, the dispatch inputs it sends to model.yml, and that it sets up Python as
 # deploy.yml does.
 COPY .github/workflows/monitor.yml .github/workflows/model.yml .github/workflows/deploy.yml /app/.github/workflows/
+# The alerting tests (#171) read the dashboard and alert policies' Terraform and the runbook sections they link.
+COPY Deployment/terraform/monitoring.tf Deployment/terraform/variables.tf Deployment/terraform/secrets.tf Deployment/terraform/dashboard.json.tftpl /app/terraform/
+COPY docs/runbook/monitoring.md /app/runbook/monitoring.md
 COPY Monitoring/tests /app/tests
 # Only here does the user own /app, so pytest and coverage can write their files there.
 RUN chown app:app /app

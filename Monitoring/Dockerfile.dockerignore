@@ -17,6 +17,11 @@
 !.github/workflows/monitor.yml
 !.github/workflows/model.yml
 !.github/workflows/deploy.yml
+!Deployment/terraform/monitoring.tf
+!Deployment/terraform/variables.tf
+!Deployment/terraform/secrets.tf
+!Deployment/terraform/dashboard.json.tftpl
+!docs/runbook/monitoring.md
 **/__pycache__
 **/*.pyc
 **/.pytest_cache
