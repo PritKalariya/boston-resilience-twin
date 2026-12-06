@@ -14,7 +14,7 @@ A day's decision (`docs/contracts/retrain-decision.md`) says retrain for any of 
 
 A null metric gives no reason. A retrain opens a cooldown of `cooldown_days`: the decision's `cooldown_until`, which the dispatch rule (`Monitoring/src/monitoring/dispatch.py`) reads, with its other checks (one dispatch a decision date, none while a `model.yml` run is in progress, a forced retrain skips both).
 
-The thresholds are frozen in [config/thresholds.yaml](config/thresholds.yaml). Each decision carries the sha256 of that file's bytes, so a decision names the thresholds it used. The file's `alerts` section holds the alert policies' copies (#171).
+The thresholds are frozen in [config/thresholds.yaml](config/thresholds.yaml). Each decision carries the sha256 of that file's bytes, so a decision names the thresholds it used. The file's `alerts` section holds the drift alert's line (#171); the F1 alert's floor is derived from `f1_decay`, and the Cloud Run alert's thresholds are set on #218.
 
 ## The decide step
 

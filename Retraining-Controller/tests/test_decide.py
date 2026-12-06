@@ -68,3 +68,9 @@ def test_main_exits_2_on_a_broken_thresholds_file(bucket, tmp_path, thresholds_f
     thresholds_file.write_text("drift: 1\n", encoding="utf-8")
     code = decide.main(["--bucket", str(bucket), "--today", "2026-12-03", "--out", str(tmp_path / "out")])
     assert code == 2
+
+
+def test_main_exits_2_without_a_thresholds_file(bucket, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("RETRAINING_THRESHOLDS", str(tmp_path / "missing.yaml"))
+    code = decide.main(["--bucket", str(bucket), "--today", "2026-12-03", "--out", str(tmp_path / "out")])
+    assert code == 2 and "decide failed" in capsys.readouterr().err

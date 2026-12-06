@@ -82,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
         today = date.fromisoformat(args.today)
         print(decide(Path(args.bucket), today, Path(args.model) if args.model else None, Path(args.out),
                      thresholds.load()))
-    except (ValueError, ContractError) as exc:
+    except (FileNotFoundError, ValueError, ContractError) as exc:
         print(f"decide failed: {exc}", file=sys.stderr)
         return 2
     return 0
