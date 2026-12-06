@@ -82,6 +82,16 @@ resource "google_monitoring_monitored_project" "project_2" {
   depends_on = [google_project_service.project_1]
 }
 
+# The link returns before the metrics scope sees project 2: the first apply created cloud_run_errors seconds
+# after it and failed ("'boston-resilience-twin-p2' does not match any project or resource container monitored
+# by the account"); a retry 2 minutes later worked (Prit's apply on #171). A fresh setup waits that long once.
+# The wait runs only when the link is created, not on later applies.
+resource "time_sleep" "metrics_scope_link" {
+  create_duration = "120s"
+
+  depends_on = [google_monitoring_monitored_project.project_2]
+}
+
 # --- Notification channels ---------------------------------------------------
 
 resource "google_monitoring_notification_channel" "email" {
@@ -190,8 +200,9 @@ resource "google_monitoring_alert_policy" "forecast_missing" {
 }
 
 # metric-names.md: positives is always written by a run that graded, forecast_freshness_hours by every run once
-# a forecast exists, so their absence means the monitor stopped. An absent condition holds for at most 24
-# hours; over a 2-hour window it fires about 26 hours after the last point, so a run that starts late does not
+# a forecast exists, so their absence means the monitor stopped. The API takes an absence duration of at most
+# 23h30m ("Durations longer than 23h30m are not supported", Prit's apply on #171); over a 2-hour window it
+# fires about 25.5 hours after the last point, so a run that GitHub starts up to about 1.5 hours late does not
 # fire it.
 resource "google_monitoring_alert_policy" "monitor_stopped" {
   project      = var.project_id
@@ -200,10 +211,10 @@ resource "google_monitoring_alert_policy" "monitor_stopped" {
   severity     = "ERROR"
 
   conditions {
-    display_name = "no 30-day positives point for 26 hours"
+    display_name = "no 30-day positives point for 25.5 hours"
     condition_absent {
       filter   = "${local.metric_filter.positives} AND metric.label.window=\"30d\""
-      duration = "86400s"
+      duration = "84600s" # 23h30m, the API's longest absence
 
       aggregations {
         alignment_period   = "7200s"
@@ -217,10 +228,10 @@ resource "google_monitoring_alert_policy" "monitor_stopped" {
   }
 
   conditions {
-    display_name = "no forecast_freshness_hours point for 26 hours"
+    display_name = "no forecast_freshness_hours point for 25.5 hours"
     condition_absent {
       filter   = local.metric_filter.forecast_freshness_hours
-      duration = "86400s"
+      duration = "84600s" # 23h30m, the API's longest absence
 
       aggregations {
         alignment_period   = "7200s"
@@ -243,7 +254,7 @@ resource "google_monitoring_alert_policy" "monitor_stopped" {
     mime_type = "text/markdown"
     subject   = "brt: monitor stopped"
     content   = <<-EOT
-      The monitor workflow wrote no point for about 26 hours: no grading, drift, decision or freshness tonight.
+      The monitor workflow wrote no point for about 25.5 hours: no grading, drift, decision or freshness tonight.
 
       **Likely cause:** `monitor.yml` did not run (GitHub skipped the schedule, or the workflow was disabled) or it failed before its metric step. With `forecast_freshness_hours` still arriving and `positives` absent, grading or drift failed.
 
@@ -350,7 +361,8 @@ resource "google_monitoring_alert_policy" "cloud_run_errors" {
     }
   }
 
-  depends_on = [google_monitoring_monitored_project.project_2]
+  # The link, then the wait for the scope to see project 2.
+  depends_on = [google_monitoring_monitored_project.project_2, time_sleep.metrics_scope_link]
 }
 
 # drift_share is null with `no data` (no point): missing data is inactive, so a day with nothing to test

@@ -232,6 +232,8 @@ All four services (postgres, airflow-apiserver, airflow-scheduler, airflow-dag-p
 sudo systemctl start brt-code-sync.service
 ```
 
+**A start after a missed 18:05 runs that evening at once**, when `daily_pipeline` is unpaused. It publishes only if it started before midnight Boston ("A missed evening" under "The evening run").
+
 ### Open the UI (laptop)
 
 The API server listens on the VM's `127.0.0.1:8080` only, and no firewall rule opens 8080. Open a tunnel and leave its terminal running:
@@ -244,15 +246,16 @@ Then browse to `http://localhost:18080` and log in as `airflow` with the passwor
 
 ### Update after a merge to main
 
-The VM updates itself at 17:00 Boston, so every step ends before the 18:05 evening run (ADR-040):
+The VM updates itself at 17:00 Boston, so every step ends before the 18:05 evening run (ADR-040, ADR-048):
 - **The timer.** `brt-code-sync.timer`, which the startup script installs, runs `Data-Pipeline/scripts/code_sync.py` with `python3 -B`.
+- **Time limits.** The build may take 25 minutes and the recreate (`up -d --wait`) 10; every other command may take 2. With every step at its limit, the sync still ends by 17:59:10. A recreate takes 3 to 4 minutes on the VM, since `--wait` waits for `airflow-init` and every health check, and the scheduler starts only once the API server is healthy. It ran past the old 5-minute limit on 2026-12-01, the first after three weeks stopped, and on 2026-12-04, right after a build (ADR-048).
 - **What it does.** It pulls `main` and rebuilds the stack only when one of the inputs listed below changed. Every failure alerts, in the journal and, once the webhook secret has a version, in Slack.
 - **It never changes code under a run.** While a `daily_pipeline` run is queued or in progress, it waits for the next 17:00.
 - **A build never stops a run.** It builds the image before it recreates the containers.
 - **A rebuild that waited or failed is retried.** It records the commit the stack was last built from (`/var/lib/brt-code-sync/built`), so that rebuild is tried again, and alerted again, at every 17:00 until it goes through.
 - **With no record, it rebuilds everything.** On the first sync, or with a lost or damaged record, it rebuilds and recreates every container, Postgres included, since nothing says what the image was built from. If the record cannot be written (a full disk), the alert says so, and every 17:00 does this again until it can.
 - **A rebuild by hand is picked up as a cached one** at the next 17:00.
-- **A recreate that fails after a good build.** The alert names the command as the sync ran it, as root from the clone: `docker compose up -d --wait`, with `--force-recreate` when it was a recreate. The image is built, but the stack may be half recreated.
+- **A recreate that fails, or does not finish in 10 minutes, after a good build.** The alert names the command as the sync ran it, as root from the clone: `docker compose up -d --wait`, with `--force-recreate` when it was a recreate. The image is built, but the stack may be half recreated. A recreate cut off before the API server is healthy can leave the scheduler not running, and then nothing runs at 18:05, so do these steps before then.
   1. See what runs: `cd /opt/boston-resilience-twin && sudo docker compose ps`.
   2. Run the two `list-runs` checks under "By hand" below; both must print `No data found`. They run inside the scheduler, so they fail when it is down. If `cd /opt/boston-resilience-twin && sudo docker compose ps --status running --quiet airflow-scheduler` prints nothing, the scheduler is down and no task is running (LocalExecutor runs tasks in the scheduler, ADR-016), so skip them.
   3. Rerun the command in full, without `--build`: `cd /opt/boston-resilience-twin && sudo docker compose up -d --wait`, adding `--force-recreate` when the alert has it.
@@ -308,18 +311,33 @@ Without it, they read `None` and `Never, external triggers only`. The dag proces
 
 **Turning it on, once.** The switch needs two things on the VM, and a recreate after both:
 - the `docker-compose.yaml` that passes it into the containers, which the first 17:00 code sync after the merge pulls, before it recreates the stack;
-- a `.env` that has it. The running VM does not rerun its startup script after a Terraform apply.
+- a `.env` that has it. A VM that is running at the Terraform apply does not rerun its startup script; a VM that is stopped then renders `.env` at its next boot.
 
 So after the merge and the apply:
-1. With no `daily_pipeline` run queued or running, run the closing commands under "Rotation". They rerun the startup script and recreate the stack if `.env` was rewritten, and a recreate kills a task that is running. Both of these must print `No data found` first:
+1. Only if the VM was running at the apply: with no `daily_pipeline` run queued or running, run the closing commands under "Rotation". They rerun the startup script and recreate the stack if `.env` was rewritten, and a recreate kills a task that is running. Both of these must print `No data found` first:
 
    ```bash
    cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags list-runs daily_pipeline --state running
    cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags list-runs daily_pipeline --state queued
    ```
 
-2. Once step 1 and that 17:00 sync have both run, in either order, run the check above. It prints the 18:05 rows.
-3. Unpause `daily_pipeline` and `forecast_check` ("Run a DAG from the CLI" below).
+2. Before that 17:00 sync, pause `daily_pipeline` (pausing a paused DAG changes nothing). The sync's recreate gives it the 18:05 schedule, and an unpaused DAG would then start the previous evening's run at once (step 4):
+
+   ```bash
+   cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags pause daily_pipeline
+   ```
+
+3. Once step 1, when needed, and that 17:00 sync have both run, run the check above. It prints the 18:05 rows.
+4. Unpause each DAG after its own time that day ("Run a DAG from the CLI" below). With catchup off, Airflow 3.3.2 starts the newest tick a DAG missed as soon as it is unpaused (`airflow/timetables/trigger.py`, lines 97 to 106):
+   - **`daily_pipeline` from 18:05 to midnight Boston.** It starts that evening's run at once. Unpaused earlier, it starts the previous evening's run if it missed it. That run publishes nothing, since it started after midnight, but it is still a full build: it delays the 18:05 run (`max_active_runs` is 1), and if it is still going at 17:00, the code sync waits until the next 17:00 and alerts.
+   - **`forecast_check` after 20:00.** Unpaused earlier, it runs the previous evening's check if it missed it: it looks for today's forecast file and alerts when there is none.
+
+   Before each unpause, check the run it would start. `daily_pipeline` must show that evening's 18:05 and `forecast_check` that evening's 20:00. Both print UTC: in winter 23:05, and 01:00 the next day; in summer 22:05, and 00:00 the next day.
+
+   ```bash
+   cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags next-execution daily_pipeline --field run_after
+   cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags next-execution forecast_check --field run_after
+   ```
 
 **Turning it off.** The switch has no off value. Pause both DAGs, since `forecast_check` would otherwise alert every night:
 
@@ -327,6 +345,8 @@ So after the merge and the apply:
 cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags pause daily_pipeline
 cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags pause forecast_check
 ```
+
+To turn it back on, unpause them as in step 4 of "Turning it on": `daily_pipeline` from 18:05 to midnight Boston, `forecast_check` after 20:00.
 
 Do not trigger `daily_pipeline` while it is paused. Airflow 3.3.2 starts a queued run only for an unpaused DAG (`models/dagrun.py`, line 725), so the run stays `queued`, and a queued run makes the 17:00 code sync wait and alert every night (ADR-040). A trigger runs only while `daily_pipeline` is unpaused; then, with the switch at `1`, a trigger from 18:00 to midnight Boston publishes that evening's forecast. Removing the switch takes a PR that drops it from `startup.sh`, an apply, and then the closing commands under "Rotation". Stopping the VM ([Stop the VM when idle](project-1-terraform.md#stop-the-vm-when-idle)) also stops the evening run.
 
@@ -337,13 +357,18 @@ Do not trigger `daily_pipeline` while it is paused. Airflow 3.3.2 starts a queue
   - `evening_summary`, which posts one Slack message;
   - `evening_brief`, beside the summary, which asks `brt-agent` for the brief of tomorrow's forecast and posts it to Slack under "Daily brief" (#173, ADR-044).
 
-  They do not wait for `push_data` or the reports, so a failed report does not stop the forecast. Each skips outside the full build's evening run. On the VM a lost bucket fails `push_data` instead of skipping.
+  They do not wait for `push_data` or the reports, so a failed report does not stop the forecast. Each skips outside the full build's evening run, and in one that started at or after midnight Boston ("A missed evening"). On the VM a lost bucket fails `push_data` instead of skipping.
 - **Alerts.**
   - A failed task alerts Slack.
   - A brief that is not published fails `evening_brief`, and the alert names `brt-agent`'s status and failures; the forecast is already published and stays as it is. `Data-Pipeline/data/forecast/<as_of>/brief_calls.json` counts the evening's Gemini calls: at most 10, and 3 a request (`Data-Pipeline/config/evening_run.csv`, ADR-044 decision 8). To ask again, clear `evening_brief` alone. It asks for what is left of the 10, and with none left it fails without calling. When the alert says the count file is not one the task wrote, read the file before you delete it: deleting it resets the evening's count. A brief that Slack refuses is only a warning, since it is stored at `forecasts/<forecast_date>.brief.json`.
   - At 20:00, `forecast_check` fails, and so alerts, when tomorrow's forecast file is not in the bucket. When tonight's run is still queued or running, the alert says so: let it end before you rerun the evening.
   - A summary that Slack refuses is only a warning in the task log, since the forecast is already published.
-- **A missed evening.** A VM that is off at 18:05 runs no evening run that day. A manual trigger before midnight Boston is still that evening's run; after midnight it publishes nothing.
+- **A missed evening.** A VM that is off at 18:05 starts that evening's run as soon as its scheduler is up, when `daily_pipeline` is unpaused: Airflow starts the newest tick it missed, and only that one, since catchup is off (ADR-048).
+  - Started before midnight Boston, the run publishes that evening's forecast, late.
+  - Started at or after midnight, its evening tasks skip with a log line naming the run's start, so nothing is published. The full build still runs and pushes the data.
+
+  A manual trigger before midnight is that evening's run too; after midnight it publishes nothing.
+- **A rerun.** Clearing a task of a run that has ended starts the run again, and the midnight rule applies to that new start, so rerun a failed evening before midnight Boston. Clearing a task while the run is still going keeps the run's start (Airflow 3.3.2, `clear_task_instances` in `models/taskinstance.py`).
 
 ### Run a DAG from the CLI
 
@@ -358,7 +383,13 @@ New DAGs start paused (`DAGS_ARE_PAUSED_AT_CREATION`), and a run triggered on a 
 
 A full build of `daily_pipeline` on a fresh airflow-vm (e2-medium, empty `Data-Pipeline/data/`, `main` at `1a46550`, started 2026-11-07 01:59 UTC) takes about 34 minutes: 4.5 to download everything (1.7 GB of 311 files), 7 for `validate_raw`, 5.5 for the 12 legacy years, 2 for merging, combining, `spatial_join` and `daily_counts`, 7 for labels, features and `validate_processed`, 7.5 for statistics and bias slicing, and under 1 for `push_data`. A second full build right after takes about 26 minutes, since the downloads skip what is settled, and writes byte-identical outputs to `interim/` and `processed/` (#39). Memory is tightest while `schema_and_statistics` and `bias_slicing` run together: 42 MB available at the low point of the first build, with no task killed.
 
-These times predate #107. A first build now also fetches the alert bulletins (1,134 on 2026-11-11) ("Alert history" in [Weather and tide downloads](data-pipeline.md#weather-and-tide-downloads)), about 20 minutes by that estimate, not yet timed on the VM. The downloads run side by side before `validate_raw`, so `ingest_alert_history` becomes the longest of them, and a first build should take about 15 minutes more, roughly 50 in all. A second build fetches only new bulletins, so its time should not change.
+These times predate #107. A first build now also fetches the alert bulletins (1,134 on 2026-11-11) ("Alert history" in [Weather and tide downloads](data-pipeline.md#weather-and-tide-downloads)), about 20 minutes by that estimate (timed on the VM below). The downloads run side by side before `validate_raw`, so `ingest_alert_history` becomes the longest of them, and a first build should take about 15 minutes more, roughly 50 in all. A second build fetches only new bulletins, so its time should not change.
+
+Timed on the VM in the evening runs of #162. Each started from the `Data-Pipeline/data/` that earlier builds left, so the 311 downloads skipped what was settled:
+- `scheduled__2026-12-04T23:05:00+00:00`, the first to fetch the bulletins: 54 min 20 s, from 23:06:33 to 00:00:53 UTC, with the forecast published at 23:52:25 (18:52 Boston). `ingest_alert_history`'s first try failed after 15 s on a connection reset, and its retry, about 7 minutes later, fetched the bulletins in 14 min 10 s.
+- `scheduled__2026-12-05T23:05:00+00:00`: 32 min 07 s, from 23:05:00 to 23:37:07 UTC, with the forecast published at 23:28:48 (18:28 Boston). `ingest_alert_history` fetched only the new bulletins, in 7 s.
+
+In both, `validate_processed` and `forecast_rows` ran side by side, and `write_manifest`, which waits for both, started when the longer one ended. Since ADR-048 they share the `heavy_memory` pool and run one after the other, so the forecast lands later by the shorter one's run time. On both evenings that was `validate_processed`: 5 min 42 s on 2026-12-04 and 3 min 54 s on 2026-12-05, against 8 min 17 s and 5 min 07 s for `forecast_rows`.
 
 ### Troubleshooting
 
@@ -381,7 +412,7 @@ The budget and its reasons: ADR-031 (it amends ADR-016's parallelism note by ref
 | airflow-init | `mem_limit: 768m` |
 | postgres | no limit; `oom_score_adj: -500`, so the kernel kills a task before the database |
 
-`AIRFLOW__CORE__PARALLELISM` stays 4. Five tasks share the one-slot pool `heavy_memory`: `ingest_alert_history`, `ingest_static_layers`, `schema_and_statistics`, `bias_slicing` and, since #162 (ADR-041), `forecast_rows` (the constant `HEAVY_MEMORY_TASKS` in `daily_pipeline.py`). `airflow-init` creates the pool on every start (`airflow pools set` updates an existing pool). With the pool, then holding the first four, run 2 took 25 min 00 s, 39 s faster than the baseline, because the heavy tasks no longer contend.
+`AIRFLOW__CORE__PARALLELISM` stays 4. Six tasks share the one-slot pool `heavy_memory`, named in the constant `HEAVY_MEMORY_TASKS` in `daily_pipeline.py`: `ingest_alert_history`, `ingest_static_layers`, `schema_and_statistics`, `bias_slicing` and, since #162, `forecast_rows` (ADR-041) and `validate_processed` (ADR-048). When several are ready at once, Airflow runs the one with the highest priority weight, by default one plus the number of tasks downstream. In an evening run that is `validate_processed`, then `forecast_rows`, then the two reports, so the forecast never waits for the reports. `airflow-init` creates the pool on every start (`airflow pools set` updates an existing pool). With the pool, then holding the first four, run 2 took 25 min 00 s, 39 s faster than the baseline, because the heavy tasks no longer contend.
 
 If the pool does not exist, the scheduler does not run the tasks that name it: it logs `Tasks using non-existent pool 'heavy_memory' will not be scheduled` (Airflow 3.3.2, `jobs/scheduler_job_runner.py`, line 788), and the run waits without failing. Fix: `docker compose run --rm airflow-init`.
 
@@ -400,6 +431,10 @@ Baseline lows, before the pool and the limits (MiB available, 3908 MiB host, no 
 | push_data | 2211 |
 
 Container peaks before the limits (`memory.peak`, includes page cache): scheduler 2805 MiB, dag-processor 446, apiserver 380, postgres 89. With the limits in place, the scheduler's `memory.peak` reads about its limit once page cache fills, so judge it by the anonymous peak. With the pool and the limits (run `mem-20261110`, `ba08086`, 2026-11-10): host low 463 MiB (485 MB) for about 3 s during `combine_311` alone, 15 MB short of the 500 MB target and accepted (ADR-031); scheduler anonymous peak 2219 MiB; `oom_kill 0` in every container; 1.58 s stalled for memory. The `combine_311` window varies by about 160 MiB between runs (623 MiB in the baseline).
+
+The evening runs of #162, measured with the sampler below from 17:45 Boston, without its recreate. The Airflow containers had run since that day's 17:00 sync recreated them, so their `memory.peak` and counters also cover the sync:
+- `scheduled__2026-12-04T23:05:00+00:00`: host low 340 MiB at 23:44:40 UTC, while `validate_processed` and `forecast_rows` ran side by side (1790 and 464 MiB RSS). Scheduler anonymous peak 2391 MiB, 169 under its limit, so flagged. `oom_kill 0` in every container; 5.5 s stalled for memory. The low was under 450 MiB, so the next evening re-ran it.
+- `scheduled__2026-12-05T23:05:00+00:00`, the re-run: host low 319 MiB at 23:24:21 UTC, again while `validate_processed` and `forecast_rows` ran side by side (1810 and 481 MiB RSS). Scheduler anonymous peak 2370 MiB, 190 under its limit, so flagged. `oom_kill 0` in every container; 4.7 s stalled for memory. The re-run confirmed the low, so `validate_processed` joined the pool (ADR-048). Alone, it had a 723 MiB low in the baseline (the table above).
 
 **When to re-measure.** A service or DAG joins the VM, a task becomes heavy (it needs about 1 GiB or more), or a check below fails. A new heavy task also joins the pool and its constant.
 

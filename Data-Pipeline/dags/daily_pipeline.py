@@ -34,8 +34,11 @@ not stop the forecast: write_manifest uploads the evening's three files and
 writes manifests/<as_of>.json, score_forecast sends tomorrow's rows to the model
 service and writes forecasts/<forecast_date>.parquet, and evening_summary posts
 one Slack summary. The three publish only in the full build's evening run on
-airflow-vm and skip everywhere else, so a run on a laptop or in CI needs no
-cloud. The forecast_check DAG looks for the forecast file at 20:00.
+airflow-vm, and only when that run started before 00:00 Boston on the forecast
+day; they skip everywhere else, so a run on a laptop or in CI needs no cloud.
+Airflow starts a missed 18:05 as soon as its scheduler is up, so a VM started
+the next day runs the evening before, and that run publishes nothing
+(live_evening). The forecast_check DAG looks for the forecast file at 20:00.
 
 The evening brief (#173, ADR-044) follows score_forecast beside the summary:
 evening_brief asks the agent service brt-agent for the brief of tomorrow's
@@ -53,7 +56,7 @@ Slack when SLACK_ALERT_WEBHOOK is set (#34).
 
 import dataclasses
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 
 import pendulum
 from airflow.sdk import CronTriggerTimetable, Param, dag, get_current_context, task
@@ -70,9 +73,18 @@ import pipeline_steps as steps
 log = logging.getLogger("airflow.task")
 
 # Tasks that share the one-slot heavy_memory pool: runbook "Memory budget on airflow-vm", ADR-031.
-# forecast_rows joined it for the evening run (#162), so it never overlaps the other four.
+# The evening run (#162) added forecast_rows (ADR-041) and validate_processed (ADR-048). Those two start
+# together once the features are written, and side by side they took the host under ADR-031's 450 MiB line
+# on 2026-12-04 and 2026-12-05.
 HEAVY_MEMORY_TASKS = frozenset(
-    {"ingest_alert_history", "ingest_static_layers", "schema_and_statistics", "bias_slicing", "forecast_rows"}
+    {
+        "ingest_alert_history",
+        "ingest_static_layers",
+        "validate_processed",
+        "schema_and_statistics",
+        "bias_slicing",
+        "forecast_rows",
+    }
 )
 HEAVY_MEMORY_POOL = "heavy_memory"
 # 18:05 in Boston time, so the run keeps its local time across daylight saving changes (#162). Only
@@ -90,18 +102,38 @@ def run_range() -> steps.DateRange:
 
 
 def live_evening() -> steps.DateRange:
-    """The run's range when this is the full build's evening run on airflow-vm. Anything else skips the
-    task: a laptop or CI, where BRT_EVENING_RUN is not 1; a daytime or back-dated run, which is not that
-    evening's run; and a slice, for which forecast_rows writes no rows. So nothing is published but the
-    evening's forecast (#162)."""
+    """The run's range when this is the full build's evening run on airflow-vm, started before 00:00 Boston
+    on the forecast day. Anything else skips the task:
+    - a laptop or CI, where BRT_EVENING_RUN is not 1;
+    - a daytime or back-dated run, which is not that evening's run;
+    - an evening run that started at or after that midnight, whose downloads come from after the evening.
+      With catchup off, Airflow still starts the newest missed 18:05 as soon as its scheduler is up, so a
+      VM started the next day runs the evening before, and so does a DAG unpaused before 18:05. A run
+      that had ended starts again when a task of it is cleared;
+    - a slice, for which forecast_rows writes no rows.
+    So nothing is published but the evening's forecast (#162)."""
     days = run_range()
     if not evening_run.live():
         raise AirflowSkipException(f"{evening_run.LIVE_ENV} is not 1 on this machine, so nothing is published (#162)")
     if not days.evening:
         raise AirflowSkipException(f"not the evening run of {days.as_of}, so nothing is published (#162)")
+    # The scheduler sets start_date when the run starts (models/dagrun.py, DagRun.set_state), and the CLI's
+    # tasks test and dags test set it when they create their run, so a running task always has one.
+    run = get_current_context()["dag_run"]
+    midnight = datetime.combine(days.as_of + timedelta(days=1), time(), steps.BOSTON)
+    if run.start_date >= midnight:
+        raise AirflowSkipException(
+            f"the evening run of {days.as_of}, due at {boston_time(run.run_after)}, started at "
+            f"{boston_time(run.start_date)}, not before {boston_time(midnight)}, so its downloads are not that "
+            "evening's and nothing is published (#162)"
+        )
     if not days.is_full:
         raise AirflowSkipException(f"the slice {days.label} is not the full build, so nothing is published (#162)")
     return days
+
+
+def boston_time(moment: datetime) -> str:
+    return f"{moment.astimezone(steps.BOSTON):%Y-%m-%d %H:%M} Boston"
 
 
 def send_evening_summary(result: dict, started: datetime) -> None:

@@ -55,7 +55,7 @@ ingest_legacy_311 -> ingest_new_311     ingest_static_layers     ingest_noaa_log
    evening_summary       evening_brief   ->  Slack: the summary, and brt-agent's brief (#173)
 ```
 
-`forecast_rows` follows `feature_table`. The last three tasks publish the evening's forecast, only in the full build's evening run on airflow-vm (#162, ADR-041); everywhere else they skip. They wait for neither the push nor the two reports.
+`forecast_rows` follows `feature_table`. The last three tasks publish the evening's forecast, only in the full build's evening run on airflow-vm, and only when that run started before midnight Boston (#162, ADR-041, ADR-048); everywhere else they skip. They wait for neither the push nor the two reports.
 
 `evening_brief` (#173, ADR-044) asks the agent service `brt-agent` for the brief of tomorrow's forecast and posts it to Slack. It skips where the evening tasks above skip, and it starts only after the forecast is published, which it never changes. It keeps the evening's count of Gemini calls in `forecast/<as_of>/brief_calls.json`, within the cap in `config/evening_run.csv`. A brief that is not published fails the task, and its alert says why.
 
