@@ -44,3 +44,4 @@ f1_decay_alert_threshold    = 0.0 # the champion's validation.f1 minus f1_decay.
 f1_decay_min_positives      = 0   # f1_decay.min_positives
 # Not #170's: set by Prit, who owns serving (#218).
 cloud_run_error_rate_alert_threshold = 0.0
+cloud_run_min_requests               = 0

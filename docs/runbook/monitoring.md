@@ -101,9 +101,9 @@ The dashboard shows:
 
 ### Apply the alerting
 
-Prit applies, with the project 1 steps ([Apply](project-1-terraform.md#apply)). It costs nothing in the term (ADR-008). Before the plan:
+Prit applies, with the project 1 steps ([Apply](project-1-terraform.md#apply)). Alerting is not charged before September 1, 2027 (ADR-008; Google's pricing page, checked 2026-12-06), so the alerting costs nothing in the term; from then it is $0.35 a month per condition (8 here) plus $0.50 per million points returned. Before the plan:
 
-1. **Thresholds.** Copy `drift_share_alert_threshold` (`alerts.drift_share`), `f1_decay_alert_threshold` (the champion's `validation.f1` minus `f1_decay.margin`) and `f1_decay_min_positives` (`f1_decay.min_positives`) from #170's `Retraining-Controller/config/thresholds.yaml` into `terraform.tfvars`. `cloud_run_error_rate_alert_threshold` is not in that file: Prit, who owns serving, sets it (#218). None has a default, and the example's placeholders fail validation, so the plan stops until all are set. A changed threshold is a new apply.
+1. **Thresholds.** Copy `drift_share_alert_threshold` (`alerts.drift_share`), `f1_decay_alert_threshold` (the champion's `validation.f1` minus `f1_decay.margin`) and `f1_decay_min_positives` (`f1_decay.min_positives`) from #170's `Retraining-Controller/config/thresholds.yaml` into `terraform.tfvars`. `cloud_run_error_rate_alert_threshold` and `cloud_run_min_requests` are not in that file: Prit, who owns serving, sets them (#218). None has a default, and the example's placeholders fail validation, so the plan stops until all are set. A changed threshold is a new apply.
 2. **Email.** List the recipients in `alert_emails`.
 3. **Slack, in two applies.** Cloud Monitoring cannot post through the incoming webhook `slack-alert-webhook`. It posts with a Slack app token kept in the `slack-monitoring-token` secret.
    - Leave `slack_channel_name = null` for the first apply, which creates the empty slot.
@@ -114,10 +114,10 @@ Prit applies, with the project 1 steps ([Apply](project-1-terraform.md#apply)). 
      - in the alert channel, runs `/invite @<app name>`: the webhook posts without the app being a member, the token does not;
      - sends one pipeline test alert to check the webhook still posts.
    - A named secret writer adds that token as a version of `slack-monitoring-token` ([Adding a secret value](project-1-terraform.md#adding-a-secret-value)). Paste it at the prompt; never put it in a file, a message or a commit.
-   - Set `slack_channel_name` (for example `"#brt-alerts"`) and `slack_team_name` (the workspace's name, as Slack shows it at the top left) and apply again. Without `team` the channel is created but delivers nothing (hashicorp/terraform-provider-google#11346), so the plan refuses a channel without it. The token is stored in the Terraform state, in the private state bucket.
+   - Set `slack_channel_name` (for example `"#brt-alerts"`) and `slack_team_name` (the workspace's name, as Slack shows it at the top left) and apply again. Without `team` the channel is created but delivers nothing (hashicorp/terraform-provider-google#11346), so the plan refuses a channel without it. The token is stored in the Terraform state, so everyone who can read the state bucket can read it (ADR-015), and the bucket keeps old state versions. Destroying the secret or the channel therefore leaves the token in those versions: the only teardown that removes it is revoking the token in the Slack app.
    - Check delivery: in project 1's Cloud Monitoring, Alerting, Edit notification channels, the Slack channel's Send test notification. The message arrives in the channel.
 4. **Metrics scope.** Linking project 2 needs `monitoring.metricsScopes.link` in both projects for the person who applies. Prit holds it in project 1. In project 2 it comes from `roles/monitoring.metricsScopesAdmin` for the project admins (`Deployment/terraform-project2/iam.tf`, #222); `roles/editor` does not have it. Order: #222 merges, Kirtan applies project 2, then Prit applies project 1.
-5. **Descriptors.** If a monitor run wrote the metrics before this apply, the descriptors already exist. If the apply then fails on one, bring it into the state instead of deleting it, because deleting a descriptor deletes its points: `terraform import 'google_monitoring_metric_descriptor.brt["<name>"]' projects/boston-resilience-twin/metricDescriptors/custom.googleapis.com/brt/<name>`.
+5. **Descriptors.** If a monitor run wrote the metrics before this apply, the descriptors already exist. If the apply then fails on one, bring it into the state instead of deleting it, because deleting a descriptor deletes its points: `terraform import 'google_monitoring_metric_descriptor.brt["<name>"]' projects/boston-resilience-twin/metricDescriptors/custom.googleapis.com/brt/<name>`. A descriptor the monitor created has a blank unit, where the contract says `1` or `h`, so after the imports run the plan again and stop if any descriptor says "must be replaced": a replace deletes its points.
 
 After the apply, open the dashboard in project 1's Cloud Monitoring and take a dated screenshot for the PR.
 
@@ -137,7 +137,11 @@ The evidence for #171 is one open and one close notification per policy, in Slac
 | Cloud Run error rate | 5xx responses from one service for 5 minutes (below) | the responses stop; the next 5-minute window has none |
 | monitor stopped | fires on its own about 26 hours after a missed run; not fired by hand | the next run's points |
 
-The Cloud Run policy needs real 5xx responses. A way that touches no traffic: a tagged revision of `brt-web` with no traffic and a `FORECASTS_ROOT` it cannot read, which answers 502 on `/forecasts/<date>` at its tag URL. The tag is removed afterwards. Agree it with Prit first: it is a serving change.
+The Cloud Run policy needs real 5xx responses, from a revision that takes no traffic. Removing its tag does not undo it: `Serving/scripts/deploy.py` builds every deploy from the service's current container with only the image changed, so an environment variable left on `brt-web`'s template would reach production at the next deploy, and the smoke test (`brt-web /health` only) would promote it. So the test runs in one sitting, before any deploy, with no merge touching `Serving/` or `Frontend/` until it ends:
+
+1. Prit (project 2 run rights) creates a `brt-web` revision with no traffic, tagged `fault` (not `candidate`, which `deploy.py` owns), with `FORECASTS_ROOT` pointing at a bucket that exists but `brt-serving` cannot read. `/forecasts/{date}` then answers 502.
+2. The tester sends requests to the `fault` tag URL's `/forecasts/<date>` for at least 5 minutes, well over `cloud_run_min_requests`, until the alert opens. The policy counts every revision in project 2, grouped by service. Then the requests stop, and the next 5-minute window closes it.
+3. Straight after, Prit puts `FORECASTS_ROOT` back with `--no-traffic`, removes the `fault` tag, and checks that `brt-web`'s template matches the serving revision.
 
 ### No forecast for tomorrow
 
@@ -156,7 +160,7 @@ Fires when `positives` (30-day window) or `forecast_freshness_hours` has no poin
 
 ### Cloud Run error rate
 
-Fires when more than the threshold share of one project 2 service's responses over 5 minutes are 5xx. The services are `brt-model`, `brt-web` and `brt-agent`. No request means no error.
+Fires when more than the threshold share of one project 2 service's responses over 5 minutes are 5xx, and that service had `cloud_run_min_requests` or more requests in the window. Both conditions must hold for the same service (`AND_WITH_MATCHING_RESOURCE`), so one stray 5xx, or a failed request on a quiet service while another is busy, does not fire it. The services are `brt-model`, `brt-web` and `brt-agent`. No request means no error.
 
 - Likely cause: a revision that fails its model checks or its first requests, or a service that cannot read the data bucket.
 - First check: the service's logs in the incident's window and which revision has the traffic. Roll back by moving the traffic ([Roll back](serving.md#roll-back)).

@@ -27,7 +27,7 @@ METRICS = [m["name"] for m in CONTRACT["metrics"]]
 
 RUNBOOK_URL = "https://github.com/PritKalariya/boston-resilience-twin/blob/main/docs/runbook/monitoring.md"
 THRESHOLD_VARS = ("drift_share_alert_threshold", "f1_decay_alert_threshold", "f1_decay_min_positives",
-                  "cloud_run_error_rate_alert_threshold")
+                  "cloud_run_error_rate_alert_threshold", "cloud_run_min_requests")
 
 
 def block(text: str, header: str) -> str:
@@ -191,6 +191,22 @@ def test_f1_decay_fires_only_on_a_window_with_enough_positives():
     assert 'metric.label.window=\\"30d\\"' in positives
     assert 'comparison              = "COMPARISON_GT"' in positives
     assert "threshold_value         = var.f1_decay_min_positives - 1" in positives  # a count: above n - 1 is n or more
+
+
+def test_cloud_run_errors_fire_only_on_a_service_with_enough_requests():
+    # At our traffic one stray 5xx is a 50 to 100 percent share (Prit, #218). Both conditions must hold on
+    # the same service, so a busy service cannot complete a single failed request on a quiet one.
+    errors = policies()["cloud_run_errors"]
+    assert 'combiner     = "AND_WITH_MATCHING_RESOURCE"' in errors
+    conditions = blocks(errors, "condition_threshold {")
+    assert len(conditions) == 2
+    volume = next(c for c in conditions if "denominator_filter" not in c)
+    assert "filter                  = local.cloud_run_requests" in volume
+    assert 'comparison              = "COMPARISON_GT"' in volume
+    assert "threshold_value         = var.cloud_run_min_requests - 1" in volume  # a count: above n - 1 is n or more
+    for condition in conditions:  # the same window and the same grouping, so the services match
+        assert 'alignment_period     = "300s"' in condition
+        assert 'group_by_fields      = ["resource.label.service_name"]' in condition
 
 
 def test_a_stopped_monitor_is_caught_by_absence_on_positives_and_freshness():

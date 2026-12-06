@@ -95,7 +95,7 @@ variable "slack_team_name" {
 
 # drift_share_alert_threshold, f1_decay_alert_threshold and f1_decay_min_positives are #170's: it calibrates
 # them on the replay and freezes them in Retraining-Controller/config/thresholds.yaml. The Cloud Run error
-# rate is not #170's: Prit, who owns serving, sets it on #218. None has a default on purpose (CLAUDE.md:
+# rate and its minimum request count are not #170's: Prit, who owns serving, sets them on #218. None has a default on purpose (CLAUDE.md:
 # never guess them); copy them into terraform.tfvars before the apply.
 
 variable "drift_share_alert_threshold" {
@@ -135,5 +135,15 @@ variable "cloud_run_error_rate_alert_threshold" {
   validation {
     condition     = var.cloud_run_error_rate_alert_threshold > 0 && var.cloud_run_error_rate_alert_threshold <= 1
     error_message = "The error rate is a share of requests: the threshold is in (0, 1]."
+  }
+}
+
+variable "cloud_run_min_requests" {
+  description = "The Cloud Run alert fires only when the service had at least this many requests in the 5-minute window, so one stray 5xx does not open an incident. Not #170's: set by Prit, who owns serving (#218)."
+  type        = number
+
+  validation {
+    condition     = var.cloud_run_min_requests >= 1 && floor(var.cloud_run_min_requests) == var.cloud_run_min_requests
+    error_message = "A request count: the minimum is a whole number, 1 or more."
   }
 }

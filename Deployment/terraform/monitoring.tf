@@ -3,8 +3,10 @@
 # which project 1 sees once project 2 is in its metrics scope. The steps, the alerts' runbook sections and how
 # each alert was fired once: docs/runbook/monitoring.md, "Alert policies and dashboard (#171)".
 #
-# Cost: dashboards, metric descriptors, notification channels and a metrics scope are free; alerting policies
-# are not charged in the term (ADR-008). The custom metrics are a few points a day, far inside the free
+# Cost: dashboards, metric descriptors, notification channels and a metrics scope are free. Alerting is not
+# charged before September 1, 2027 (ADR-008; Google's pricing page, checked 2026-12-06); from then it is $0.35 a
+# month per metric reference (one per condition: 8 here, about $2.80 a month) plus $0.50 per million points
+# returned. The custom metrics are a few points a day, far inside the free
 # allotment. Teardown: `terraform destroy -target=<address>` for one resource; deleting a metric descriptor
 # deletes the points written under it.
 
@@ -265,11 +267,15 @@ resource "google_monitoring_alert_policy" "monitor_stopped" {
 }
 
 # The share of 5xx responses per project 2 service (brt-model, brt-web, brt-agent) over 5 minutes. No request
-# means no error: missing data is inactive.
+# means no error: missing data is inactive. At our traffic one stray 5xx is a 50 to 100 percent share, so a
+# second condition needs cloud_run_min_requests or more requests in the same window (Prit, #218: the signal is
+# most of a service's requests failing). AND_WITH_MATCHING_RESOURCE, not AND: both conditions must hold for
+# the same service, so a busy brt-model cannot complete a single failed brt-web request. A request count is a
+# count, so "min or more" is "above min - 1".
 resource "google_monitoring_alert_policy" "cloud_run_errors" {
   project      = var.project_id
   display_name = "brt: Cloud Run error rate"
-  combiner     = "OR"
+  combiner     = "AND_WITH_MATCHING_RESOURCE"
   severity     = "ERROR"
 
   conditions {
@@ -302,6 +308,28 @@ resource "google_monitoring_alert_policy" "cloud_run_errors" {
     }
   }
 
+  conditions {
+    display_name = "a project 2 service with at least ${var.cloud_run_min_requests} requests"
+    condition_threshold {
+      filter                  = local.cloud_run_requests
+      comparison              = "COMPARISON_GT"
+      threshold_value         = var.cloud_run_min_requests - 1
+      duration                = "60s"
+      evaluation_missing_data = "EVALUATION_MISSING_DATA_INACTIVE"
+
+      aggregations {
+        alignment_period     = "300s"
+        per_series_aligner   = "ALIGN_DELTA"
+        cross_series_reducer = "REDUCE_SUM"
+        group_by_fields      = ["resource.label.service_name"]
+      }
+
+      trigger {
+        count = 1
+      }
+    }
+  }
+
   notification_channels = local.alert_channels
 
   alert_strategy {
@@ -312,7 +340,7 @@ resource "google_monitoring_alert_policy" "cloud_run_errors" {
     mime_type = "text/markdown"
     subject   = "brt: Cloud Run error rate"
     content   = <<-EOT
-      The share of 5xx responses of a project 2 Cloud Run service over 5 minutes is above ${var.cloud_run_error_rate_alert_threshold}. The incident names the service.
+      The share of 5xx responses of a project 2 Cloud Run service over 5 minutes is above ${var.cloud_run_error_rate_alert_threshold}, with ${var.cloud_run_min_requests} or more requests in that window. The incident names the service.
 
       **Likely cause:** a new revision that fails at startup or on its first requests (a model hash or threshold check failing, a missing environment variable), or the service cannot read the data bucket.
 
