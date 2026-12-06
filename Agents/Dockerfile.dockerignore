@@ -6,6 +6,8 @@
 !Agents/config
 !Agents/src
 !Agents/tests
+!Agents/scripts
+!Agents/deploy.csv
 !Model-Development/requirements.lock
 !docs/contracts/schemas
 !docs/contracts/fixtures/forecasts/2026-11-26.parquet
