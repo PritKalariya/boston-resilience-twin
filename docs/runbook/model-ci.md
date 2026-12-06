@@ -42,6 +42,8 @@ From a manifest, both files are downloaded to `.partial` files from their `conte
    gh workflow run model.yml --ref <branch> -f manifest=gs://boston-resilience-twin-data/manifests/<as_of>.json
    ```
 
+   On 2026-12-06, run 47629568503 (branch `186-live-data-versions-docs`, main's code at `8819a6b` plus docs) did this with `manifests/2026-12-05.json`: "Pull the training data" printed `data: the manifest gs://boston-resilience-twin-data/manifests/2026-12-05.json`, `step_pull_data` printed `labels and features match the manifest of 2026-12-05`, the gates decided `promote`, the reload check passed, and the registry steps were skipped, as on every branch.
+
 2. When that run passes "Pull the training data" and the gates, open a pull request that sets `DATA_SOURCE: manifest` in `model.yml` and pins the `DATA_SOURCE` assert in `Model-Development/tests/test_steps_workflow.py` to `manifest`, citing the run id. Until it merges, a retrain monitor.yml dispatches on main is refused (above), so this branch run is the first run on a manifest.
 
 After go-live, `model-ci` is a required check, so a missing, broken or mismatched `latest.json` fails every model pull request and main push. To recover, fix the evening run so it writes a valid manifest, or merge a pull request that sets `DATA_SOURCE: dvc_lock` and the test back until it does. A pull request that adds a model input to `feature_catalog.csv` before any evening run has built it can also set `dvc_lock` with its new `dvc.lock`; it then fails the pinned test, so it sets both back before merging.
