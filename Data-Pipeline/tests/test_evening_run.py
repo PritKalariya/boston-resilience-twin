@@ -60,6 +60,35 @@ def test_settings_need_their_columns(tmp_path):
         settings(path)
 
 
+def test_the_committed_brief_settings():
+    config = evening_run.brief_settings()
+    assert config.agent_url == "https://brt-agent-fd5hb7c3ia-ue.a.run.app"  # brt-agent (#173, ADR-044)
+    assert config.timeout_seconds > 300  # the service's own request timeout (agent.tf), so its answer comes first
+    assert (config.calls_per_request, config.calls_per_evening) == (3, 10)  # ADR-044 decision 8
+
+
+BRIEF_ROWS = ("agent_url,https://brt-agent.example.a.run.app/,,\nagent_timeout_seconds,330,,\n"
+              "brief_calls_per_request,3,,\nbrief_calls_per_evening,10,,\n")
+
+
+def test_the_brief_settings_sit_beside_the_scoring_ones(tmp_path):
+    path = write(tmp_path, "predict_url,,,\npredict_timeout_seconds,60,,\npredict_retry_waits_seconds,5,,\n" + BRIEF_ROWS)
+    assert evening_run.brief_settings(path) == evening_run.BriefSettings("https://brt-agent.example.a.run.app", 330, 3, 10)
+    assert settings(path) == Settings("", 60, (5,))  # the brief's rows change nothing for scoring
+
+
+@pytest.mark.parametrize("body, message", [
+    (BRIEF_ROWS.replace("https://", "http://"), "agent_url must be an https:// URL"),
+    (BRIEF_ROWS.replace("agent_timeout_seconds,330", "agent_timeout_seconds,soon"), "agent_timeout_seconds must be a whole number"),
+    (BRIEF_ROWS.replace("brief_calls_per_request,3", "brief_calls_per_request,0"), "brief_calls_per_request must be 1 or more"),
+    (BRIEF_ROWS.replace("brief_calls_per_evening,10", "brief_calls_per_evening,0"), "brief_calls_per_evening must be 1 or more"),
+    ("agent_url,,,\n", r"missing settings \['agent_timeout_seconds', 'brief_calls_per_request', 'brief_calls_per_evening'\]"),
+])
+def test_bad_brief_settings_are_named(tmp_path, body, message):
+    with pytest.raises(SettingsError, match=message):
+        evening_run.brief_settings(write(tmp_path, body))
+
+
 @pytest.mark.parametrize("value, expected", [("1", True), (" 1 ", True), ("0", False), ("", False), ("true", False)])
 def test_live_only_where_the_vm_sets_it(monkeypatch, value, expected):
     monkeypatch.setenv(evening_run.LIVE_ENV, value)
