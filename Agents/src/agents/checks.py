@@ -11,8 +11,9 @@ what is wrong. Each failure goes back to Gemini as feedback with the next call. 
 - plain text: none of MARKUP's characters and no list lines, so Slack and the map can show it as it is;
 - when an input is named, the text says the inputs are associations, "not causes" (the contract: the text
   must say so), and it uses none of brief.csv's cause words outside that phrase;
-- it names every flagged neighborhood and no other. names() reads the forecast's neighborhoods longest first,
-  so "West Roxbury" does not also name Roxbury, nor "South Boston Waterfront" South Boston;
+- it names every flagged neighborhood and no other. names() reads the forecast's neighborhoods longest first, in
+  any case and with any white space between their words, so "West Roxbury" does not also name Roxbury, nor "South
+  Boston Waterfront" South Boston;
 - the text is no longer than max_text_chars;
 - every claim's display stands as a whole number in the text: the contract's rule 3, with the pattern
   docs/contracts/tests/test_contracts.py uses, so a key written against a digit or a word fails here first.
@@ -45,13 +46,15 @@ def cause_pattern(words: tuple[str, ...]) -> re.Pattern:
 
 
 def names(text: str, units: Iterable[str]) -> list[str]:
-    """The neighborhoods the text names, in order. Each match takes the longest name that fits, so "West
-    Roxbury" names West Roxbury only."""
-    longest_first = sorted(set(units), key=len, reverse=True)
+    """The neighborhoods the text names, in order, each as the forecast writes it. A name matches in any case and
+    with any white space between its words ("ALLSTON", or "West Roxbury" with a no-break space), and each match takes
+    the longest name that fits, so "West Roxbury" names West Roxbury only."""
+    longest_first = sorted({unit for unit in units if unit.strip()}, key=lambda unit: (-len(unit), unit))
     if not longest_first:
         return []
-    pattern = re.compile(r"(?<!\w)(?:" + "|".join(re.escape(unit) for unit in longest_first) + r")(?!\w)")
-    return [match.group(0) for match in pattern.finditer(text)]
+    pattern = re.compile(r"(?<!\w)(?:" + "|".join("(" + r"\s+".join(map(re.escape, unit.split())) + ")"
+                                                   for unit in longest_first) + r")(?!\w)", re.IGNORECASE)
+    return [longest_first[match.lastindex - 1] for match in pattern.finditer(text)]
 
 
 def review(raw: str, draft: Draft, settings: Settings) -> tuple[str, list[str]]:
