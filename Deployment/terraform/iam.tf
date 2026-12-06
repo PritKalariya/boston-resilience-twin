@@ -34,10 +34,14 @@ resource "google_secret_manager_secret_iam_member" "vm_sa_secret_viewer" {
 
 # #112, ADR-030: CI reads the DVC remote in this project. The identities live in
 # project 2 (#131), so the grant is made here, on the bucket only, read-only.
+# ci-writer is named once here: the reader grant below and the monitoring grant use it. The for_each keys
+# of ci_data_bucket_reader stay the two emails.
 locals {
+  ci_writer_email = "ci-writer@boston-resilience-twin-p2.iam.gserviceaccount.com"
+
   ci_reader_emails = [
     "ci-reader@boston-resilience-twin-p2.iam.gserviceaccount.com",
-    "ci-writer@boston-resilience-twin-p2.iam.gserviceaccount.com",
+    local.ci_writer_email,
   ]
 }
 
@@ -47,6 +51,33 @@ resource "google_storage_bucket_iam_member" "ci_data_bucket_reader" {
   bucket = google_storage_bucket.data.name
   role   = "roles/storage.objectViewer"
   member = "serviceAccount:${each.value}"
+}
+
+# #163, ADR-037 decisions 4 and 8: the monitor workflow (.github/workflows/monitor.yml) runs as ci-writer
+# and writes the monitoring outputs and decisions under monitoring/ (#169, #170). objectUser, not
+# objectCreator: monitoring/decisions/latest.json and a rerun of the same date replace objects, which
+# create alone cannot. Conditioned to objects under monitoring/, so the grant reaches nothing else in the
+# bucket (the DVC remote, forecasts, manifests). Reads and listing come from the objectViewer grant above.
+# The condition needs uniform bucket-level access, which the data bucket has.
+resource "google_storage_bucket_iam_member" "ci_writer_monitoring" {
+  bucket = google_storage_bucket.data.name
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:${local.ci_writer_email}"
+
+  condition {
+    title       = "monitoring-prefix-only"
+    description = "Create, replace and delete objects under monitoring/ only (#163, ADR-037)."
+    expression  = "resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.data.name}/objects/monitoring/\")"
+  }
+}
+
+# #169, ADR-037 decision 8: the monitor workflow writes the custom metrics of docs/contracts/metric-names.md
+# (custom.googleapis.com/brt/*) to project 1 as ci-writer. metricWriter only writes time series (and creates a
+# custom metric's descriptor on its first write); it reads nothing and changes no alert policy or dashboard.
+resource "google_project_iam_member" "ci_writer_metric_writer" {
+  project = var.project_id
+  role    = "roles/monitoring.metricWriter"
+  member  = "serviceAccount:${local.ci_writer_email}"
 }
 
 # --- Model service runtime account (#161, ADR-038) ---------------------------
@@ -64,6 +95,33 @@ resource "google_storage_bucket_iam_member" "serving_forecasts_reader" {
     title       = "forecasts-prefix-only"
     description = "Read objects under forecasts/ only (ADR-038)."
     expression  = "resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.data.name}/objects/forecasts/\")"
+  }
+}
+
+# --- Agent service runtime account (#173, ADR-044) ---------------------------
+
+# brt-agent (project 2) reads the evening's forecast, the data manifest, the forecast rows file the manifest
+# points to in the DVC remote, and the newest monitoring file, which it finds by listing monitoring/. So it
+# reads the whole bucket, as #173 and ADR-037 decision 8 give it. Apply project 2 first: the account must
+# exist before it can be granted a role.
+resource "google_storage_bucket_iam_member" "agent_reader" {
+  bucket = google_storage_bucket.data.name
+  role   = "roles/storage.objectViewer"
+  member = "serviceAccount:${var.agent_runtime_email}"
+}
+
+# It writes the brief beside its forecast and replaces it on a rerun, which needs delete as well as create:
+# objectUser, conditioned to forecasts/*.brief.json, so the grant reaches no other object (the forecasts,
+# the manifests, the DVC remote). The condition needs uniform bucket-level access, which the data bucket has.
+resource "google_storage_bucket_iam_member" "agent_brief_writer" {
+  bucket = google_storage_bucket.data.name
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:${var.agent_runtime_email}"
+
+  condition {
+    title       = "brief-files-only"
+    description = "Create, replace and delete forecasts/*.brief.json only (#173, ADR-044)."
+    expression  = "resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.data.name}/objects/forecasts/\") && resource.name.endsWith(\".brief.json\")"
   }
 }
 

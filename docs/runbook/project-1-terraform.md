@@ -4,8 +4,9 @@
 
 Config lives in `Deployment/terraform/`. It covers project 1 only (ADR-009):
 the Airflow VM, the data bucket, the VM service account, the empty secret
-slots (three API keys, five Airflow secrets and the Slack webhook), the
-project 1 APIs, and IAM. Nothing for Cloud Run, Artifact Registry,
+slots (three API keys, five Airflow secrets, the Slack webhook and the Slack
+token of the alert policies), the project 1 APIs, IAM, and the Cloud
+Monitoring dashboard and alert policies ([Alert policies and dashboard (#171)](monitoring.md#alert-policies-and-dashboard-171)). Nothing for Cloud Run, Artifact Registry,
 Vertex, or Gemini.
 
 State is in the GCS bucket `boston-resilience-twin-tfstate` under the prefix
@@ -68,10 +69,13 @@ go into a `.tf` file, a tfvars file, chat, the repo, or a ticket.
 
 Who can: the members listed in the `secret_writers` tfvars variable. They hold
 `roles/secretmanager.secretVersionAdder` on the three API key slots
-(`local.secret_ids`) and on `slack-alert-webhook` (`local.slack_secret_ids`) in
+(`local.secret_ids`), on `slack-alert-webhook` (`local.slack_secret_ids`) and on
+`slack-monitoring-token`, the alert policies' Slack token (#171), in
 `Deployment/terraform/secrets.tf`, and on nothing else. That is the permission
 to add a new version. It is not project wide and it does not let them read the
-values back. Every team member reads the three API keys
+values back. Only the person who applies reads `slack-monitoring-token`, into
+an environment variable for the plan and the apply; Terraform sends it to a
+write-only argument, so the state never holds it (ADR-015). Every team member reads the three API keys
 (`roles/secretmanager.secretAccessor`); `slack-alert-webhook` and the five
 `airflow-*` slots are read by `airflow-vm-sa` only, which also holds
 `roles/secretmanager.viewer` on the four optional slots (the three API keys and
@@ -181,6 +185,10 @@ Then destroy all Project 1 resources:
 cd Deployment/terraform
 terraform destroy -var-file=terraform.tfvars
 ```
+
+The destroy deletes the Slack channel and the `slack-monitoring-token` secret,
+but the Slack app's bot token (#171) stays valid until it is revoked. Revoke it
+in the Slack app (its OAuth & Permissions page) as part of the teardown.
 
 **The state bucket is not destroyed by Terraform.** `boston-resilience-twin-tfstate`
 is outside this config on purpose, so a destroy cannot delete the state it is

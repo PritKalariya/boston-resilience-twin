@@ -206,14 +206,25 @@ def _panel(ax, labels, values, colors, title, text) -> None:
     ax.spines["bottom"].set_color(AXIS)
 
 
-def write_comparison(rows: list[dict], bar: Fraction, margin: Fraction, path: Path) -> None:
+def window_label(window: tuple[pd.Timestamp, pd.Timestamp]) -> str:
+    """A split's days for a chart title: the year when they are one whole calendar year (the fixed
+    validation, 2024), else the first and the last day (a rolling one, #168)."""
+    first, last = window
+    if first.year == last.year and (first.month, first.day, last.month, last.day) == (1, 1, 12, 31):
+        return str(first.year)
+    return f"{first.date()} to {last.date()}"
+
+
+def write_comparison(rows: list[dict], bar: Fraction, margin: Fraction, path: Path, validation: str) -> None:
     """comparison.png: validation F1 with the gate line, and beside it training time, scoring time
-    for one evening's rows and saved model size; small multiples on one model order, each its own axis."""
+    for one evening's rows and saved model size; small multiples on one model order, each its own axis.
+    validation names the validation days (window_label)."""
     labels = [f"{r['model']} (baseline)" if r["role"] == "baseline" else r["model"] for r in rows]
     colors = [SELECTED if r["role"] == "selected" else OTHER for r in rows]
     figure = Figure(figsize=(13, 0.5 * len(rows) + 1.8), facecolor=SURFACE, layout="constrained")
     axes = figure.subplots(1, 4, sharey=True)
-    _panel(axes[0], labels, [r["validation_f1"] for r in rows], colors, "Validation F1 (2024)", lambda v: f"{v:.4f}")
+    _panel(axes[0], labels, [r["validation_f1"] for r in rows], colors, f"Validation F1 ({validation})",
+           lambda v: f"{v:.4f}")
     axes[0].axvline(float(bar), color=INK, linewidth=1, linestyle=(0, (4, 3)), zorder=2)  # dashed: a threshold
     axes[0].text(float(bar), -0.8, f" gate {float(bar):.4f} = baseline + {float(margin):.2f}", fontsize=FONT - 1,
                  color=INK, va="center", ha="left")
@@ -228,9 +239,10 @@ def write_comparison(rows: list[dict], bar: Fraction, margin: Fraction, path: Pa
     figure.savefig(path, dpi=150)
 
 
-def write_confusion(entry: Entry, selected: bool, path: Path) -> None:
+def write_confusion(entry: Entry, selected: bool, path: Path, validation: str) -> None:
     """confusion_matrix.png: the validation counts at the model's threshold, each shaded by its share of
-    its row (what happened), with the count and the share written in."""
+    its row (what happened), with the count and the share written in. validation names the validation
+    days (window_label)."""
     v = entry.scores["validation"]
     cells = [[("surge, alarm", v["tp"]), ("surge, no alarm", v["fn"])],
              [("no surge, alarm", v["fp"]), ("no surge, no alarm", v["tn"])]]
@@ -255,7 +267,7 @@ def write_confusion(entry: Entry, selected: bool, path: Path) -> None:
     for side in ax.spines.values():
         side.set_visible(False)
     status = "selected model" if selected else "best candidate, not selected"
-    ax.set_title(f"{entry.model} ({status}): validation 2024 at threshold {entry.run['threshold']:.4f}",
+    ax.set_title(f"{entry.model} ({status}): validation {validation} at threshold {entry.run['threshold']:.4f}",
                  fontsize=FONT + 1, color=INK, loc="left")
     figure.savefig(path, dpi=150)
 
@@ -282,7 +294,7 @@ def run_selection(settings: training_data.Settings, selection_id: str | None = N
     baseline_name, margin = gate_rule()
     selection_id = selection_id or f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-selection"
     out = Path(reports_dir or settings.reports_dir)
-    tags = {"purpose": "model selection (#107)", "data_version": training_data.data_version(settings.dvc_lock)}
+    tags = {"purpose": "model selection (#107)", "data_version": training_data.run_data_version(settings)}
     with mlflow_runs.tracked_run(settings, selection_id, tags):
         entries = {}
         for name in (baseline_name, *settings.candidates):
@@ -303,8 +315,9 @@ def run_selection(settings: training_data.Settings, selection_id: str | None = N
         files[0].write_text(json.dumps(content, indent=2) + "\n", encoding="utf-8")
         rows = comparison_rows(ranked, baseline, winner, bar)
         write_csv(rows, files[1])
-        write_comparison(rows, bar, margin, files[2])
-        write_confusion(subject, winner is not None, files[3])
+        validation = window_label(settings.splits["validation"])
+        write_comparison(rows, bar, margin, files[2], validation)
+        write_confusion(subject, winner is not None, files[3], validation)
         write_csv(slices.flat(content["test_slices"]["slices"]), files[4])
         metrics = {"gate_f1": float(bar), "baseline_validation_f1": float(baseline.f1)}
         if winner is not None:
@@ -326,15 +339,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", default=str(training_data.DEFAULT_CONFIG), help="training.csv path")
     parser.add_argument("--id", help="the selection's name, also the prefix of its run folders (default: UTC time)")
     parser.add_argument("--reports-dir", help="write the reports here instead of the config's reports_dir")
+    parser.add_argument("--manifest", help="the data manifest whose files the runs train on (#167): its sha256 is the "
+                                           "data version, and with split_policy rolling every run's windows roll with "
+                                           "its last_final_label_date (#168); default: the git dvc.lock and "
+                                           "training.csv's dates, as the DVC stage runs it")
     args = parser.parse_args(argv)
     try:
-        settings = training_data.load_settings(args.config)
+        settings = training_data.load_settings(args.config, manifest=args.manifest)
         content, out = run_selection(settings, args.id, args.reports_dir)
     except Exception as exc:  # a bad config, missing data, a failed run or an undefined gate
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
     print(f"selection {content['selection_id']}, data {content['data_version'][:19]}")
+    print(training_data.windows_note(settings))
     print(f"{'model':<20}{'val F1':>8}{'gate':>7}{'precision':>11}{'recall':>8}{'pr_auc':>8}"
           f"{'train s':>9}{'score ms':>10}{'size KB':>9}")
     def cell(value, width: int) -> str:

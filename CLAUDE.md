@@ -47,9 +47,9 @@ The map library (#172), the Gemini tier and daily call cap (#173), and the alert
 - No em dashes in docs, comments, or commit messages.
 
 ## Data and model rules
-- Splits are time-based, never shuffled: train 2015 to 2023, validate 2024, test 2025 to mid-2026.
+- Splits are time-based, never shuffled: train 2015 to 2023, validate 2024, test 2025 to mid-2026, the reference backtest. A retrain given a data manifest rolls them: test is the last 30 days with final labels, validation the 365 days before, train everything earlier (ADR-043).
 - A feature is used only if its history covers the training years.
-- Observed weather in training makes backtests upper bounds. Validation and test use Open-Meteo archived forecasts (CC BY 4.0, keep attribution).
+- Observed weather in training makes backtests upper bounds. Validation and test use Open-Meteo archived forecasts (CC BY 4.0, keep attribution). A retrain also trains on those forecasts, from 2024 on (ADR-043).
 - The 311 migration is a change point: new-system times carry a `+00` suffix but are Boston local (ADR-020), categories are not one-to-one. The old-to-new category mapping is a versioned file changed only by reviewed PR.
 - The target unit and surge rule are frozen by ADR before Model Development. Do not redefine them in code.
 
@@ -93,8 +93,11 @@ Commands live in the READMEs and the runbook, not here. Use only commands docume
 | Training stage in DVC, tuning runs | `docs/runbook/training.md` "Training stage (DVC, #107)", "Hyperparameter tuning (#109)" |
 | Gates, registry push, champion, rollback | `Model-Development/README.md` "Model registry: push, champion and rollback (M8)"; `docs/runbook/training.md` "Model registry (#111, ADR-006)", "dvc.lock check (#111)" |
 | Training image, workflow steps, local chain, Slack notice | `Model-Development/README.md` "Run it without our cloud", "Model CI/CD pipeline and training image"; `docs/runbook/model-ci.md` "Model CI/CD pipeline (#123)", "A Slack alert did not arrive" |
+| Monitor workflow, retrain dispatch | `Monitoring/README.md`; `docs/runbook/monitoring.md` "Monitor workflow (#163)" |
+| Dashboard and alert policies: apply, fire and resolve, what each alert means | `docs/runbook/monitoring.md` "Alert policies and dashboard (#171)", "Apply the alerting", "Fire and resolve each alert once" |
+| Agent service (daily brief): run locally, tests | `Agents/README.md` "Run it locally without our cloud", "Tests" |
 | MLflow server and local store | `Model-Development/README.md` "MLflow tracking server (M1)"; `docs/runbook/mlflow.md` "MLflow tracking server (#104)"; `docs/runbook/training.md` "MLflow tracking (#107)" |
 | Terraform, VM power, Airflow on the VM | `docs/runbook/project-1-terraform.md` "Project 1 infrastructure (Terraform)"; `docs/runbook/project-2-terraform.md` "Project 2 infrastructure (Terraform)"; `docs/runbook/project-1-terraform.md` "Stop the VM when idle"; `docs/runbook/airflow-vm.md` "Airflow on the VM"; `Deployment/terraform/README.md` "Testing the .env render", "Testing the code-sync units" |
-| Serving: run locally, tests, deploy, check a deploy, logs | `Serving/README.md` "Run it locally without our cloud", "Run it locally with project 2 read access", "Tests"; `docs/runbook/serving.md` "Deploy", "Check a deploy", "Read the logs" |
+| Serving: run locally, tests, deploy, check a deploy, roll back, logs | `Serving/README.md` "Run it locally without our cloud", "Run it locally with project 2 read access", "Tests"; `docs/runbook/serving.md` "Deploy", "Check a deploy", "Roll back", "Read the logs" |
 
 Human only, never run by Claude Code: `terraform apply` and `destroy`, `gcloud auth application-default login`, the project 2 bootstrap (ADR-030 "Bootstrap"), adding or rotating a secret value, and filling `.env` keys. The VM's `.env` is rendered at every boot from Secret Manager (ADR-034); nobody edits it. Steps: runbook "Adding a secret value", "API keys in .env", "Secrets on the VM (#64, ADR-034)", "Apply (human only)".

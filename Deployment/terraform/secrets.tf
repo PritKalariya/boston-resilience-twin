@@ -52,3 +52,31 @@ resource "google_secret_manager_secret" "project_1" {
 
   depends_on = [google_project_service.project_1]
 }
+
+# The Slack app token Cloud Monitoring posts the alert policies with (#171). A resource of its own, outside
+# local.all_secret_ids, on purpose: every slot of google_secret_manager_secret.project_1 is readable by
+# airflow-vm-sa (iam.tf, vm_sa_secrets), and the VM has no use for it. The named secret_writers
+# add its versions, and the person who applies reads it into TF_VAR_slack_auth_token for the plan and the
+# apply. The Slack channel in monitoring.tf takes it through a write-only argument, so the state never holds
+# it (ADR-015). A destroy leaves the token valid in Slack: the teardown revokes it in the Slack app. The
+# incoming webhook above cannot carry Cloud Monitoring's notifications, which post through Slack's API with an
+# app token.
+resource "google_secret_manager_secret" "slack_monitoring_token" {
+  project   = var.project_id
+  secret_id = "slack-monitoring-token"
+
+  replication {
+    auto {}
+  }
+
+  depends_on = [google_project_service.project_1]
+}
+
+resource "google_secret_manager_secret_iam_member" "slack_monitoring_token_writers" {
+  for_each = toset(var.secret_writers)
+
+  project   = var.project_id
+  secret_id = google_secret_manager_secret.slack_monitoring_token.secret_id
+  role      = "roles/secretmanager.secretVersionAdder"
+  member    = each.value
+}

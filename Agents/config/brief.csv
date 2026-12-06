@@ -1,0 +1,21 @@
+setting,value,options,note
+data_bucket,boston-resilience-twin-data,a Cloud Storage bucket name,"the project 1 data bucket (ADR-037): the brief reads the forecast, its manifest, the forecast rows and the monitoring files there, and writes forecasts/<forecast_date>.brief.json beside the forecast; the contract's source URIs name this bucket (docs/contracts/agent-brief.md)"
+gemini_model,gemini-3.8-flash,a Gemini model id on Vertex AI,"Gemini Flash (#173, chosen by its owner on 2026-12-02); the Vertex AI model versions page lists it as generally available, released 2026-09-02, retirement 2027-09-02 or later; gemini-2.5-flash retired on Vertex AI on 2026-10-20"
+gemini_location,global,"global, us, eu, or a region such as us-east1","where Vertex AI runs the model; gemini-3.8-flash is offered pay-as-you-go at global and the us and eu multi-regions, not in a single region such as us-east1"
+gemini_thinking_level,LOW,"LOW, MEDIUM or HIGH","thinking tokens are billed (Vertex AI's thinking page); LOW is the least gemini-3.8-flash takes: its model page says MINIMAL returns a validation error and lists no setting that turns thinking off; the model ignores temperature, so none is sent"
+gemini_max_output_tokens,4096,whole number of 1 or more,"the most tokens one call may return; a brief's text is a few hundred, and each log line's thoughtsTokenCount shows what thinking used"
+gemini_timeout_seconds,60,number above 0,how long one Gemini call may take
+gemini_retry_wait_seconds,5,number of 0 or more,"the first wait before calling Gemini again after a call that another may fix (a 408, 429 or 5xx from Vertex AI, a lost connection, or a reply cut off or empty); each next wait doubles, as Vertex AI's retry strategy page advises, so the three calls of a request wait at most 5 and then 10 seconds"
+max_calls_per_request,3,whole number of 1 or more,"the most Gemini calls one /brief request makes, whatever it asks for; the daily cap of 10 is kept by the evening run, which asks for at most what is left of it"
+monitoring_window,30d,7d or 30d,"the monitoring window model_health takes f1 and recall from; fairness.gap is over 30 days (docs/contracts/monitoring-output.md), so 30d puts the three numbers on one window"
+decimals_probability,2,whole number from 0 to 6,"a flagged neighborhood's probability, as the contract's example shows it (0.19)"
+decimals_threshold,3,whole number from 0 to 6,"the model threshold (0.096 in the contract's example): 2 decimals could show a probability below it and the threshold as the same number"
+decimals_ratio,1,whole number from 0 to 6,a 311 request ratio to the neighborhood's usual level (2.4)
+decimals_amount,1,whole number from 0 to 6,forecast precipitation or snowfall in millimeters (4.2)
+decimals_gust,1,whole number from 0 to 6,the forecast strongest gust in meters per second (14.8)
+decimals_count,0,whole number from 0 to 6,a count of weather alerts (1)
+decimals_health,2,whole number from 0 to 6,"f1, recall and the fairness gap, each from 0 to 1"
+ratios_per_unit,1,whole number of 0 or more,"how many 311 request ratios a flagged neighborhood names, highest first, each shown above 1.0 (its usual level); one, as in the contract's example"
+wind_advisory_gust_mph,46,number above 0,"a gust forecast is named when it reaches the National Weather Service Boston office's Wind Advisory gust criterion, gusts of 46 to 57 mph (Southern New England warning and advisory criteria); 46 mph is 20.6 meters per second"
+max_text_chars,3000,whole number of 1 or more,the longest text a brief may have
+cause_words,because;cause;caused;causes;causing;due to;driven by;drives;drove;leads to;led to;results in;resulted in;as a result;owing to;triggered by;thanks to;drive;lead to;leading to;result in;resulting in;trigger;triggers;triggered;triggering;driving;driven;explain;explains;explained;explaining,words or phrases separated by ;,"words that state a cause; the text may use none of them, except in the phrase ""not causes"" (the contract: inputs are associations, not causes); the critic (src/agents/critic.py) keeps the same words, and test_critic.py fails when the two lists differ"

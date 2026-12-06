@@ -74,6 +74,8 @@ class FakeRegistry:
 
     def download_file(self, object_name, local):
         self._call("download_file")
+        if object_name not in self.objects:  # as the bucket answers: 404, an HttpError
+            raise V.HttpError(f"GET {object_name} failed (404): No such object", 404)
         Path(local).write_bytes(self.objects[object_name])
         return Path(local)
 
@@ -582,6 +584,31 @@ def test_rescore_scores_the_production_version(settings, training, scored):
     assert record["trained_on"] == "sha256:old" and record["threshold"] == 0.4
 
 
+def test_rescore_on_manifest_data_records_the_manifests_version_and_the_champion_check_takes_it(
+        settings, training, scored, tmp_path):
+    """#167: a run from a data manifest re-scores the champion on the manifest's data version, so the gates
+    input and the promotion compare the challenger and the champion on the same one."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import training_helpers as H
+
+    manifest = H.write_manifest(tmp_path)
+    version = "sha256:" + hashlib.sha256(manifest.read_bytes()).hexdigest()
+    on_manifest = replace(training, manifest=training_data.read_manifest(manifest))
+    client = FakeRegistry(settings)
+    champion = champion_in_bucket(settings, client)
+    block, _ = R.rescore(settings, on_manifest, client)
+    assert block["data_version"] == version != DATA
+    metrics = {"data_version": version, "candidate": {"tp": 9, "fn": 3}}
+    assert R.set_champion_block(metrics, block)["champion"] == block
+    production = {"versionId": champion}
+    report = {"decision": "promote", "data_version": version, "champion": block}
+    assert R.decide(report, version, production) is True
+    with pytest.raises(R.RegistryError, match="not re-scored on the challenger's data version"):
+        R.decide({**report, "champion": {**block, "data_version": DATA}}, version, production)
+    with pytest.raises(R.RegistryError, match="the champion was re-scored on"):
+        R.set_champion_block({**metrics, "data_version": DATA}, block)
+
+
 def test_rescore_refuses_a_changed_model_file(settings, training, scored):
     client = FakeRegistry(settings)
     champion_in_bucket(settings, client, recorded="sha256:" + "0" * 64)
@@ -625,6 +652,44 @@ def test_score_champion_uses_the_shared_threshold_rule(monkeypatch, training):
         R.score_champion(renamed, {}, training)
 
 
+def test_score_champion_reads_the_challengers_rolling_validation_rows(tmp_path):
+    """On a retrain the champion is scored on the challenger's rolling validation days (#168, ADR-026)."""
+    from sklearn.linear_model import LogisticRegression
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import training_helpers as H
+
+    config, manifest = H.write_repo(tmp_path), H.write_manifest(tmp_path)  # last final label day 2026-09-28
+    rolling, fixed = training_data.load_settings(config, manifest=manifest), training_data.load_settings(config)
+    table, _ = training_data.load_table(fixed)
+    train = table[table["split"] == "train"]
+    saved = LogisticRegression().fit(train[["day_of_week"]], train["label"])  # a champion from an earlier run
+    for settings in (rolling, fixed):
+        rows, _ = training_data.load_table(settings)
+        validation = rows[(rows["split"] == "validation") & rows["scored"]]
+        scores = R.score_champion(saved, {}, settings)
+        assert scores["rows"] == len(validation) and scores["tp"] + scores["fn"] == int(validation["label"].sum())
+    assert R.score_champion(saved, {}, rolling)["rows"] == 2 * 365  # 2025-08-30 to 2026-08-29, two neighborhoods
+    assert R.score_champion(saved, {}, fixed)["rows"] == 2 * 366  # 2024
+
+
+def test_cli_rescore_loads_the_training_settings_with_the_manifest(monkeypatch, training, tmp_path):
+    seen = []
+
+    def load(path=None, manifest=None):
+        seen.append(manifest)
+        return training
+
+    def no_access(settings):
+        raise V.NoAccess("refused (403)")
+
+    monkeypatch.setattr(training_data, "load_settings", load)
+    monkeypatch.setattr(V, "VertexClient", no_access)
+    metrics = write_json(tmp_path / "metrics.json", {"data_version": DATA, "candidate": {"tp": 1, "fp": 0, "fn": 0}})
+    assert R.main(["--manifest", "artifacts/manifest.json", "rescore", "--metrics", str(metrics)]) == 0
+    assert seen == ["artifacts/manifest.json"]
+
+
 def test_set_champion_block_compares_like_with_like():
     metrics = {"data_version": DATA, "candidate": {"tp": 9, "fp": 1, "fn": 3}}
     block = {"tp": 8, "fp": 2, "fn": 4, "data_version": DATA, "model_version": "1"}
@@ -653,7 +718,7 @@ def test_mlflow_tag_failure_is_a_reason_not_an_error(training, monkeypatch):
 def cli(monkeypatch, settings, training):
     """main() with training.csv pointing at tmp_path and VertexClient replaced by one FakeRegistry."""
     client = FakeRegistry(settings)
-    monkeypatch.setattr(training_data, "load_settings", lambda path=None: training)
+    monkeypatch.setattr(training_data, "load_settings", lambda path=None, manifest=None: training)
     monkeypatch.setattr(V, "VertexClient", lambda s: client)
     return client
 
@@ -680,7 +745,7 @@ def test_cli_push_and_promote_skip_without_access(monkeypatch, training, tmp_pat
     def no_access(settings):
         raise V.NoAccess("no Google credentials")
 
-    monkeypatch.setattr(training_data, "load_settings", lambda path=None: training)
+    monkeypatch.setattr(training_data, "load_settings", lambda path=None, manifest=None: training)
     monkeypatch.setattr(V, "VertexClient", no_access)
     gate_file = write_json(tmp_path / "gate.json", gate())
     record = tmp_path / "push.json"
@@ -689,6 +754,114 @@ def test_cli_push_and_promote_skip_without_access(monkeypatch, training, tmp_pat
     assert R.main(["promote", "--push-record", str(record), "--gate-report", str(gate_file)]) == 0
     assert "promotion skipped" in capsys.readouterr().out
     assert R.main(["status"]) == 2  # a person runs status and rollback: no access is an error
+
+
+def test_a_winner_equal_to_the_champion_is_not_registered(settings, training):
+    """#175: the winner's model.joblib has the sha256 the champion's metadata.json records."""
+    client = FakeRegistry(settings)
+    version = champion_in_bucket(settings, client, model_bytes=b"a saved model")
+    before = (dict(client.objects), copy.deepcopy(client.versions))
+    record = R.push(settings, training, client, gate("keep_champion", champion=version))
+    assert record["unchanged"] == version and record["alias"] == "production"
+    assert record["model_sha256"] == "sha256:" + hashlib.sha256(b"a saved model").hexdigest()
+    assert "version_id" not in record and "nothing registered" in record["reason"]
+    assert (client.objects, client.versions) == before  # no upload, no version, no alias moved
+    assert "upload_file" not in client.calls and "upload_version" not in client.calls
+
+
+def test_a_winner_other_than_the_champion_is_registered(settings, training):
+    client = FakeRegistry(settings)
+    version = champion_in_bucket(settings, client, model_bytes=b"the champion's model")
+    record = R.push(settings, training, client, gate("promote", champion=version))
+    assert "unchanged" not in record and record["version_id"] == str(int(version) + 1)
+    assert client.aliases() == {version: ["production"], record["version_id"]: ["candidate"]}
+
+
+WINNER_SHA = "sha256:" + hashlib.sha256(b"a saved model").hexdigest()  # the training fixture's model.joblib
+
+
+def test_with_no_model_or_no_production_alias_the_winner_is_registered(settings, training):
+    client = FakeRegistry(settings)  # no model yet
+    assert R.push(settings, training, client, gate())["version_id"] == "1"
+    client = FakeRegistry(settings, versions=1)  # a model, but no version holds production
+    assert R.push(settings, training, client, gate())["version_id"] == "2"
+    assert "download_file" not in client.calls  # nothing to compare with
+
+
+def test_a_champion_without_a_recorded_model_hash_is_not_compared(settings, training):
+    client = FakeRegistry(settings)
+    version = champion_in_bucket(settings, client, model_bytes=b"a saved model")
+    folder = R.files_folder(settings, client.versions[version])
+    client.objects[f"{folder}/metadata.json"] = json.dumps({"files": {"run.json": "sha256:" + "0" * 64}}).encode()
+    record = R.push(settings, training, client, gate("keep_champion", champion=version))
+    assert "unchanged" not in record and record["version_id"] == str(int(version) + 1)
+
+
+@pytest.mark.parametrize(("metadata", "message"), [
+    (None, "404"),  # the champion's metadata.json is missing
+    (b"not json", "is not JSON"),
+    (b"[1, 2]", "is not a JSON object"),
+    (json.dumps({"files": ["model.joblib", WINNER_SHA]}).encode(), "`files` that is not a JSON object"),
+    (json.dumps({"files": WINNER_SHA}).encode(), "`files` that is not a JSON object"),
+])
+def test_unreadable_champion_metadata_fails_the_push_before_any_upload(settings, training, metadata, message):
+    client = FakeRegistry(settings)
+    version = champion_in_bucket(settings, client, model_bytes=b"a saved model")
+    folder = R.files_folder(settings, client.versions[version])
+    if metadata is None:
+        del client.objects[f"{folder}/metadata.json"]
+    else:
+        client.objects[f"{folder}/metadata.json"] = metadata
+    before = dict(client.objects)
+    with pytest.raises(R.RegistryError, match=message) as caught:
+        R.push(settings, training, client, gate("keep_champion", champion=version))
+    assert not isinstance(caught.value, V.NoAccess)
+    assert client.objects == before and set(client.versions) == {version}
+
+
+def test_a_refused_champion_download_fails_the_push(settings, training):
+    client = FakeRegistry(settings)
+    version = champion_in_bucket(settings, client, model_bytes=b"a saved model")
+    client.deny = "download_file"  # project 2 answered find_model, then refused: an error, not a skip
+    with pytest.raises(R.RegistryError, match="after the access check"):
+        R.push(settings, training, client, gate("keep_champion", champion=version))
+    assert set(client.versions) == {version} and "upload_file" not in client.calls
+
+
+@pytest.mark.parametrize("break_it", ["missing", "not json", "files a list", "refused"])
+def test_cli_push_exits_2_when_the_champion_cannot_be_compared(cli, settings, tmp_path, capsys, break_it):
+    """The CLI ends every way the comparison fails with exit 2 and `error:`, never a traceback (exit 1 is
+    the gates')."""
+    version = champion_in_bucket(settings, cli, model_bytes=b"a saved model")
+    metadata = f"{R.files_folder(settings, cli.versions[version])}/metadata.json"
+    if break_it == "missing":
+        del cli.objects[metadata]
+    elif break_it == "not json":
+        cli.objects[metadata] = b"{"
+    elif break_it == "files a list":
+        cli.objects[metadata] = json.dumps({"files": []}).encode()
+    else:
+        cli.deny = "download_file"
+    gate_file = write_json(tmp_path / "gate.json", gate("keep_champion", champion=version))
+    assert R.main(["push", "--gate-report", str(gate_file), "--out", str(tmp_path / "push.json"),
+                   "--require-access"]) == 2
+    assert capsys.readouterr().err.startswith("error: ")
+    assert not (tmp_path / "push.json").exists() and set(cli.versions) == {version}
+
+
+def test_cli_an_unchanged_push_keeps_the_champion(cli, settings, tmp_path, capsys):
+    version = champion_in_bucket(settings, cli, model_bytes=b"a saved model")
+    gate_file = write_json(tmp_path / "gate.json", gate("keep_champion", champion=version))
+    record = tmp_path / "push.json"
+    assert R.main(["push", "--gate-report", str(gate_file), "--out", str(record), "--require-access"]) == 0
+    assert "registry push skipped: model.joblib equals the champion's" in capsys.readouterr().out
+    promo = tmp_path / "promo.json"
+    assert R.main(["promote", "--push-record", str(record), "--gate-report", str(gate_file),
+                   "--out", str(promo), "--require-access"]) == 0
+    assert "kept the champion, version " + version in capsys.readouterr().out
+    out = json.loads(promo.read_text())
+    assert out["decision"] == "keep_champion" and out["champion"] == version and out["unchanged"] is True
+    assert cli.aliases() == {version: ["production"]}
 
 
 def test_cli_bad_input_exits_2(cli, tmp_path, capsys):
@@ -709,7 +882,7 @@ def test_cli_rescore_without_access_leaves_champion_null(monkeypatch, training, 
     def no_access(settings):
         raise V.NoAccess("refused (403)")
 
-    monkeypatch.setattr(training_data, "load_settings", lambda path=None: training)
+    monkeypatch.setattr(training_data, "load_settings", lambda path=None, manifest=None: training)
     monkeypatch.setattr(V, "VertexClient", no_access)
     metrics = write_json(tmp_path / "metrics.json", {"data_version": DATA, "candidate": {"tp": 1, "fp": 0, "fn": 0}})
     assert R.main(["rescore", "--metrics", str(metrics)]) == 0

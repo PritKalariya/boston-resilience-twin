@@ -49,16 +49,17 @@ variable "project_admins" {
   description = <<-EOT
     IAM member strings for teammates who plan, apply and debug CI in
     project 2, for example ["user:name@northeastern.edu"]. They get
-    roles/editor, roles/resourcemanager.projectIamAdmin, roles/run.admin and
-    roles/iam.serviceAccountAdmin (ADR-030 explains why not roles/owner,
-    ADR-036 the last two). No default: supplied through a tfvars file that is
-    never committed.
+    roles/editor, roles/resourcemanager.projectIamAdmin, roles/run.admin,
+    roles/iam.serviceAccountAdmin and roles/monitoring.metricsScopesAdmin
+    (ADR-030 explains why not roles/owner, ADR-036 the next two, ADR-049
+    the last). No default: supplied through a tfvars file that is never
+    committed.
   EOT
   type        = list(string)
 }
 
 variable "airflow_vm_sa_email" {
-  description = "The Airflow VM's service account in project 1 (Deployment/terraform service_account.tf). It is the only identity besides project admins that may call brt-model (roles/run.invoker, ADR-038)."
+  description = "The Airflow VM's service account in project 1 (Deployment/terraform service_account.tf). It is the only identity holding roles/run.invoker on brt-model (ADR-038) and on brt-agent (ADR-044). Project admins (roles/run.admin) and ci-writer (project-level roles/run.developer, which includes run.routes.invoke) can also call it (ADR-042)."
   type        = string
   default     = "airflow-vm-sa@boston-resilience-twin.iam.gserviceaccount.com"
 }

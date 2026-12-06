@@ -203,8 +203,10 @@ def run_folder(tmp_path, recall_higher=0.4, recall_lower=0.45):
                       rows_for(by_group(0.7, 0.7), split="test", start="2025-01-01")], ignore_index=True)
     frame = predictions.make_predictions(rows, "lightgbm", rows["prediction"].astype(float), 0.5)
     predictions.write_predictions(frame, run / "predictions.parquet")
+    windows = {split: [first.date().isoformat(), last.date().isoformat()] for split, (first, last) in SPLITS.items()}
     (run / "run.json").write_text(json.dumps({"model": "lightgbm", "run_id": "ci-lightgbm", "threshold": 0.5,
-                                              "data_version": "sha256:x", "mlflow": {"run_id": "abc"}}))
+                                              "data_version": "sha256:x", "mlflow": {"run_id": "abc"},
+                                              "settings": {"splits": windows}}))
     features = tmp_path / "features.parquet"
     features_for(lambda hood: 0.0001).to_parquet(features)
     return run, features
@@ -231,8 +233,9 @@ def test_analyse_says_when_the_reporting_bias_cannot_be_measured(tmp_path):
     assert content["reporting_bias"] == [] and "Not available" in files[2].read_text()
 
 
-def settings_for(features):
-    return SimpleNamespace(features=features, splits=SPLITS, mlflow_experiment="x", mlflow_store=Path("unused"))
+def settings_for(features, splits=SPLITS):
+    return SimpleNamespace(features=features, splits=splits, split_policy="fixed", mlflow_experiment="x",
+                           mlflow_store=Path("unused"))
 
 
 @pytest.mark.parametrize("recall_higher, code", [(0.40, 0), (0.10, 1)])
@@ -240,7 +243,7 @@ def test_main_exits_0_on_a_pass_and_1_on_a_fail(tmp_path, monkeypatch, capsys, r
     import training_data
 
     run, features = run_folder(tmp_path, recall_higher)
-    monkeypatch.setattr(training_data, "load_settings", lambda path: settings_for(features))
+    monkeypatch.setattr(training_data, "load_settings", lambda path, manifest=None: settings_for(features))
     assert bias.main(["--run", str(run), "--out-dir", str(tmp_path / "out"), "--no-mlflow"]) == code
     assert ("pass" if code == 0 else "FAIL") in capsys.readouterr().out
 
@@ -250,9 +253,26 @@ def test_main_exits_2_on_a_broken_run(tmp_path, monkeypatch, capsys):
 
     run, features = run_folder(tmp_path)
     (run / "run.json").write_text("{}")
-    monkeypatch.setattr(training_data, "load_settings", lambda path: settings_for(features))
+    monkeypatch.setattr(training_data, "load_settings", lambda path, manifest=None: settings_for(features))
     assert bias.main(["--run", str(run), "--no-mlflow"]) == 2
     assert "error" in capsys.readouterr().err
+
+
+def test_main_refuses_windows_other_than_the_runs(tmp_path, monkeypatch, capsys):
+    """A rolling run reported with training.csv's dates (no --manifest) would use the wrong windows (#168)."""
+    import training_data
+
+    run, features = run_folder(tmp_path)
+    other = {**SPLITS, "test": (pd.Timestamp("2025-01-01"), pd.Timestamp("2025-01-30"))}
+    seen = []
+
+    def load(path, manifest=None):
+        seen.append(manifest)
+        return settings_for(features, other)
+
+    monkeypatch.setattr(training_data, "load_settings", load)
+    assert bias.main(["--run", str(run), "--manifest", "m.json", "--no-mlflow"]) == 2
+    assert seen == ["m.json"] and "pass the --manifest it was trained with" in capsys.readouterr().err
 
 
 def test_main_exits_2_when_mlflow_fails(tmp_path, monkeypatch, capsys):
@@ -264,7 +284,7 @@ def test_main_exits_2_when_mlflow_fails(tmp_path, monkeypatch, capsys):
     def broken(*args, **kwargs):
         raise MlflowException("the tracking store is unreachable")
 
-    monkeypatch.setattr(training_data, "load_settings", lambda path: settings_for(features))
+    monkeypatch.setattr(training_data, "load_settings", lambda path, manifest=None: settings_for(features))
     monkeypatch.setattr(bias, "log_files", broken)
     assert bias.main(["--run", str(run), "--out-dir", str(tmp_path / "out")]) == 2
     assert "tracking store is unreachable" in capsys.readouterr().err
@@ -280,7 +300,7 @@ def test_main_logs_the_files_to_the_runs_mlflow_run(tmp_path, monkeypatch):
 
     run, features = run_folder(tmp_path)
     logged = []
-    monkeypatch.setattr(training_data, "load_settings", lambda path: settings_for(features))
+    monkeypatch.setattr(training_data, "load_settings", lambda path, manifest=None: settings_for(features))
     monkeypatch.setattr(bias, "log_files", lambda run_dir, files, settings: logged.append((run_dir, [f.name for f in files])))
     assert bias.main(["--run", str(run), "--out-dir", str(tmp_path / "out")]) == 0
     assert logged == [(run, ["bias.json", "bias_slices.csv", "bias_report.md", "bias_recall.png"])]

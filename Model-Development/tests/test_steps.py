@@ -8,6 +8,7 @@ the real data.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -380,6 +381,110 @@ def test_gates_take_the_evaluate_steps_metrics(built, tmp_path):
     assert report["data_version"] == read(built.art / "metrics.json")["data_version"]
 
 
+# --- the rolling split (#168) --------------------------------------------------
+
+# The windows of a data manifest whose last final label day is 2026-09-28: the synthetic labels run to
+# 2026-09-30, so the last two days are provisional and in no split.
+ROLLING = {"train": ["2015-01-01", "2025-08-29"], "validation": ["2025-08-30", "2026-08-29"],
+           "test": ["2026-08-30", "2026-09-28"]}
+
+
+def manifest_naming(repo: Built) -> Path:
+    """A data manifest whose labels and features entries are the repo's own files, as model.yml pulls them."""
+    settings = repo.settings()
+    files = json.loads(H.FIXTURE_MANIFEST.read_text(encoding="utf-8"))["files"]
+    for name in ("labels", "features"):
+        content = getattr(settings, name).read_bytes()
+        md5 = hashlib.md5(content).hexdigest()
+        files[name] = {"md5": md5, "size_bytes": len(content),
+                       "content_path": f"gs://boston-resilience-twin-data/dvc/files/md5/{md5[:2]}/{md5[2:]}"}
+    return H.write_manifest(repo.root, files=files)
+
+
+@pytest.fixture(scope="module")
+def rolling(tmp_path_factory):
+    """The pull, train and evaluate steps run once on a repo like built's, all given a data manifest that
+    names its files: a retrain (#167, #168)."""
+    root = tmp_path_factory.mktemp("rolling")
+    repo = Built(root, _repo(root), root / "artifacts")
+    manifest = manifest_naming(repo)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv("MLFLOW_TRACKING_URI", raising=False)
+        patch.delenv("GITHUB_SHA", raising=False)
+        for step in (s_pull, s_train, s_evaluate):
+            assert step.main([*repo.args(), "--manifest", str(manifest)]) == 0
+    return repo, manifest
+
+
+def test_a_manifest_run_records_the_manifests_sha256_as_its_data_version(rolling):
+    """#167: the data version is the manifest's, in data_version.txt, every run, the gates input and the bias
+    report, so the registry push and the champion check carry it."""
+    repo, manifest = rolling
+    version = "sha256:" + hashlib.sha256(manifest.read_bytes()).hexdigest()
+    assert (repo.art / "data_version.txt").read_text().strip() == version
+    assert version != D.data_version(repo.settings().dvc_lock)
+    for model in ("seasonal", "logreg", "lightgbm"):
+        assert read(repo.settings().runs_dir / C.run_id(model) / "run.json")["data_version"] == version
+    assert read(repo.art / "metrics.json")["data_version"] == version
+    assert read(repo.art / "bias" / "bias.json")["data_version"] == version
+
+
+def test_the_pull_step_refuses_files_that_are_not_the_manifests(copy, capsys):
+    manifest = manifest_naming(copy)
+    labels = copy.settings().labels
+    labels.write_bytes(labels.read_bytes() + b"\0")  # still parquet-looking, another md5 and size
+    (copy.art / "data_version.txt").unlink()
+    assert s_pull.main([*copy.args(), "--manifest", str(manifest)]) == 2
+    err = capsys.readouterr().err
+    assert "labels: " in err and "but the manifest lists md5" in err
+    assert not (copy.art / "data_version.txt").exists()
+
+
+def test_the_pull_step_given_a_manifest_says_the_files_match(copy, capsys):
+    assert s_pull.main([*copy.args(), "--manifest", str(manifest_naming(copy))]) == 0
+    assert "labels and features match the manifest of 2026-10-01" in capsys.readouterr().out
+
+
+def test_a_rolling_run_trains_the_baseline_and_the_candidates_on_the_manifests_windows(rolling):
+    repo, _ = rolling
+    runs = repo.settings().runs_dir
+    for model in ("seasonal", "logreg", "lightgbm"):
+        run = read(runs / C.run_id(model) / "run.json")
+        assert run["settings"]["splits"] == ROLLING and run["settings"]["split_policy"] == "rolling"
+        assert run["settings"]["manifest"]["last_final_label_date"] == "2026-09-28"
+        frame = pd.read_parquet(runs / C.run_id(model) / "predictions.parquet")
+        for split in ("validation", "test"):
+            days = pd.to_datetime(frame.loc[frame["split"] == split, "date"])
+            assert (days.min(), days.max()) == (pd.Timestamp(ROLLING[split][0]), pd.Timestamp(ROLLING[split][1]))
+    assert read(repo.art / "evaluation.json")["winner"] in ("logreg", "lightgbm")
+    assert read(repo.art / "bias" / "bias.json")["splits"] == ["validation"]
+
+
+def test_the_gates_and_the_reload_check_run_unchanged_on_a_rolling_split(rolling, tmp_path):
+    repo, manifest = rolling
+    code = G.main(["--metrics", str(repo.art / "metrics.json"), "--out", str(tmp_path / "report.json")])
+    assert code in (0, 1) and read(tmp_path / "report.json")["decision"] in ("promote", "keep_champion", "blocked")
+    assert s_reload.main([*repo.args(), "--manifest", str(manifest)]) == 0
+    assert read(repo.art / "reload_check.json")["rows"] == 365 * len(UNITS)  # the rolling validation year
+
+
+def test_a_step_without_the_runs_manifest_stops_before_reading_other_days(rolling, capsys):
+    repo, _ = rolling
+    assert s_evaluate.main(repo.args()) == 2  # training.csv's dates, not the ones the runs were trained on
+    assert "pass the --manifest it was trained with" in capsys.readouterr().err
+    assert s_reload.main(repo.args()) == 2
+    assert "pass the --manifest it was trained with" in capsys.readouterr().err
+
+
+def test_the_rescore_step_hands_the_manifest_to_the_registry(rolling, monkeypatch):
+    repo, manifest = rolling
+    calls = []
+    monkeypatch.setattr(C, "registry_main", lambda args, what: calls.append(args))
+    assert s_rescore.main([*repo.args(), "--manifest", str(manifest)]) == 0
+    assert calls[0][:4] == ["--training-config", str(repo.config), "--manifest", str(manifest)]
+    assert "rescore" in calls[0]
+
+
 def test_reconciliation_failure_is_caught_here():
     groups = {"lower": {"positives": 6, "true_positives": 3}, "higher": {"positives": 4, "true_positives": 2}}
     excluded = {"Harbor Islands": {"positives": 0, "true_positives": 0, "reason": "ungrouped"}}
@@ -684,7 +789,9 @@ def test_without_access_the_steps_skip_off_main_and_fail_on_main(copy, monkeypat
 
 def test_two_main_runs_push_promote_and_rescore_the_champion(copy, vertex, monkeypatch, capsys):
     """Run 1 has no champion: its winner is pushed and becomes production. Run 2 retrains on the same data:
-    the champion is downloaded, its sha256 checked, re-scored on the same validation rows, and compared."""
+    the champion is downloaded, its sha256 checked, re-scored on the same validation rows, and compared, and
+    its winner, the champion's model file again, is not registered (#175). A second push of another model file
+    is test_set_champion_keep_changes_nothing."""
     monkeypatch.setenv("MAIN_RUN", "true")
     as_in_the_image(copy, monkeypatch)
     assert s_rescore.main(copy.args()) == 0
@@ -715,19 +822,24 @@ def test_two_main_runs_push_promote_and_rescore_the_champion(copy, vertex, monke
     assert s_rescore.main(copy.args()) == 0
     champion = read(copy.art / "metrics.json")["champion"]
     assert champion["model_version"] == "1" and champion["data_version"] == read(copy.art / "metrics.json")["data_version"]
-    if read(copy.art / "evaluation.json")["winner"] == winner:  # the same model, the same rows: the same counts
-        assert {k: champion[k] for k in ("tp", "fp", "fn")} == first_counts
-    code = gates_and_reload(copy)
-    decision = read(copy.art / "gate_report.json")["decision"]
-    assert (code, decision) in ((0, "promote"), (0, "keep_champion"))
+    # Trained again in the same process on the same data: the same winner, the same counts and the same
+    # model.joblib bytes. That holds on one machine type only (LightGBM records its thread count, #206), so
+    # it is asserted here and not across machines.
+    assert read(copy.art / "evaluation.json")["winner"] == winner
+    assert {k: champion[k] for k in ("tp", "fp", "fn")} == first_counts
+    assert gates_and_reload(copy) == 0
+    assert read(copy.art / "gate_report.json")["decision"] == "keep_champion"  # a tie keeps the champion
     assert s_registry.main(copy.args()) == 0
-    assert read(copy.art / "push.json")["version_id"] == "2"  # a new folder: the MLflow run id differs
+    # #175: the retrain saved the champion's model file again, so nothing is registered or moved
+    again = read(copy.art / "registry.json")
+    assert again["model"]["sha256"] == registry["model"]["sha256"]
+    assert (again["pushed"], again["model_version"], again["unchanged"]) == (False, None, "1")
+    assert read(copy.art / "push.json")["unchanged"] == "1" and set(vertex.versions) == {"1"}
+    capsys.readouterr()
     assert s_champion.main(copy.args(config=False)) == 0
-    if decision == "promote":
-        assert vertex.aliases() == {"1": ["previous"], "2": ["candidate", "production"]}
-    else:
-        assert vertex.aliases() == {"1": ["production"], "2": ["candidate"]}
-        assert not (copy.art / "champion.json").exists() and "keep champion" in capsys.readouterr().out
+    assert vertex.aliases() == {"1": ["candidate", "production"]}
+    assert not (copy.art / "champion.json").exists() and "keep champion" in capsys.readouterr().out
+    assert read(copy.art / "promotion.json")["unchanged"] is True
 
 
 def test_registry_push_checks_the_reload_check_and_the_data_version(copy, vertex, monkeypatch):
@@ -802,6 +914,8 @@ def test_set_champion_keep_changes_nothing(copy, vertex, monkeypatch, capsys):
     data = read(run / "run.json")
     data["mlflow"]["run_id"] = "f" * 32  # another training run of the same model: a new bucket folder
     (run / "run.json").write_text(json.dumps(data))
+    with (run / "model.joblib").open("ab") as saved:  # and another model file, or the push skips it (#175)
+        saved.write(b"\0")
     report = read(copy.art / "gate_report.json")
     champion = {"model_version": "1", "data_version": report["data_version"], "tp": 1, "fp": 0, "fn": 0, "f1": 0.5}
     (copy.art / "gate_report.json").write_text(json.dumps({**report, "decision": "keep_champion", "champion": champion}))
@@ -908,6 +1022,33 @@ def test_a_failure_message_names_the_failed_step_and_says_not_pushed(gate_art, k
     text = notify.build_message(kind, gate_art, **RUN, failed_step="Reload check")
     assert "Failed step: Reload check" in text and "not pushed" in text
     assert notify.build_message(kind, gate_art, **RUN).count("Failed step: unknown") == 1
+
+
+def test_a_failed_set_champion_after_a_registered_push_does_not_say_not_pushed(gate_art, monkeypatch):
+    """#175: Set champion failed, but the registry push step had registered the version."""
+    record = {"pushed": True, "model_version": "projects/p/locations/r/models/m@18"}
+    (gate_art / "registry.json").write_text(json.dumps(record))
+    sent = []
+    monkeypatch.setenv(notify.WEBHOOK_ENV, "https://example.invalid/hook")
+    monkeypatch.setattr(notify, "post", lambda url, payload: sent.append(payload))
+    assert notify.main(notify_args(gate_art, "failure", "0", main=True, failed="Set champion")) == 0
+    text = sent[0]["text"]
+    assert "Failed step: Set champion" in text and "not pushed" not in text
+    assert "registered as projects/p/locations/r/models/m@18" in text and "registry.py status" in text
+
+
+@pytest.mark.parametrize("record", [
+    {"pushed": False, "model_version": None, "skipped": "no project 2 access"},
+    {"pushed": False, "model_version": None, "unchanged": "1"},  # the winner was the champion's model file
+    {"pushed": True, "model_version": None},
+    {"pushed": "true", "model_version": "m@1"},
+    ["not", "an", "object"],
+])
+def test_a_registry_record_without_a_registered_version_still_says_not_pushed(gate_art, record):
+    (gate_art / "registry.json").write_text(json.dumps(record))
+    text = notify.build_message(notify.PIPELINE_FAILED, gate_art, **RUN, failed_step="Set champion")
+    assert notify.NOT_PUSHED == "Model not pushed: the registry and the champion are unchanged"
+    assert notify.NOT_PUSHED in text.splitlines() and "registered as" not in text
 
 
 def test_the_message_never_carries_a_test_metric(gate_art):

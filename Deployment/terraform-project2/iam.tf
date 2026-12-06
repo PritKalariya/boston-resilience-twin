@@ -77,13 +77,17 @@ resource "google_storage_bucket_iam_member" "ci_writer_models_read" {
 # project IAM, and IAM on the two resource types Deployment grants on, which
 # Editor cannot set: Cloud Run services (run.admin, for run.invoker) and
 # service accounts (serviceAccountAdmin, for actAs on the runtime account).
-# ADR-036 records the widening and what it allows.
+# metricsScopesAdmin holds monitoring.metricsScopes.link, which Editor lacks:
+# project 1's apply adds this project to project 1's metrics scope (#171), and
+# the link needs the permission in both projects. ADR-036 records the first
+# widening and ADR-049 this one, with its teardown order.
 locals {
   admin_roles = [
     "roles/editor",
     "roles/resourcemanager.projectIamAdmin",
     "roles/run.admin",
     "roles/iam.serviceAccountAdmin",
+    "roles/monitoring.metricsScopesAdmin",
   ]
   admin_grants = {
     for pair in setproduct(var.project_admins, local.admin_roles) :
@@ -123,4 +127,18 @@ resource "google_service_account_iam_member" "ci_writer_act_as_serving" {
   service_account_id = google_service_account.brt_serving.name
   role               = "roles/iam.serviceAccountUser"
   member             = "serviceAccount:${google_service_account.ci_writer.email}"
+}
+
+# --- CI writer: rollout reporting (ADR-042) ------------------------------------
+
+# One Cloud Logging entry per rollout, written by `gcloud logging write brt-deploy` in the deploy workflow.
+# roles/logging.logWriter holds logging.logEntries.create and nothing that reads or deletes logs. It is a
+# project-level grant, because the role cannot be limited to one log. It amends ADR-030's list of
+# ci-writer roles.
+resource "google_project_iam_member" "ci_writer_log_writer" {
+  project = var.project_id
+  role    = "roles/logging.logWriter"
+  member  = "serviceAccount:${google_service_account.ci_writer.email}"
+
+  depends_on = [google_project_service.project_2]
 }
