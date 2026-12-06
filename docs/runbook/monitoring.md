@@ -166,6 +166,27 @@ Prit applies, with the project 1 steps ([Apply](project-1-terraform.md#apply)). 
 
 After the apply, open the dashboard in project 1's Cloud Monitoring and take a dated screenshot for the PR.
 
+### Read the alerting
+
+Anyone with `roles/viewer` in project 1 can read the dashboard, the policies, the channels and the incidents. In the console: project 1's Cloud Monitoring, Dashboards, then Alerting. The `gcloud monitoring` commands also need `serviceusage.services.use`, which `roles/viewer` lacks, so from the command line read the API with your gcloud login instead:
+
+```bash
+T=$(gcloud auth print-access-token); P=https://monitoring.googleapis.com
+curl -sS -H "Authorization: Bearer $T" "$P/v1/projects/boston-resilience-twin/dashboards" | jq -r '.dashboards[] | "\(.displayName)  \(.name)"'
+curl -sS -H "Authorization: Bearer $T" "$P/v3/projects/boston-resilience-twin/alertPolicies" | jq -r '.alertPolicies[] | "\(.displayName) | enabled \(.enabled) | \(.conditions | length) conditions | \(.combiner)"'
+curl -sS -H "Authorization: Bearer $T" "$P/v3/projects/boston-resilience-twin/notificationChannels" | jq -r '.notificationChannels[] | "\(.displayName) | \(.type) | enabled \(.enabled)"'
+curl -sS -H "Authorization: Bearer $T" "$P/v3/projects/boston-resilience-twin/alerts" | jq -r '.alerts[] | select(.policy.displayName | startswith("brt: ")) | "\(.state) \(.openTime) \(.closeTime // "-") \(.policy.displayName)"' | sort -k2
+unset T
+```
+
+Run on 2026-12-06 after #233 merged:
+- **Dashboards:** one, `brt: model health, drift and serving (#171)`.
+- **Policies:** five, each enabled. `brt: Cloud Run error rate` has two conditions joined with `AND_WITH_MATCHING_RESOURCE`, `brt: F1 decay` two with `AND`, `brt: monitor stopped` two with `OR`, and the other two one each.
+- **Channels:** two, one `slack` and one `email`, both enabled. The channel names hide the addresses; a channel's `labels` hold them, so do not paste the raw response anywhere.
+- **Incidents:** each `CLOSED`, the ones fired on 2026-12-06 ([Fire and resolve each alert once](#fire-and-resolve-each-alert-once)). `brt: Cloud Run error rate` and `brt: F1 decay` list two each, with the same times: one per condition, since both must hold. An open incident shows `OPEN` and `-` for its close time.
+
+The access token lasts about an hour and is never printed. `unset T` drops it from the shell.
+
 ### Fire and resolve each alert once
 
 The evidence for #171 is one open and one close notification per policy, in Slack and email. Each policy on a custom metric is fired with one point written to its real series, then resolved with a normal point. Points cannot be deleted, so the two points stay on the dashboard at that time.

@@ -1,4 +1,4 @@
-# Monitoring (#163, #169, ADR-037, ADR-045)
+# Monitoring (#163, #169, #171, ADR-037, ADR-045)
 
 The code of the monitor workflow, `.github/workflows/monitor.yml`. Each evening at 20:30 Boston (01:30 UTC) the workflow grades the forecasts, checks drift, decides whether to retrain and, when the decision says so, dispatches a retrain of `model.yml`. This component holds the part that makes the call; the workflow does the downloads, the GitHub calls and the Slack post around it. It first ran on main after #169 on 2026-12-05 (run `47503589007`). The operating steps are in [docs/runbook/monitoring.md](../docs/runbook/monitoring.md#monitor-workflow-163).
 
@@ -27,11 +27,39 @@ Each run writes for its Boston date `<date>`. A rerun of the same date replaces 
 | The graded rows: the forecast's columns plus `label`, `outcome` and `labels_manifest`, one file per forecast date | `monitoring/graded/<forecast_date>.parquet` | people; nothing reads them in code |
 | The Evidently drift report | `monitoring/drift/<date>.html` | people (download it and open it in a browser) |
 | The retrain decision (retrain-decision/v1) | `monitoring/decisions/<date>.json` and `latest.json` | the dispatch rule, the `retrain_decision` metric |
-| The metric points (metric-names/v1) | Cloud Monitoring, project 1, `custom.googleapis.com/brt/*` | the dashboard and alert policies (runbook, "Alert policies and dashboard (#171)") |
+| The metric points (metric-names/v1) | Cloud Monitoring, project 1, `custom.googleapis.com/brt/*` | the dashboard and alert policies (below) |
 | The run's working folder: `inputs.json`, `grade.json`, `drift.json`, `timeseries.json`, `runs.json`, `plan.json` and the run's copies of the files above | the run's artifact `monitor-plan` | people: why the run did what it did |
 | A summary: dispatch or not and why, F1, the two gaps, the drift share | the run's job summary; Slack on a dispatch or a failure | people |
 
 All bucket paths are under `gs://boston-resilience-twin-data/`, in project 1. Until a forecast is due (labels final through its date), both windows count 0 and every metric is null with `insufficient data`: the first forecast is for 2026-12-05, and the 2026-12-06 output still graded nothing. The runbook's [Read the results](../docs/runbook/monitoring.md#read-the-results) shows how to read each one.
+
+## Dashboard and alert policies (#171)
+
+The metric points are read by a dashboard and five alert policies in project 1's Cloud Monitoring (ADR-008). They are not code in this folder: they are Terraform, in `Deployment/terraform/monitoring.tf` and `dashboard.json.tftpl`, applied by Prit with the rest of project 1. This image's tests read that Terraform (`tests/test_alerting.py`).
+
+**What it does.** Each policy watches one series and notifies Slack `#resilience-twin` and email when it opens and when it closes. Its notification names the likely cause and the first thing to check, and links its runbook section.
+
+| Policy | Opens when | Runbook |
+|---|---|---|
+| `brt: no forecast for tomorrow` | the newest forecast is more than 24 hours old at the 20:30 run | [No forecast for tomorrow](../docs/runbook/monitoring.md#no-forecast-for-tomorrow) |
+| `brt: monitor stopped` | the monitor wrote no point for about 25 hours | [Monitor stopped](../docs/runbook/monitoring.md#monitor-stopped) |
+| `brt: drift above its threshold` | `drift_share` is above #170's alert line | [Drift above its threshold](../docs/runbook/monitoring.md#drift-above-its-threshold) |
+| `brt: F1 decay` | the 30-day F1 is below #170's line, with enough positives in the window | [F1 decay](../docs/runbook/monitoring.md#f1-decay) |
+| `brt: Cloud Run error rate` | over 5 minutes, more than the threshold share of one project 2 service's responses are 5xx, with enough requests | [Cloud Run error rate](../docs/runbook/monitoring.md#cloud-run-error-rate) |
+
+The thresholds are Terraform variables with no default, copied from `Retraining-Controller/config/thresholds.yaml` (#170), except the Cloud Run ones, which Prit sets (#218).
+
+**How to run it.** Nothing to run each evening: the policies read each point as the monitor writes it. Changing the alerting means editing the Terraform in a PR and asking Prit to apply it ([Apply the alerting](../docs/runbook/monitoring.md#apply-the-alerting)). Each policy was fired and resolved once on 2026-12-06 ([Fire and resolve each alert once](../docs/runbook/monitoring.md#fire-and-resolve-each-alert-once)).
+
+**What it produces and where it lives.**
+
+| Output | Where |
+|---|---|
+| The dashboard `brt: model health, drift and serving (#171)`: model health, fairness, drift, retrain decisions, deploys, freshness, Cloud Run | project 1's Cloud Monitoring, Dashboards |
+| The incidents: one per policy each time it opens, with its open and close times | project 1's Cloud Monitoring, Alerting |
+| The notifications | Slack `#resilience-twin` and the `alert_emails` list |
+
+The runbook's [Read the alerting](../docs/runbook/monitoring.md#read-the-alerting) lists each from the command line.
 
 ## The dispatch rule
 
@@ -60,7 +88,8 @@ Exit codes: 0 the plan was written, 2 a contract file that does not match its sc
 ```
 Dockerfile                runtime stage (ships: packages, schemas, metric-names.json, the feature catalog and poverty groups, src/,
                           and #170's src/retraining and thresholds.yaml for the decide step)
-                          and test stage (adds jq, fixtures, the three workflow files, tests/)
+                          and test stage (adds jq, fixtures, the three workflow files, the alerting Terraform and
+                          runbook that test_alerting.py reads, tests/)
 Dockerfile.dockerignore   the build context is the repo root, minus what the Dockerfile does not copy
 requirements.txt          Evidently, Fairlearn, scikit-learn, LightGBM, jsonschema and what they need, pinned; installed
                           with -c Model-Development/requirements.lock
