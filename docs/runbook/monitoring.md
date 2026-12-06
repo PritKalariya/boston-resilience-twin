@@ -156,7 +156,7 @@ The Cloud Run policy needs real 5xx responses, from a revision that takes no tra
 2. The tester sends requests to the `fault` tag URL's `/forecasts/<date>` for at least 5 minutes, well over `cloud_run_min_requests`, until the alert opens. The policy counts every revision in project 2, grouped by service. Then the requests stop, and the next 5-minute window closes it.
 3. Straight after, Prit puts `FORECASTS_ROOT` back with `--no-traffic`, removes the `fault` tag, and checks that `brt-web`'s template matches the serving revision.
 
-**Fired on 2026-12-06** (#229's comments). Prit wrote the points from his account, and the Cloud Run test ran 14:52:35 to 14:59:25 ET. Each opened and closed in email and `#resilience-twin`. The real values came from the 09:01 UTC monitor run. Times are UTC:
+**Fired on 2026-12-06** (#229's comments and the Cloud Run console incident). Prit wrote the points from his account. Each opened and closed in email and `#resilience-twin`. The real values came from the 09:01 UTC monitor run. Times are UTC:
 
 | Policy | Fire | Opened | Resolve | Closed |
 |---|---|---|---|---|
@@ -165,7 +165,7 @@ The Cloud Run policy needs real 5xx responses, from a revision that takes no tra
 | F1 decay | `positives` (`30d`) 20 at 20:51:28, then `f1` (`30d`) 0.24 at 20:51:29 | 20:55 | `positives` (`30d`) 0 (real) at 20:57:10 | 21:00 |
 | Cloud Run error rate | 41 requests to the `fault` tag, all 502, 19:52:35 to 19:59:25 | 19:57:32 | the requests stopped | 20:08:43 |
 
-These synthetic points stay on the dashboard, since Cloud Monitoring cannot delete a point: `forecast_freshness_hours` 30, `drift_share` 0.36, `positives` (`30d`) 20 and `f1` (`30d`) 0.24, at the times above. Until the monitor writes a real 30-day F1, the only `f1` (`30d`) point is the synthetic 0.24 at 20:51:29 UTC. Do not read it as decay. It cannot fire the policy again: the AND needs 30-day positives of 20, the real value is 0, and the point leaves the 25-hour window at about 21:51 UTC on 2026-12-07.
+All seven written points stay on the dashboard, since Cloud Monitoring cannot delete a point, at the times above: the four fire writes (`forecast_freshness_hours` 30, `drift_share` 0.36, `positives` (`30d`) 20 and `f1` (`30d`) 0.24) and the three resolve writes (`forecast_freshness_hours` 9.55 at 20:38:45, `drift_share` 0.1935 at 20:47:15 and `positives` (`30d`) 0 at 20:57:10). The 9.55 is the 09:01 UTC run's value, so the 20:38:45 point shows the forecast as 9.55 hours old when it was about 21 hours old at that time. Until the monitor writes a real 30-day F1, the only `f1` (`30d`) point is the synthetic 0.24 at 20:51:29 UTC. Do not read it as decay. It cannot fire the policy again: the AND needs 30-day positives of at least 20, the real value was 0 at the 09:01 UTC run on 2026-12-06, and the point leaves the 25-hour window at about 21:51 UTC on 2026-12-07.
 
 ### No forecast for tomorrow
 
