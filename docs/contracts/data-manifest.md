@@ -44,7 +44,7 @@ Name exactly which versioned data one evening's forecast was built from. The sha
 - `feature_catalog_sha256` is the sha256 of the file's bytes as committed in git, with LF line endings. A Windows checkout that converts the file to CRLF hashes differently, so compute it on the VM, or from `git show <commit>:Data-Pipeline/config/feature_catalog.csv`, never from a Windows working copy.
 - `last_final_label_date` is at least two days before `as_of`.
 - `forecast_rows` is required. A forecast made from rows that no manifest names cannot be traced, so #162 does not write a manifest without it.
-- This `data_version` is **not** the training data version (the sha256 of `Data-Pipeline/dvc.lock` in the registry's `metadata.json`); see the README.
+- This `data_version` is **not** the training data version (the `data_version` in the registry's `metadata.json`), though a model trained from a manifest records that manifest's sha256 there (#167); see the README.
 
 ## Example
 

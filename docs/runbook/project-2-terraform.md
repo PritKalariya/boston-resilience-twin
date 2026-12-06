@@ -249,7 +249,7 @@ made.
 
 Project 1's read grant for both accounts on `boston-resilience-twin-data` is in project 1's config
 (`Deployment/terraform/iam.tf`, `ci_data_bucket_reader`) and only a project 1 admin can read the
-bucket policy; a model workflow run whose "Pull the training data (DVC)" step passes shows it works.
+bucket policy; a model workflow run whose "Pull the training data" step passes shows it works.
 
 ### A failed auth step in the model workflow
 

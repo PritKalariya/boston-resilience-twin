@@ -8,6 +8,7 @@ the real data.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -388,20 +389,60 @@ ROLLING = {"train": ["2015-01-01", "2025-08-29"], "validation": ["2025-08-30", "
            "test": ["2026-08-30", "2026-09-28"]}
 
 
+def manifest_naming(repo: Built) -> Path:
+    """A data manifest whose labels and features entries are the repo's own files, as model.yml pulls them."""
+    settings = repo.settings()
+    files = json.loads(H.FIXTURE_MANIFEST.read_text(encoding="utf-8"))["files"]
+    for name in ("labels", "features"):
+        content = getattr(settings, name).read_bytes()
+        md5 = hashlib.md5(content).hexdigest()
+        files[name] = {"md5": md5, "size_bytes": len(content),
+                       "content_path": f"gs://boston-resilience-twin-data/dvc/files/md5/{md5[:2]}/{md5[2:]}"}
+    return H.write_manifest(repo.root, files=files)
+
+
 @pytest.fixture(scope="module")
 def rolling(tmp_path_factory):
-    """The pull, train and evaluate steps run once on a repo like built's, the training steps given a
-    data manifest: a retrain (#168). The pull step has no --manifest; D13 (#167) decides what it reads."""
+    """The pull, train and evaluate steps run once on a repo like built's, all given a data manifest that
+    names its files: a retrain (#167, #168)."""
     root = tmp_path_factory.mktemp("rolling")
     repo = Built(root, _repo(root), root / "artifacts")
-    manifest = H.write_manifest(root)
+    manifest = manifest_naming(repo)
     with pytest.MonkeyPatch.context() as patch:
         patch.delenv("MLFLOW_TRACKING_URI", raising=False)
         patch.delenv("GITHUB_SHA", raising=False)
-        assert s_pull.main(repo.args()) == 0
-        for step in (s_train, s_evaluate):
+        for step in (s_pull, s_train, s_evaluate):
             assert step.main([*repo.args(), "--manifest", str(manifest)]) == 0
     return repo, manifest
+
+
+def test_a_manifest_run_records_the_manifests_sha256_as_its_data_version(rolling):
+    """#167: the data version is the manifest's, in data_version.txt, every run, the gates input and the bias
+    report, so the registry push and the champion check carry it."""
+    repo, manifest = rolling
+    version = "sha256:" + hashlib.sha256(manifest.read_bytes()).hexdigest()
+    assert (repo.art / "data_version.txt").read_text().strip() == version
+    assert version != D.data_version(repo.settings().dvc_lock)
+    for model in ("seasonal", "logreg", "lightgbm"):
+        assert read(repo.settings().runs_dir / C.run_id(model) / "run.json")["data_version"] == version
+    assert read(repo.art / "metrics.json")["data_version"] == version
+    assert read(repo.art / "bias" / "bias.json")["data_version"] == version
+
+
+def test_the_pull_step_refuses_files_that_are_not_the_manifests(copy, capsys):
+    manifest = manifest_naming(copy)
+    labels = copy.settings().labels
+    labels.write_bytes(labels.read_bytes() + b"\0")  # still parquet-looking, another md5 and size
+    (copy.art / "data_version.txt").unlink()
+    assert s_pull.main([*copy.args(), "--manifest", str(manifest)]) == 2
+    err = capsys.readouterr().err
+    assert "labels: " in err and "but the manifest lists md5" in err
+    assert not (copy.art / "data_version.txt").exists()
+
+
+def test_the_pull_step_given_a_manifest_says_the_files_match(copy, capsys):
+    assert s_pull.main([*copy.args(), "--manifest", str(manifest_naming(copy))]) == 0
+    assert "labels and features match the manifest of 2026-10-01" in capsys.readouterr().out
 
 
 def test_a_rolling_run_trains_the_baseline_and_the_candidates_on_the_manifests_windows(rolling):

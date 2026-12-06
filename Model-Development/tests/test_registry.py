@@ -584,6 +584,31 @@ def test_rescore_scores_the_production_version(settings, training, scored):
     assert record["trained_on"] == "sha256:old" and record["threshold"] == 0.4
 
 
+def test_rescore_on_manifest_data_records_the_manifests_version_and_the_champion_check_takes_it(
+        settings, training, scored, tmp_path):
+    """#167: a run from a data manifest re-scores the champion on the manifest's data version, so the gates
+    input and the promotion compare the challenger and the champion on the same one."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import training_helpers as H
+
+    manifest = H.write_manifest(tmp_path)
+    version = "sha256:" + hashlib.sha256(manifest.read_bytes()).hexdigest()
+    on_manifest = replace(training, manifest=training_data.read_manifest(manifest))
+    client = FakeRegistry(settings)
+    champion = champion_in_bucket(settings, client)
+    block, _ = R.rescore(settings, on_manifest, client)
+    assert block["data_version"] == version != DATA
+    metrics = {"data_version": version, "candidate": {"tp": 9, "fn": 3}}
+    assert R.set_champion_block(metrics, block)["champion"] == block
+    production = {"versionId": champion}
+    report = {"decision": "promote", "data_version": version, "champion": block}
+    assert R.decide(report, version, production) is True
+    with pytest.raises(R.RegistryError, match="not re-scored on the challenger's data version"):
+        R.decide({**report, "champion": {**block, "data_version": DATA}}, version, production)
+    with pytest.raises(R.RegistryError, match="the champion was re-scored on"):
+        R.set_champion_block({**metrics, "data_version": DATA}, block)
+
+
 def test_rescore_refuses_a_changed_model_file(settings, training, scored):
     client = FakeRegistry(settings)
     champion_in_bucket(settings, client, recorded="sha256:" + "0" * 64)
