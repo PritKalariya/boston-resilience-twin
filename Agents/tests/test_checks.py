@@ -130,6 +130,12 @@ def test_names_takes_the_longest_name_that_fits():
     assert checks.names(text, ()) == []
 
 
+def test_names_reads_a_name_in_any_case_and_spacing():
+    units = ("Allston", "Roxbury", "West Roxbury")
+    text = "ALLSTON, west roxbury and West\u00a0Roxbury; then Roxbury's and West\n Roxbury."
+    assert checks.names(text, units) == ["Allston", "West Roxbury", "West Roxbury", "Roxbury", "West Roxbury"]
+
+
 def test_the_text_has_a_length_limit(draft, settings, good):
     found = failures(good, draft, with_settings(settings, max_text_chars=100))
     assert any(re.match(r"the text has \d+ characters; keep it under 100", p) for p in found)
