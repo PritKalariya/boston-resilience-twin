@@ -148,7 +148,7 @@ The evidence for #171 is one open and one close notification per policy, in Slac
 | drift above its threshold | `drift_share` just above the threshold | the last real value |
 | F1 decay | `f1` with `window` `30d` just below the threshold | the last real value |
 | Cloud Run error rate | 5xx responses from one service for 5 minutes (below) | the responses stop; the next 5-minute window has none |
-| monitor stopped | fires on its own about 25.5 hours after the last run's points; not fired by hand | the next run's points |
+| monitor stopped | fires on its own about 25 hours after the last run's points; not fired by hand | the next run's points |
 
 The Cloud Run policy needs real 5xx responses, from a revision that takes no traffic. Removing its tag does not undo it: `Serving/scripts/deploy.py` builds every deploy from the service's current container with only the image changed, so an environment variable left on `brt-web`'s template would reach production at the next deploy, and the smoke test (`brt-web /health` only) would promote it. So the test runs in one sitting, before any deploy, with no merge touching `Serving/` or `Frontend/` until it ends:
 
@@ -166,7 +166,7 @@ Fires when the newest forecast file is more than 24 hours old at the 20:30 monit
 
 ### Monitor stopped
 
-Fires when `positives` (30-day window) or `forecast_freshness_hours` has no point for about 25.5 hours: an absence of 23h30m, the longest Cloud Monitoring accepts, over a 2-hour window. The next run's points are due 24 hours after the last, so a run that GitHub starts up to about 1.5 hours late does not fire it.
+Fires when `positives` (30-day window) or `forecast_freshness_hours` has no point for about 25 hours: an absence of 23 hours over a 2-hour window. Cloud Monitoring caps that sum, the horizon, at 25 hours. The next run's points are due 24 hours after the last, so a run that GitHub starts up to about an hour late does not fire it.
 
 - Likely cause: `monitor.yml` was not scheduled or was disabled, or it failed before its metric step. With freshness arriving and `positives` absent, grading or drift failed ([Read a run](#read-a-run)).
 - First check: `gh run list --workflow monitor.yml --limit 5` and the Slack message `Monitor workflow failed at: <step>`.
