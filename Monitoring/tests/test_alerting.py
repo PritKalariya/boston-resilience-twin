@@ -136,13 +136,25 @@ def test_alerts_go_to_email_and_slack():
     assert 'type         = "email"' in block(MONITORING_TF, 'resource "google_monitoring_notification_channel" "email" {')
     slack = block(MONITORING_TF, 'resource "google_monitoring_notification_channel" "slack" {')
     assert 'type         = "slack"' in slack
-    assert "data.google_secret_manager_secret_version.slack_monitoring_token[0].secret_data" in slack
+    assert "auth_token_wo         = var.slack_auth_token" in slack
+    assert "auth_token_wo_version = tostring(var.slack_auth_token_version)" in slack
     # Without `team` the channel is created but delivers nothing (hashicorp/terraform-provider-google#11346).
     assert re.search(r"^\s*team\s+= var\.slack_team_name$", slack, re.M)
     assert "condition     = var.slack_team_name != null" in block(slack, "precondition {")
     locals_block = block(MONITORING_TF, "locals {")
     assert "[for c in google_monitoring_notification_channel.email : c.id]" in locals_block
     assert "[for c in google_monitoring_notification_channel.slack : c.id]" in locals_block
+
+
+def test_the_slack_token_never_reaches_the_state():
+    # ADR-015: the state holds no secret values. The token goes only to a write-only argument, from an
+    # ephemeral variable, and no data source reads the secret into the state.
+    code = re.sub(r"(?m)^\s*#.*$", "", MONITORING_TF)
+    assert 'data "google_secret_manager_secret_version"' not in code
+    assert not re.search(r"^\s*auth_token\s*=", code, re.M)
+    token = block(VARIABLES_TF, 'variable "slack_auth_token" {')
+    assert "ephemeral   = true" in token and "sensitive   = true" in token
+    assert "var.slack_channel_name == null || var.slack_auth_token != null" in block(token, "validation {")
 
 
 def test_the_slack_token_is_not_a_slot_the_vm_reads():

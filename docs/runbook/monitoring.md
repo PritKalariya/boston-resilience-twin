@@ -114,7 +114,20 @@ Prit applies, with the project 1 steps ([Apply](project-1-terraform.md#apply)). 
      - in the alert channel, runs `/invite @<app name>`: the webhook posts without the app being a member, the token does not;
      - sends one pipeline test alert to check the webhook still posts.
    - A named secret writer adds that token as a version of `slack-monitoring-token` ([Adding a secret value](project-1-terraform.md#adding-a-secret-value)). Paste it at the prompt; never put it in a file, a message or a commit.
-   - Set `slack_channel_name` (for example `"#brt-alerts"`) and `slack_team_name` (the workspace's name, as Slack shows it at the top left) and apply again. Without `team` the channel is created but delivers nothing (hashicorp/terraform-provider-google#11346), so the plan refuses a channel without it. The token is stored in the Terraform state, so everyone who can read the state bucket can read it (ADR-015), and the bucket keeps old state versions. Destroying the secret or the channel therefore leaves the token in those versions: the only teardown that removes it is revoking the token in the Slack app.
+   - Set `slack_channel_name` (for example `"#brt-alerts"`) and `slack_team_name` (the workspace's name, as Slack shows it at the top left) in `terraform.tfvars`. Without `team` the channel is created but delivers nothing (hashicorp/terraform-provider-google#11346), so the plan refuses a channel without it.
+   - Apply again with the token in the environment. The channel takes it through a write-only argument, so neither the plan file nor the state holds it (ADR-015), and the token never goes in `terraform.tfvars`. From then on every plan and apply needs it, and the plan stops with a message if it is missing. Before each one:
+
+     ```bash
+     export TF_VAR_slack_auth_token="$(gcloud secrets versions access latest --secret=slack-monitoring-token --project=boston-resilience-twin)"
+     ```
+
+     Run the plan and the apply ([Apply](project-1-terraform.md#apply)), then:
+
+     ```bash
+     unset TF_VAR_slack_auth_token
+     ```
+   - Rotation: the app's owner makes a new token and a secret writer adds it as a new version. The applier then raises `slack_auth_token_version` by one in `terraform.tfvars` and applies with the export above; Terraform sends a write-only value only when its version changes.
+   - Teardown: destroying the channel and the secret leaves the token valid in Slack. Revoke it in the Slack app.
    - Check delivery: in project 1's Cloud Monitoring, Alerting, Edit notification channels, the Slack channel's Send test notification. The message arrives in the channel.
 4. **Metrics scope.** Linking project 2 needs `monitoring.metricsScopes.link` in both projects for the person who applies. Prit holds it in project 1. In project 2 it comes from `roles/monitoring.metricsScopesAdmin` for the project admins (`Deployment/terraform-project2/iam.tf`, #222); `roles/editor` does not have it. Order: #222 merges, Kirtan applies project 2, then Prit applies project 1.
 5. **Descriptors.** If a monitor run wrote the metrics before this apply, the descriptors already exist. If the apply then fails on one, bring it into the state instead of deleting it, because deleting a descriptor deletes its points: `terraform import 'google_monitoring_metric_descriptor.brt["<name>"]' projects/boston-resilience-twin/metricDescriptors/custom.googleapis.com/brt/<name>`. A descriptor the monitor created has a blank unit, where the contract says `1` or `h`, so after the imports run the plan again and stop if any descriptor says "must be replaced": a replace deletes its points.

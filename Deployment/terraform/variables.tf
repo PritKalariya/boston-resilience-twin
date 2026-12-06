@@ -80,11 +80,35 @@ variable "slack_channel_name" {
   description = <<-EOT
     The Slack channel the alert policies post to, for example "#brt-alerts"
     (#171). Leave it null until the slack-monitoring-token secret holds a
-    version: the Slack notification channel reads it at plan time
+    version. With it set, every plan and apply needs TF_VAR_slack_auth_token
     (runbook, "Alert policies and dashboard (#171)").
   EOT
   type        = string
   default     = null
+}
+
+variable "slack_auth_token" {
+  description = <<-EOT
+    The Slack app's bot token for the Slack channel (#171), from the slack-monitoring-token secret. Ephemeral
+    and sent only to a write-only argument, so it never reaches the plan file or the state (ADR-015). Set it
+    with TF_VAR_slack_auth_token for each plan and apply with Slack on (runbook, "Apply the alerting"); never
+    in a tfvars file.
+  EOT
+  type        = string
+  sensitive   = true
+  ephemeral   = true
+  default     = null
+
+  validation {
+    condition     = var.slack_channel_name == null || var.slack_auth_token != null
+    error_message = "slack_channel_name is set but the token is not: export TF_VAR_slack_auth_token from the slack-monitoring-token secret first (runbook, \"Apply the alerting\")."
+  }
+}
+
+variable "slack_auth_token_version" {
+  description = "Bump it by one after a new version of slack-monitoring-token, so the apply sends the new token: a write-only argument is sent only when this changes (#171)."
+  type        = number
+  default     = 1
 }
 
 variable "slack_team_name" {

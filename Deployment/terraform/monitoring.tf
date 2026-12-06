@@ -97,16 +97,6 @@ resource "google_monitoring_notification_channel" "email" {
   depends_on = [google_project_service.project_1]
 }
 
-# Read only once var.slack_channel_name is set, which waits for a version of the secret: a data source on a
-# secret with no version fails the plan. The token is stored in the Terraform state, which is in the private
-# state bucket.
-data "google_secret_manager_secret_version" "slack_monitoring_token" {
-  count = var.slack_channel_name == null ? 0 : 1
-
-  project = var.project_id
-  secret  = google_secret_manager_secret.slack_monitoring_token.secret_id
-}
-
 # The token is the Bot User OAuth Token of a Slack app the team creates (scope chat:write), installed in the
 # workspace and invited to the channel. `team` is the workspace's name: a channel made without it is accepted
 # but delivers nothing (hashicorp/terraform-provider-google#11346).
@@ -121,8 +111,13 @@ resource "google_monitoring_notification_channel" "slack" {
     team         = var.slack_team_name
   }
 
+  # Write-only (ADR-015: the state holds no secret values). The applier exports the token from the
+  # slack-monitoring-token secret as TF_VAR_slack_auth_token for the plan and the apply; Terraform sends it to
+  # the API and keeps neither it nor a hash of it. A new token takes effect only when
+  # slack_auth_token_version changes.
   sensitive_labels {
-    auth_token = data.google_secret_manager_secret_version.slack_monitoring_token[0].secret_data
+    auth_token_wo         = var.slack_auth_token
+    auth_token_wo_version = tostring(var.slack_auth_token_version)
   }
 
   lifecycle {
