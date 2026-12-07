@@ -10,12 +10,13 @@ const UTC_TIME = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
 // Values every row of a file shares (the contract's Rules). The page prints each once, so the rows must agree.
 const SHARED = ["forecast_date", "as_of", "threshold", "model_version", "model_run_id", "data_version", "issued_at_utc"];
 
-// Fill per level, low to flagged: one warm risk ramp, pale peach to orange to crimson, light to dark, so the
-// levels also differ in lightness and read in grayscale and with any color vision (34 degrees of hue; worst
-// pair 17.0 OKLab delta E under deuteranopia). styles.css repeats them as --low, --near and --flag. NEUTRAL
-// fills the neighborhoods while no forecast is shown.
-export const LEVEL_COLORS = ["#fcd3b4", "#f2864f", "#c0262d"];
-export const LEVEL_NAMES = ["Low", "Near the threshold", "Flagged"];
+// Fill per level, low to flagged: one warm risk ramp, pale peach to muted orange to crimson, light to dark, so
+// the levels also differ in lightness and read in grayscale and with any color vision. The middle is muted
+// (OKLCH chroma 0.10 at the old orange's lightness) so only Flagged has the strongest color; worst adjacent
+// pair 16.2 OKLab delta E under deuteranopia, 16.9 with full color vision. styles.css repeats them as --low,
+// --near and --flag. NEUTRAL fills the neighborhoods while no forecast is shown.
+export const LEVEL_COLORS = ["#fcd3b4", "#dc9471", "#c0262d"];
+export const LEVEL_NAMES = ["Low", "Below flag threshold", "Flagged"];
 export const NEUTRAL = "#94a3b8";
 
 function utcDay(date) {
@@ -71,6 +72,24 @@ export function issuedLabel(utcTime) {
   return ISSUED.format(new Date(utcTime)).replace(/ /g, " ");
 }
 
+const SHORT_DAY = new Intl.DateTimeFormat("en-US", {timeZone: "UTC", weekday: "long", month: "long", day: "numeric"});
+const CONTROL_DAY = new Intl.DateTimeFormat("en-US", {
+  timeZone: "UTC", weekday: "short", month: "short", day: "numeric", year: "numeric",
+});
+const ISSUED_DAY = new Intl.DateTimeFormat("en-US", {
+  timeZone: TIME_ZONE, weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit",
+});
+
+// The summary's first line, "Forecast for Sunday, December 6"; the date control shows the year.
+export function forecastLine(date) {
+  return `Forecast for ${SHORT_DAY.format(utcDay(date))}`;
+}
+
+// The date control's label, "Sun, Dec 6, 2026".
+export function dateShort(date) {
+  return CONTROL_DAY.format(utcDay(date));
+}
+
 function percentNumber(value, digits) {
   return Number((value * 100).toFixed(digits));
 }
@@ -79,29 +98,55 @@ function percent(value, digits) {
   return `${(value * 100).toFixed(digits)}%`;
 }
 
-function cutDigits(value) {
-  for (const digits of [1, 2, 3]) {
-    if (percentNumber(value, digits) === percentNumber(value, 6)) return digits;
-  }
-  return 4;
-}
+// The cut-offs (the threshold and half of it) print with one decimal, in the legend and wherever a chance is
+// compared with them: 0.0959946834206164 prints 9.6%.
+const CUT_DIGITS = 1;
 
-// A cut-off (the threshold or half of it) with as few decimals as print it exactly: 9.6%, 9.65%.
 export function cutText(value) {
-  return percent(value, cutDigits(value));
+  return percent(value, CUT_DIGITS);
 }
 
-// One decimal, or more when one would print a value on the wrong side of a printed cut-off: the fixture's
-// Hyde Park, 0.0958 against the threshold 0.096, prints 9.58%, not 9.6%.
-export function probabilityText(probability, threshold) {
+// Whether a printed cut-off is the cut-off itself (0.096 prints 9.6%) or a rounding of it, shown with "≈".
+export function cutIsExact(value) {
+  return percentNumber(value, CUT_DIGITS) === percentNumber(value, 6);
+}
+
+function approx(value) {
+  return cutIsExact(value) ? "" : "≈ ";
+}
+
+// How a chance is printed, as {text, rule, digits}. Rule 1: the fewest decimals, 1 to 3, that put it on its
+// true side of the legend's printed cut-offs, so the fixture's Hyde Park, 0.0958 against 0.096, prints 9.58%,
+// not 9.6%. Rule 2, when none can because a cut-off was rounded past the chance: the fewest decimals that put
+// it on its true side of the exact cut-offs printed at the same decimals, so 0.0962 against 0.0964 (legend
+// ≈ 9.6%) prints 9.62%; the card then names that exact cut-off (exactNote). Four decimals when neither can.
+export function chance(probability, threshold) {
   const cuts = [threshold / 2, threshold];
+  const sides = (digits, cutDigits) => cuts.every((cut) =>
+    (percentNumber(probability, digits) >= percentNumber(cut, cutDigits)) === (probability >= cut));
   for (const digits of [1, 2, 3]) {
-    const printed = percentNumber(probability, digits);
-    if (cuts.every((cut) => (printed >= percentNumber(cut, cutDigits(cut))) === (probability >= cut))) {
-      return percent(probability, digits);
-    }
+    if (sides(digits, CUT_DIGITS)) return {text: percent(probability, digits), rule: 1, digits};
   }
-  return percent(probability, 4);
+  for (const digits of [1, 2, 3]) {
+    if (sides(digits, digits)) return {text: percent(probability, digits), rule: 2, digits};
+  }
+  return {text: percent(probability, 4), rule: 2, digits: 4};
+}
+
+export function probabilityText(probability, threshold) {
+  return chance(probability, threshold).text;
+}
+
+// The card's note for a chance rule 2 printed, "" for rule 1, whose side the legend already shows. Rounding
+// keeps order, so a chance at or over a cut-off always prints at or over its printed value: rule 2 runs only
+// for a chance just under a cut-off that one decimal rounded down. The note names that cut-off exactly, at the
+// chance's decimals.
+export function exactNote(probability, threshold) {
+  const {rule, digits} = chance(probability, threshold);
+  if (rule !== 2) return "";
+  const half = threshold / 2;
+  if (probability < half) return `Below ${percent(half, digits)}, half the flag threshold`;
+  return `Below the ${percent(threshold, digits)} flag threshold`;
 }
 
 // 2 when flagged (prediction 1, so probability >= threshold), 1 from half the threshold, else 0.
@@ -110,12 +155,13 @@ export function levelOf(probability, prediction, threshold) {
   return probability >= threshold / 2 ? 1 : 0;
 }
 
-// The legend, flagged first: each level's name, its range of chances, and both as one label.
+// The legend, flagged first: each level's name, its range of chances, and both as one label. "≈" marks a
+// threshold the one decimal rounds.
 export function legend(threshold) {
   const half = cutText(threshold / 2);
   const line = cutText(threshold);
   return [
-    {level: 2, range: `${line} or more`},
+    {level: 2, range: `${approx(threshold)}${line} or more`},
     {level: 1, range: `${half} to under ${line}`},
     {level: 0, range: `under ${half}`},
   ].map(({level, range}) => ({
@@ -180,6 +226,7 @@ export function summarize(rows) {
         level,
         status: LEVEL_NAMES[level],
         text: probabilityText(row.probability, threshold),
+        note: exactNote(row.probability, threshold),
         share: Math.min(1, row.probability / scale),
       };
     })
@@ -198,14 +245,66 @@ export function summarize(rows) {
   };
 }
 
-export function headline(forecast) {
-  const total = forecast.rows.length;
-  if (forecast.flagged === 0) return `No neighborhood flagged (0 of ${total})`;
-  return `${forecast.flagged} of ${total} neighborhoods flagged`;
+// The result is the headline, on a quiet day too: "0 of 24" as the big number, then "neighborhoods flagged".
+export function heroCount(forecast) {
+  return `${forecast.flagged} of ${forecast.rows.length}`;
 }
 
+export function headline(forecast) {
+  return `${heroCount(forecast)} neighborhoods flagged`;
+}
+
+// Names as a sentence lists them: "A", "A and B", "A, B and C".
+function joinNames(names) {
+  return names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
+// The flag threshold as a quiet day's line compares the top chance with it: at one decimal, with "about" when
+// that rounds it, or, for a chance printed by rule 2, at the chance's own decimals, as the card's note does.
+function flagCut(probability, threshold) {
+  const {rule, digits} = chance(probability, threshold);
+  if (rule === 2) return `the ${percent(threshold, digits)} flag threshold`;
+  return cutIsExact(threshold) ? `the ${cutText(threshold)} flag threshold` : `the flag threshold of about ${cutText(threshold)}`;
+}
+
+// A quiet day's line: the highest chance, and how it compares with the flag threshold. "East Boston has the
+// highest chance, 1.5%, under the flag threshold of about 9.6%." Neighborhoods tied for it share it; past three,
+// they are counted.
+function quietLine(forecast) {
+  const [top] = forecast.rows;
+  const tied = forecast.rows.filter((row) => row.probability === top.probability).map((row) => row.unit);
+  let who = `${top.unit} has`;
+  if (tied.length > 3) who = `${tied.length} neighborhoods share`;
+  else if (tied.length > 1) who = `${joinNames(tied)} share`;
+  return `${who} the highest chance, ${top.text}, under ${flagCut(top.probability, forecast.threshold)}.`;
+}
+
+// The line under the headline. A quiet day: the highest chance against the threshold, which may take two lines.
+// A day with flags: the flagged names, highest chance first, at most three and at most `budget` characters (one
+// line on a phone), then how many more.
+export function resultLine(forecast, budget = 44) {
+  const names = forecast.rows.filter((row) => row.flagged).map((row) => row.unit);
+  if (names.length === 0) return quietLine(forecast);
+  const text = (count) => {
+    const rest = names.length - count;
+    return rest > 0 ? `${names.slice(0, count).join(", ")} and ${rest} more` : joinNames(names.slice(0, count));
+  };
+  for (let count = Math.min(3, names.length); count > 1; count -= 1) {
+    if (text(count).length <= budget) return text(count);
+  }
+  return text(1);
+}
+
+// The link from the names to the ranked list: "View all 14 flagged neighborhoods".
+export function flaggedLink(forecast) {
+  return forecast.flagged === 1 ? "View the flagged neighborhood" : `View all ${forecast.flagged} flagged neighborhoods`;
+}
+
+// "Issued Wednesday, November 25, 6:41 PM, Boston time": the evening before the forecast date.
 export function issuedText(forecast) {
-  return `Issued ${issuedLabel(forecast.issuedAt)}`;
+  const part = Object.fromEntries(ISSUED_DAY.formatToParts(new Date(forecast.issuedAt))
+    .map(({type, value}) => [type, value]));
+  return `Issued ${part.weekday}, ${part.month} ${part.day}, ${part.hour}:${part.minute} ${part.dayPeriod}, Boston time`;
 }
 
 export function modelText(forecast) {
@@ -213,7 +312,18 @@ export function modelText(forecast) {
 }
 
 export function thresholdLabel(threshold) {
-  return `Flagged at ${cutText(threshold)} or more`;
+  return `Flagged at ${approx(threshold)}${cutText(threshold)} or more`;
+}
+
+// The card's chance: "9.58% chance", and with rule 2 its exact cut-off: "9.62% chance · Below the 9.64% flag
+// threshold".
+export function chanceLine(row) {
+  return row.note ? `${row.text} chance · ${row.note}` : `${row.text} chance`;
+}
+
+// What the card says first, in reading order: "Hyde Park · Below flag threshold · 9.58% chance".
+export function cardLead(row) {
+  return `${row.unit} · ${row.status} · ${chanceLine(row)}`;
 }
 
 const FAILURE_TITLES = {
@@ -229,9 +339,11 @@ export function failureTitle(kind) {
   return FAILURE_TITLES[kind] ?? FAILURE_TITLES.malformed;
 }
 
-// The run and data a forecast came from, short enough to read out: the MLflow run id and the manifest sha256.
+// The model, run and data a forecast came from, short enough to read out: the model version, the MLflow run id
+// and the manifest sha256.
 export function traceLine(forecast) {
-  return `Run ${forecast.modelRunId.slice(0, 8)} · data ${forecast.dataVersion.replace(/^sha256:/, "").slice(0, 12)}`;
+  const data = forecast.dataVersion.replace(/^sha256:/, "").slice(0, 12);
+  return `${modelText(forecast)} · run ${forecast.modelRunId.slice(0, 8)} · data ${data}`;
 }
 
 export function failureMessage(kind, date, now = new Date(), detail = "") {

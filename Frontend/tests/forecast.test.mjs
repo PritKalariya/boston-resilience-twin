@@ -6,9 +6,10 @@ import {readFileSync} from "node:fs";
 import {test} from "node:test";
 
 import {
-  LEVEL_COLORS, LEVEL_NAMES, addDays, barScale, bostonToday, bostonTomorrow, cutText, dateLabel, failureTitle,
-  headline, isDate, issuedLabel, issuedText, legend, loadForecast, loadInitial, modelText, probabilityText,
-  rowsProblem, thresholdLabel, traceLine,
+  LEVEL_COLORS, LEVEL_NAMES, addDays, barScale, bostonToday, bostonTomorrow, cardLead, chance, chanceLine,
+  cutIsExact, cutText, dateLabel, dateShort, exactNote, failureTitle, flaggedLink, forecastLine, headline,
+  heroCount, isDate, issuedLabel, issuedText, legend, loadForecast, loadInitial, modelText, probabilityText,
+  resultLine, rowsProblem, thresholdLabel, traceLine,
 } from "../forecast.mjs";
 
 const REPO = new URL("../../", import.meta.url);
@@ -18,6 +19,8 @@ const FIXTURE = readJson(`docs/contracts/fixtures/forecasts/${FIXTURE_DATE}.reco
 const UNITS = readJson("docs/contracts/schemas/forecast-row.schema.json").$defs.unit.enum;
 // 3:00 PM in Boston on 2026-11-25: today is the 25th and tomorrow the fixture's date.
 const NOW = new Date("2026-11-25T20:00:00Z");
+// The live model's threshold (model version 1), which one decimal rounds up to 9.6%.
+const REAL_THRESHOLD = 0.0959946834206164;
 
 // Answers like the web service: 200 with the rows for a known path, else its 404.
 function service(answers = {}) {
@@ -40,6 +43,29 @@ function copyRows() {
   return FIXTURE.map((row) => ({...row}));
 }
 
+// The fixture's rows under another threshold, with chances set per unit and every prediction recomputed, as the
+// evening run writes them: prediction is probability >= threshold.
+function rowsWith(threshold, chances = {}) {
+  return FIXTURE.map((row) => {
+    const probability = chances[row.unit] ?? row.probability;
+    return {...row, threshold, probability, prediction: probability >= threshold ? 1 : 0};
+  });
+}
+
+// A quiet day: every neighborhood at 0.5% but the ones named, all under the threshold.
+function quietRows(threshold, chances = {}) {
+  return rowsWith(threshold, {...Object.fromEntries(UNITS.map((unit) => [unit, 0.005])), ...chances});
+}
+
+async function summaryOf(rows) {
+  const {fetchImpl} = service({[`forecasts/${FIXTURE_DATE}`]: [200, rows]});
+  const result = await loadForecast(FIXTURE_DATE, {units: UNITS, fetchImpl, now: NOW});
+  assert.equal(result.ok, true, result.message);
+  return result.forecast;
+}
+
+const rowOf = (forecast, unit) => forecast.rows.find((row) => row.unit === unit);
+
 test("the fixture date loads: 24 rows, the date, the model version, the threshold and 3 flagged", async () => {
   const {fetchImpl, calls} = service({[`forecasts/${FIXTURE_DATE}`]: [200, FIXTURE]});
   const result = await loadForecast(FIXTURE_DATE, {units: UNITS, fetchImpl, now: NOW});
@@ -53,11 +79,14 @@ test("the fixture date loads: 24 rows, the date, the model version, the threshol
   assert.equal(forecast.threshold, 0.096);
   assert.equal(forecast.rows.length, 24);
   assert.equal(forecast.flagged, 3);
+  assert.equal(heroCount(forecast), "3 of 24");
   assert.equal(headline(forecast), "3 of 24 neighborhoods flagged");
   assert.equal(dateLabel(forecast.date), "Thursday, November 26, 2026");
-  assert.equal(issuedText(forecast), "Issued Nov 25, 2026, 6:41 PM EST");
+  assert.equal(dateShort(forecast.date), "Thu, Nov 26, 2026");
+  assert.equal(forecastLine(forecast.date), "Forecast for Thursday, November 26");
+  assert.equal(issuedText(forecast), "Issued Wednesday, November 25, 6:41 PM, Boston time");
   assert.equal(modelText(forecast), "Model version 1");
-  assert.equal(traceLine(forecast), "Run 3f9a1c07 · data 7ea796239d55");
+  assert.equal(traceLine(forecast), "Model version 1 · run 3f9a1c07 · data 7ea796239d55");
 });
 
 test("rows come highest chance first, each with its level, flag and printed chance", async () => {
@@ -69,9 +98,12 @@ test("rows come highest chance first, each with its level, flag and printed chan
     ["Dorchester", "18.7%", true, 2, "Flagged"],
     ["Roxbury", "14.2%", true, 2, "Flagged"],
     ["Mattapan", "9.6%", true, 2, "Flagged"], // exactly on the threshold: flagged, as the contract's >= says
-    ["Hyde Park", "9.58%", false, 1, "Near the threshold"], // just under it: an extra decimal keeps it off 9.6%
-    ["Mission Hill", "6.0%", false, 1, "Near the threshold"],
+    ["Hyde Park", "9.58%", false, 1, "Below flag threshold"], // just under it: an extra decimal keeps it off 9.6%
+    ["Mission Hill", "6.0%", false, 1, "Below flag threshold"],
   ]);
+  assert.equal(cardLead(rowOf(forecast, "Hyde Park")), "Hyde Park · Below flag threshold · 9.58% chance");
+  assert.equal(cardLead(rowOf(forecast, "Mattapan")), "Mattapan · Flagged · 9.6% chance");
+  assert.ok(forecast.rows.every((row) => row.note === ""), "the fixture's exact threshold needs no note");
   const levels = forecast.rows.map((row) => row.level);
   assert.deepEqual([0, 1, 2].map((level) => levels.filter((value) => value === level).length), [15, 6, 3]);
   assert.deepEqual(forecast.rows.filter((row) => row.flagged).map((row) => row.unit).sort(),
@@ -261,22 +293,55 @@ test("a printed chance never lands on the wrong side of a printed cut-off", () =
   assert.equal(probabilityText(0.0479, 0.096), "4.79%");
   assert.equal(probabilityText(0.048, 0.096), "4.8%");
   assert.equal(probabilityText(0.0117, 0.096), "1.2%");
-  assert.equal(probabilityText(0.09649, 0.0965), "9.6%"); // 9.6% is already under 9.65%
+  assert.equal(probabilityText(0.09649, 0.0965), "9.6%"); // 9.6% is already under the printed 9.7%
   assert.equal(cutText(0.096), "9.6%");
-  assert.equal(cutText(0.0965), "9.65%");
-  assert.equal(cutText(0.0963456), "9.6346%");
+  assert.equal(cutText(0.0965), "9.7%"); // cut-offs print with one decimal
+  assert.equal(cutText(0.0963456), "9.6%");
+  assert.equal(cutIsExact(0.096), true);
+  assert.equal(cutIsExact(REAL_THRESHOLD), false);
+});
+
+test("the live threshold: a chance at it prints 9.6% and is flagged, one just below prints 9.59%", async () => {
+  const forecast = await summaryOf(rowsWith(REAL_THRESHOLD, {Mattapan: REAL_THRESHOLD, "Hyde Park": 0.0959}));
+  const at = rowOf(forecast, "Mattapan");
+  const below = rowOf(forecast, "Hyde Park");
+  assert.deepEqual([at.text, at.flagged, at.status, at.note], ["9.6%", true, "Flagged", ""]);
+  assert.deepEqual([below.text, below.flagged, below.status, below.note], ["9.59%", false, "Below flag threshold", ""]);
+  assert.equal(cardLead(below), "Hyde Park · Below flag threshold · 9.59% chance");
+  // Very close below the threshold, and just under half of it: rule 1 still finds a side, with three decimals.
+  assert.deepEqual(chance(0.09599, REAL_THRESHOLD), {text: "9.599%", rule: 1, digits: 3});
+  assert.deepEqual(chance(0.04799, REAL_THRESHOLD), {text: "4.799%", rule: 1, digits: 3});
+});
+
+test("a threshold that rounds down past a chance: rule 2 prints 9.62%, and the card names the 9.64% threshold", async () => {
+  // 0.0964 prints ≈ 9.6%, so 0.0962 is on the flag side of every printed decimal of it; the exact cut-off is not.
+  assert.deepEqual(chance(0.0962, 0.0964), {text: "9.62%", rule: 2, digits: 2});
+  const forecast = await summaryOf(rowsWith(0.0964, {"Hyde Park": 0.0962}));
+  const row = rowOf(forecast, "Hyde Park");
+  assert.deepEqual([row.text, row.flagged, row.status], ["9.62%", false, "Below flag threshold"]);
+  assert.equal(chanceLine(row), "9.62% chance · Below the 9.64% flag threshold");
+  assert.equal(cardLead(row), "Hyde Park · Below flag threshold · 9.62% chance · Below the 9.64% flag threshold");
+  assert.equal(thresholdLabel(0.0964), "Flagged at ≈ 9.6% or more");
+  // The same rule just under half the threshold; just over it, or at a threshold that rounds up, rule 1 holds.
+  assert.equal(exactNote(0.0481, 0.0964), "Below 4.82%, half the flag threshold");
+  assert.equal(exactNote(0.0483, 0.0964), "");
+  assert.deepEqual(chance(0.09652, 0.09651), {text: "9.7%", rule: 1, digits: 1});
+  assert.equal(exactNote(0.09652, 0.09651), "");
 });
 
 test("the legend names the three levels by the threshold, darkest for flagged", () => {
   assert.deepEqual(legend(0.096).map(({level, label}) => [level, label]), [
     [2, "Flagged: 9.6% or more"],
-    [1, "Near the threshold: 4.8% to under 9.6%"],
+    [1, "Below flag threshold: 4.8% to under 9.6%"],
     [0, "Low: under 4.8%"],
   ]);
   assert.deepEqual(legend(0.096).map(({name, range, color}) => [name, range, color]), [
     ["Flagged", "9.6% or more", LEVEL_COLORS[2]],
-    ["Near the threshold", "4.8% to under 9.6%", LEVEL_COLORS[1]],
+    ["Below flag threshold", "4.8% to under 9.6%", LEVEL_COLORS[1]],
     ["Low", "under 4.8%", LEVEL_COLORS[0]],
+  ]);
+  assert.deepEqual(legend(REAL_THRESHOLD).map(({label}) => label), [
+    "Flagged: ≈ 9.6% or more", "Below flag threshold: 4.8% to under 9.6%", "Low: under 4.8%",
   ]);
   // One hue, light to dark: each level's fill has a lower luminance than the one below it.
   const luminance = (hex) => {
@@ -306,19 +371,61 @@ test("bars run to twice the threshold, or to a storm day's top chance, with the 
 });
 
 test("each level has a name, each failure a card title, and the threshold a label", () => {
-  assert.deepEqual(LEVEL_NAMES, ["Low", "Near the threshold", "Flagged"]);
+  assert.deepEqual(LEVEL_NAMES, ["Low", "Below flag threshold", "Flagged"]);
   assert.equal(thresholdLabel(0.096), "Flagged at 9.6% or more");
+  assert.equal(thresholdLabel(REAL_THRESHOLD), "Flagged at ≈ 9.6% or more");
   assert.deepEqual(["missing", "bad-date", "server", "network", "malformed", "unknown"].map(failureTitle), [
     "No forecast to show", "That date is not valid", "The forecast could not be read",
     "The forecast service is unreachable", "This forecast cannot be shown", "This forecast cannot be shown",
   ]);
 });
 
-test("no flagged neighborhood reads as a headline of none, and vice versa", () => {
-  const quiet = FIXTURE.map((row) => ({...row, probability: 0.01, prediction: 0}));
-  const {fetchImpl} = service({[`forecasts/${FIXTURE_DATE}`]: [200, quiet]});
-  return loadForecast(FIXTURE_DATE, {units: UNITS, fetchImpl, now: NOW}).then((result) => {
-    assert.equal(headline(result.forecast), "No neighborhood flagged (0 of 24)");
-    assert.ok(result.forecast.rows.every((row) => row.level === 0 && !row.flagged));
-  });
+test("a quiet day's line names the highest chance and compares it with the flag threshold", async () => {
+  // Like 2026-12-06's real forecast: East Boston on top at 1.5%, under the live threshold, which rounds to 9.6%.
+  const quiet = await summaryOf(quietRows(REAL_THRESHOLD, {"East Boston": 0.0152}));
+  assert.equal(headline(quiet), "0 of 24 neighborhoods flagged");
+  assert.equal(resultLine(quiet), "East Boston has the highest chance, 1.5%, under the flag threshold of about 9.6%.");
+  assert.ok(quiet.rows.every((row) => !row.flagged));
+  // An exact threshold needs no "about".
+  const exact = await summaryOf(quietRows(0.096, {"East Boston": 0.0152}));
+  assert.equal(resultLine(exact), "East Boston has the highest chance, 1.5%, under the 9.6% flag threshold.");
+  // A top chance printed by rule 2 meets the threshold at its own decimals, as the card's note does.
+  const close = await summaryOf(quietRows(0.0964, {"Hyde Park": 0.0962}));
+  assert.equal(resultLine(close), "Hyde Park has the highest chance, 9.62%, under the 9.64% flag threshold.");
+  // Neighborhoods tied for the top share it; past three, they are counted.
+  const tied = await summaryOf(quietRows(REAL_THRESHOLD, {"East Boston": 0.0152, "South Boston": 0.0152}));
+  assert.equal(resultLine(tied),
+    "East Boston and South Boston share the highest chance, 1.5%, under the flag threshold of about 9.6%.");
+  const even = await summaryOf(quietRows(REAL_THRESHOLD));
+  assert.equal(resultLine(even), "24 neighborhoods share the highest chance, 0.5%, under the flag threshold of about 9.6%.");
+});
+
+test("the link to the list says how many are flagged", async () => {
+  assert.equal(flaggedLink(await summaryOf(FIXTURE)), "View all 3 flagged neighborhoods");
+  assert.equal(flaggedLink(await summaryOf(rowsWith(0.096, {Roxbury: 0.01, Mattapan: 0.01}))), "View the flagged neighborhood");
+  assert.equal(flaggedLink({flagged: 14}), "View all 14 flagged neighborhoods");
+});
+
+test("the result line names the flagged, highest chance first: all three, or three and how many more", async () => {
+  const fixture = await summaryOf(FIXTURE);
+  assert.equal(resultLine(fixture), "Dorchester, Roxbury and Mattapan");
+  // A busy day: 14 of 24 flagged.
+  const busy = await summaryOf(rowsWith(0.096, {
+    Dorchester: 0.2873, Roxbury: 0.2521, Mattapan: 0.2210, "Hyde Park": 0.1984, "East Boston": 0.1792,
+    "South Boston": 0.1655, "Jamaica Plain": 0.1530, Roslindale: 0.1418, "West Roxbury": 0.1297,
+    Charlestown: 0.1183, Brighton: 0.1102, Allston: 0.1046, "South End": 0.0999, "Mission Hill": 0.0971,
+    "Back Bay": 0.0712, Fenway: 0.0655, "North End": 0.0588, "Beacon Hill": 0.0533, "West End": 0.0497,
+    Downtown: 0.0461, Chinatown: 0.0402, "South Boston Waterfront": 0.0377, Longwood: 0.0251,
+    "Harbor Islands": 0.0089,
+  }));
+  assert.equal(headline(busy), "14 of 24 neighborhoods flagged");
+  assert.equal(resultLine(busy), "Dorchester, Roxbury, Mattapan and 11 more");
+  // Long names give way to fewer names, never to a second line.
+  const long = await summaryOf(rowsWith(0.096, {
+    Dorchester: 0.01, Roxbury: 0.01, Mattapan: 0.01, "South Boston Waterfront": 0.3, "West Roxbury": 0.25,
+    "Jamaica Plain": 0.2, Charlestown: 0.15,
+  }));
+  assert.equal(resultLine(long), "South Boston Waterfront and 3 more");
+  const one = await summaryOf(rowsWith(0.096, {Roxbury: 0.01, Mattapan: 0.01}));
+  assert.equal(resultLine(one), "Dorchester");
 });

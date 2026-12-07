@@ -153,7 +153,7 @@ together:
 | `agents` | `Agents` | `component-ci.yml` on `Agents/` (#173, build context: the repository root), with `cov_source: agents`: the daily brief with a fake Gemini, and the offline eval set |
 | `monitoring` | `Monitoring` | `component-ci.yml` on `Monitoring/` (#163, #169): grading, drift, the dispatch rule and the Slack message |
 | `retraining-controller` | `Retraining-Controller` | `component-ci.yml` on `Retraining-Controller/` (#170, build context: the repository root), with `cov_source: retraining`: the rule, the decide step and the replay |
-| `frontend` | `Frontend` | Node's built-in test runner on `Frontend/tests` (#172): the map page's data loading and the files it ships, in a pinned Node image (below) |
+| `frontend` | `Frontend` | Node's built-in test runner on `Frontend/tests` (#172, #239): the page's data loading, the rules of its five tabs and the files it ships, in a pinned Node image (below) |
 | `ci` | `ci` | Always runs, after the others; fails unless every job in its `needs` succeeded |
 
 Each component has its own image (a Dockerfile with a `runtime` and a `test` stage), its
@@ -197,8 +197,9 @@ command exits non-zero below 70 percent.
 `component-ci.yml` caller. The `frontend` job runs Node's built-in test runner in
 `node:26.14.0-slim`, pinned by digest, with the checkout mounted read-only and no
 network, and fails below 70 percent line coverage of the page's modules the tests load
-(`forecast.mjs`; `map.mjs` draws in the browser, and the local run in
-[Frontend/README.md](../../Frontend/README.md#run-it-locally) is its check). The same
+(`forecast.mjs`, `insights.mjs` and `labels.mjs`; `map.mjs` and the tabs' modules draw in
+the browser, and the local run in
+[Frontend/README.md](../../Frontend/README.md#run-it-locally) is their check). The same
 command on a laptop, from the repo root:
 
 ```bash

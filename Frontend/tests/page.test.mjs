@@ -7,6 +7,7 @@ import {existsSync, readFileSync, statSync} from "node:fs";
 import {test} from "node:test";
 
 import {LEVEL_COLORS, forecastPath} from "../forecast.mjs";
+import {HISTORY_PATH, briefPath} from "../insights.mjs";
 
 const REPO = new URL("../../", import.meta.url);
 const FRONTEND = new URL("Frontend/", REPO);
@@ -64,19 +65,34 @@ test("the page shows the Open-Meteo CC BY attribution and the advisory-only note
 });
 
 test("every local file the page loads is in Frontend/", () => {
-  const script = read("map.mjs");
-  const paths = [
+  const scripts = ["brief.mjs", "charts.mjs", "health.mjs", "history.mjs", "map.mjs", "research.mjs", "views.mjs"]
+    .map((file) => read(file)).join("\n");
+  const paths = new Set([
     ...[...HTML.matchAll(/(?:src|href)="([^":]+)"/g)].map((match) => match[1]),
-    ...[...script.matchAll(/from "\.\/([^"]+)"/g)].map((match) => match[1]),
-    ...[...script.matchAll(/fetch\("([^"]+)"\)/g)].map((match) => match[1]),
-  ];
-  assert.deepEqual(paths.sort(), ["forecast.mjs", "map.mjs", "neighborhoods.geojson", "styles.css"]);
+    ...[...scripts.matchAll(/from "\.\/([^"]+)"/g)].map((match) => match[1]),
+    ...[...scripts.matchAll(/fetch\("([^"]+)"\)/g)].map((match) => match[1]),
+  ]);
+  assert.deepEqual([...paths].sort(), [
+    "brief.mjs", "charts.mjs", "forecast.mjs", "health.mjs", "history.mjs", "insights.mjs", "labels.mjs", "map.mjs",
+    "neighborhoods.geojson", "research.mjs", "styles.css", "views.mjs",
+  ]);
   for (const path of paths) assert.ok(existsSync(new URL(path, FRONTEND)), path);
 });
 
 test("no script builds HTML from text: every text goes in with textContent", () => {
-  for (const file of ["forecast.mjs", "map.mjs"]) {
+  const files = ["brief.mjs", "charts.mjs", "forecast.mjs", "health.mjs", "history.mjs", "insights.mjs", "labels.mjs",
+    "map.mjs", "research.mjs", "views.mjs"];
+  for (const file of files) {
     assert.doesNotMatch(read(file), /innerHTML|outerHTML|insertAdjacentHTML|document\.write/, file);
+  }
+});
+
+test("each tab names the panel it shows, and each panel names its tab", () => {
+  const tabs = [...HTML.matchAll(/<button id="tab-([a-z]+)"[^>]*role="tab"[^>]*aria-controls="view-([a-z]+)"/g)];
+  assert.deepEqual(tabs.map(([, tab, panel]) => [tab, panel]),
+    [["map", "map"], ["brief", "brief"], ["history", "history"], ["health", "health"], ["research", "research"]]);
+  for (const [, name] of tabs) {
+    assert.match(HTML, new RegExp(`<section id="view-${name}"[^>]*role="tabpanel"[^>]*aria-labelledby="tab-${name}"`));
   }
 });
 
@@ -86,7 +102,12 @@ test("the level colors in styles.css are the map's, LEVEL_COLORS in forecast.mjs
   assert.deepEqual(declared.map((color) => color?.toLowerCase()), LEVEL_COLORS);
 });
 
-test("the page asks the route the web service serves, relative to the page", () => {
+test("the page asks the routes the web service serves, relative to the page", () => {
   assert.equal(forecastPath("2026-11-26"), "forecasts/2026-11-26");
-  assert.match(read("Serving/src/serving/app.py", REPO), /@app\.get\("\/forecasts\/\{date\}"\)/);
+  assert.equal(briefPath("2026-11-26"), "briefs/2026-11-26");
+  assert.equal(HISTORY_PATH, "history");
+  const app = read("Serving/src/serving/app.py", REPO);
+  for (const route of ["forecasts/{date}", "briefs/{date}", "history"]) {
+    assert.ok(app.includes(`@app.get("/${route}")`), route);
+  }
 });
