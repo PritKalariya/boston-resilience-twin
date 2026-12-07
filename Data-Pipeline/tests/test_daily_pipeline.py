@@ -25,6 +25,7 @@ FULL = steps.DateRange()
 DEFINES_A_DAG = re.compile(r"^@dag\b|\bDAG\(", re.MULTILINE)  # a file that builds a DAG, not a helper
 EVENING_TASKS = ("write_manifest", "score_forecast", "evening_summary")  # the evening run, in order (#162)
 BRIEF = "evening_brief"  # the evening brief, beside the summary (#173, ADR-044)
+HISTORY = "write_history"  # the history file, beside the scoring (#239)
 _BAGS: dict = {}
 
 
@@ -145,15 +146,15 @@ def test_every_real_step_and_placeholder_is_one_task(dag):
     ids = [task.task_id for task in dag.tasks]
     assert len(ids) == len(set(ids))
     assert set(ids) == (set(steps.SCRIPTS) | set(steps.LOCAL) | set(steps.PLANNED)
-                        | {"check_range", "push_data", *EVENING_TASKS, BRIEF})
+                        | {"check_range", "push_data", *EVENING_TASKS, BRIEF, HISTORY})
 
 
-def test_every_task_runs_after_the_range_check_and_the_run_ends_with_the_push_the_summary_and_the_brief(dag):
-    # Anything else at the start would run before the params are checked. Three ends: the push, after the
-    # history steps, and the evening run's summary (#162) and brief (#173). The push does not wait for
-    # forecast_rows, whose file is not a DVC output (#160).
+def test_every_task_runs_after_the_range_check_and_the_run_ends_with_the_push_and_the_evening_ends(dag):
+    # Anything else at the start would run before the params are checked. Four ends: the push, after the
+    # history steps, and the evening run's summary (#162), brief (#173) and history file (#239). The push
+    # does not wait for forecast_rows, whose file is not a DVC output (#160).
     assert [task.task_id for task in dag.roots] == ["check_range"]
-    assert sorted(task.task_id for task in dag.leaves) == [BRIEF, "evening_summary", "push_data"]
+    assert sorted(task.task_id for task in dag.leaves) == [BRIEF, "evening_summary", "push_data", HISTORY]
     assert "forecast_rows" not in upstream_of(dag, "push_data")
 
 
@@ -391,6 +392,16 @@ def test_the_brief_follows_the_scoring_beside_the_summary_and_is_never_retried(d
     assert brief.upstream_task_ids == {"score_forecast"}
     assert "evening_summary" not in upstream_of(dag, BRIEF)
     assert brief.retries == 0
+
+
+def test_the_history_file_follows_the_manifest_and_holds_up_nothing(dag):
+    # It counts the labels the manifest names, so it takes the manifest's data_version (#239). Nothing waits
+    # for it, so a history that fails cannot hold up the forecast, the summary or the brief. It is light (eight
+    # label columns), so it stays out of the heavy_memory pool (ADR-031).
+    history = dag.get_task(HISTORY)
+    assert history.upstream_task_ids == {"write_manifest"}
+    assert history.downstream_task_ids == set()
+    assert history.retries == 0 and history.pool != "heavy_memory"
 
 
 # ---- the 20:00 check (#162) ----

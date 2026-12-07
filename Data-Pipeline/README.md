@@ -51,15 +51,17 @@ ingest_legacy_311 -> ingest_new_311     ingest_static_layers     ingest_noaa_log
   validate_processed   forecast_rows   ->  forecast/<as_of>/features.parquet
                   \     /
               write_manifest   ->  manifests/<as_of>.json
-                    |
-              score_forecast   ->  forecasts/<forecast_date>.parquet
-                 /       \
-   evening_summary       evening_brief   ->  Slack: the summary, and brt-agent's brief (#173)
+                 /         \
+        score_forecast     write_history   ->  forecasts/<forecast_date>.parquet, forecasts/history.json (#239)
+           /       \
+   evening_summary   evening_brief   ->  Slack: the summary, and brt-agent's brief (#173)
 ```
 
-`forecast_rows` follows `feature_table`. The last three tasks publish the evening's forecast, only in the full build's evening run on airflow-vm, and only when that run started before midnight Boston (#162, ADR-041, ADR-048); everywhere else they skip. They wait for neither the push nor the two reports.
+`forecast_rows` follows `feature_table`. `write_manifest`, `score_forecast` and `evening_summary` publish the evening's forecast, only in the full build's evening run on airflow-vm, and only when that run started before midnight Boston (#162, ADR-041, ADR-048); everywhere else they skip. They wait for neither the push nor the two reports.
 
 `evening_brief` (#173, ADR-044) asks the agent service `brt-agent` for the brief of tomorrow's forecast and posts it to Slack. It skips where the evening tasks above skip, and it starts only after the forecast is published, which it never changes. It keeps the evening's count of Gemini calls in `forecast/<as_of>/brief_calls.json`, within the cap in `config/evening_run.csv`. A brief that is not published fails the task, and its alert says why.
+
+`write_history` (#239) counts the labels the manifest names into `forecasts/history.json`, which the map page's History tab reads (`history/v1`, [history-file.md](../docs/contracts/history-file.md)): each day's storm requests citywide, their usual level and the neighborhoods in surge, up to the manifest's `last_final_label_date`, and each neighborhood's surge days by year. It skips where the evening tasks above skip. Nothing waits for it, so a history that fails holds up neither the forecast, the summary nor the brief.
 
 - **Two 311 systems.** The city is moving from the legacy system (yearly files since 2015) to a new one (one export, starting in 2025), category by category. `combine_311` maps both onto one set of categories with `docs/data/category-map.csv`, records each category's switch date in `docs/data/change-points.csv`, and drops legacy cases that were resubmitted in the new system. New-system times carry a `+00` suffix but are Boston local (ADR-020).
 - **Placement.** `spatial_join` puts every request in a 2020 Census tract and its neighborhood by coordinates. The modeling unit is one of 24 tract-built neighborhoods (ADR-004). Requests with no coordinates, at the City Hall placeholder point, or outside Boston are kept and labeled, not dropped.
@@ -230,7 +232,7 @@ docker compose exec airflow-scheduler airflow dags test daily_pipeline --mark-su
 
 That is how the fresh-clone run was done on 2026-10-27: 227 seconds, run state `success`, with the downloads from an earlier run on disk. Every other task ran, `surge_labels` and `bias_slicing` included. That run also picked up the city's daily update: `ingest_311` logged `legacy_2026 updated 190904 190800` and replaced only `2026.csv` and `new_system.csv`.
 
-The DAG has 28 tasks, and all of them run code: `check_range`; the downloads `ingest_legacy_311`, `ingest_new_311`, `ingest_static_layers`, `ingest_noaa_logan`, `ingest_nws_forecasts`, `ingest_nws_alerts`, `ingest_tides`, `ingest_open_meteo` and `ingest_alert_history`; `validate_raw`; `parse_legacy_311` (one task instance per legacy year) and `merge_legacy_311`; `parse_new_311`, `combine_311`, `spatial_join`, `daily_counts`, `surge_labels`, `feature_table`, `validate_processed`, `schema_and_statistics`, `bias_slicing`; `push_data` and `forecast_rows` (#160), which writes rows only in an evening run ([Evening forecast inputs](#evening-forecast-inputs)); the evening run's `write_manifest`, `score_forecast` and `evening_summary` (#162); and `evening_brief` (#173). The evening tasks skip everywhere but airflow-vm. `PLANNED` in `scripts/pipeline_steps.py`, which held the placeholders, is now empty.
+The DAG has 29 tasks, and all of them run code: `check_range`; the downloads `ingest_legacy_311`, `ingest_new_311`, `ingest_static_layers`, `ingest_noaa_logan`, `ingest_nws_forecasts`, `ingest_nws_alerts`, `ingest_tides`, `ingest_open_meteo` and `ingest_alert_history`; `validate_raw`; `parse_legacy_311` (one task instance per legacy year) and `merge_legacy_311`; `parse_new_311`, `combine_311`, `spatial_join`, `daily_counts`, `surge_labels`, `feature_table`, `validate_processed`, `schema_and_statistics`, `bias_slicing`; `push_data` and `forecast_rows` (#160), which writes rows only in an evening run ([Evening forecast inputs](#evening-forecast-inputs)); the evening run's `write_manifest`, `score_forecast` and `evening_summary` (#162); `evening_brief` (#173); and `write_history` (#239). The evening tasks skip everywhere but airflow-vm. `PLANNED` in `scripts/pipeline_steps.py`, which held the placeholders, is now empty.
 
 The `ingest_*` tasks retry twice on a network error, about 5 to 10 and then 10 to 15 minutes apart. A missing input or key fails a task at once, since a retry cannot fix it.
 
@@ -244,7 +246,7 @@ docker compose down
 
 ### The evening run on airflow-vm (D8)
 
-Every evening airflow-vm publishes tomorrow's forecast for the 24 neighborhoods (#162, ADR-041). Only the VM does this. Its `.env` holds the live switch `BRT_EVENING_RUN='1'`, which the startup script renders. Anywhere else (a laptop, CI, the test service), `daily_pipeline` has no schedule and runs only when triggered, and its four publishing tasks (`write_manifest`, `score_forecast`, `evening_summary`, `evening_brief`) skip, so nothing there needs our cloud. `forecast_rows` still writes tomorrow's rows in a full-build run triggered between 18:00 and midnight Boston (#160, [Evening forecast inputs](#evening-forecast-inputs)).
+Every evening airflow-vm publishes tomorrow's forecast for the 24 neighborhoods (#162, ADR-041). Only the VM does this. Its `.env` holds the live switch `BRT_EVENING_RUN='1'`, which the startup script renders. Anywhere else (a laptop, CI, the test service), `daily_pipeline` has no schedule and runs only when triggered, and its five publishing tasks (`write_manifest`, `score_forecast`, `evening_summary`, `evening_brief`, `write_history`) skip, so nothing there needs our cloud. `forecast_rows` still writes tomorrow's rows in a full-build run triggered between 18:00 and midnight Boston (#160, [Evening forecast inputs](#evening-forecast-inputs)).
 
 **What it does,** in Boston time:
 
@@ -256,21 +258,22 @@ Every evening airflow-vm publishes tomorrow's forecast for the 24 neighborhoods 
 | Then | `score_forecast` | Sends the rows to `brt-model`'s `POST /predict` as `airflow-vm-sa`, and writes the forecast file (`forecast/v1`). |
 | Then | `evening_summary` | Posts one Slack message: the forecast date, the flagged neighborhoods, the model and data versions, how long the run took, and the file. |
 | Beside the summary | `evening_brief` | Asks `brt-agent` for the brief of the forecast just written, and posts it to Slack under "Daily brief". It keeps the evening's count of Gemini calls: at most 3 a request and 10 an evening (#173, ADR-044). |
+| Beside the scoring, after `write_manifest` | `write_history` | Counts the labels the manifest names, up to its `last_final_label_date`, into `forecasts/history.json` for the map page's History tab (`history/v1`, #239). It never replaces the file of a newer evening. |
 | 20:00 | `forecast_check` | Fails, and so alerts, when tomorrow's forecast file is not in the bucket. |
 
-- The four publishing tasks wait for neither `push_data` nor the reports, so a failed report does not hold up the forecast. A brief that is not published fails `evening_brief` alone: the forecast and the summary stand.
+- The five publishing tasks wait for neither `push_data` nor the reports, so a failed report does not hold up the forecast. A brief that is not published fails `evening_brief` alone, and a history that cannot be written fails `write_history` alone: the forecast and the summary stand.
 - Only that evening's full-build run, started before midnight Boston, publishes. A daytime or back-dated run, a slice, and a run that starts at or after midnight (ADR-048) publish nothing. So a VM that was off all evening does not publish that forecast the next morning.
 - A failed task alerts Slack, as every task does.
 
-**How to run it.** On airflow-vm it runs itself. The runbook has the operating steps: "Update after a merge to main" for the code sync, and "The evening run (#162, ADR-041)" for the schedule, turning it on and off, a missed evening, a rerun and reading an evening's outputs. Without our cloud, the tests run each part against fakes of the bucket, the model and agent services, the metadata server and Slack. Run them in the compose `test` service, so the DAG tests run too:
+**How to run it.** On airflow-vm it runs itself. The runbook has the operating steps: "Update after a merge to main" for the code sync, and "The evening run (#162, ADR-041)" for the schedule, turning it on and off, a missed evening, a rerun, the history file by hand, and reading an evening's outputs. Without our cloud, the tests run each part against fakes of the bucket, the model and agent services, the metadata server and Slack. Run them in the compose `test` service, so the DAG tests run too:
 
 ```bash
-docker compose run --rm test Data-Pipeline/tests/test_code_sync.py Data-Pipeline/tests/test_evening_run.py Data-Pipeline/tests/test_data_bucket.py Data-Pipeline/tests/test_live_manifest.py Data-Pipeline/tests/test_forecast_scoring.py Data-Pipeline/tests/test_agent_brief.py Data-Pipeline/tests/test_daily_pipeline.py --no-cov -q
+docker compose run --rm test Data-Pipeline/tests/test_code_sync.py Data-Pipeline/tests/test_evening_run.py Data-Pipeline/tests/test_data_bucket.py Data-Pipeline/tests/test_live_manifest.py Data-Pipeline/tests/test_forecast_scoring.py Data-Pipeline/tests/test_agent_brief.py Data-Pipeline/tests/test_history_file.py Data-Pipeline/tests/test_daily_pipeline.py --no-cov -q
 ```
 
-On 2026-12-06, on main at `7e7cfd3`, it printed `221 passed`, with none skipped, so the DAG tests ran.
+On 2026-12-07, with the history file (#239), it printed `237 passed`, with none skipped, so the DAG tests ran.
 
-**What it produces, and where it lives.** `as_of` is the evening's date, and `forecast_date` is the next day. The formats are the contracts in [docs/contracts/](../docs/contracts/): `forecast-file.md`, `data-manifest.md` and `predict.md`.
+**What it produces, and where it lives.** `as_of` is the evening's date, and `forecast_date` is the next day. The formats are the contracts in [docs/contracts/](../docs/contracts/): `forecast-file.md`, `data-manifest.md`, `predict.md` and `history-file.md`.
 
 | Output | Where it lives |
 |---|---|
@@ -280,6 +283,7 @@ On 2026-12-06, on main at `7e7cfd3`, it printed `221 passed`, with none skipped,
 | The labels, features and rows the manifest names | The DVC remote in the same bucket, at `dvc/files/md5/<2 hex>/<30 hex>`, uploaded by the run. Nothing in git points at them, so `dvc gc -c` must never run on that remote. |
 | Copies on the VM | `Data-Pipeline/data/forecast/<as_of>/`: `features.parquet` (the rows), `manifest.json`, `forecast.parquet`, and `brief_calls.json`, the evening's count of Gemini calls |
 | The daily brief | `gs://boston-resilience-twin-data/forecasts/<forecast_date>.brief.json`, which `brt-agent` writes once its critic passes the brief ([Agents README](../Agents/README.md)) |
+| The history file: every final day's storm requests citywide, their usual level and the neighborhoods in surge, and each neighborhood's surge days by year | `gs://boston-resilience-twin-data/forecasts/history.json`, which each evening replaces unless it already names a newer evening. Its `data_version` is the manifest's. |
 | The Slack summary and the brief's text | The channel of the `slack-alert-webhook` secret, which the alerts use too |
 | Task logs | `Data-Pipeline/logs/dag_id=daily_pipeline/run_id=<run>/task_id=<task>/` on the VM |
 
@@ -397,6 +401,7 @@ Data-Pipeline/
 │   ├── live_manifest.py         the evening's manifest and its three files (#162)
 │   ├── forecast_scoring.py      /predict, the forecast file and the 20:00 check (#162)
 │   ├── agent_brief.py           the evening brief: brt-agent's /brief, the call cap, the Slack post (#173)
+│   ├── history_file.py          forecasts/history.json for the map page's History tab (#239)
 │   ├── after_switch.py          analysis behind ADR-021
 │   ├── live_baselines.py        analysis behind ADR-005
 │   ├── compare_units.py         analysis behind ADR-004
