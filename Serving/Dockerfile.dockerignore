@@ -12,6 +12,8 @@
 !docs/contracts/fixtures/predict/response.json
 !docs/contracts/fixtures/forecasts/2026-11-26.parquet
 !docs/contracts/fixtures/forecasts/2026-11-26.records.json
+!docs/contracts/fixtures/forecasts/2026-11-26.brief.json
+!docs/contracts/fixtures/forecasts/history.json
 !Model-Development/requirements.lock
 !Serving/deploy.csv
 !Model-Development/registry/registry.csv

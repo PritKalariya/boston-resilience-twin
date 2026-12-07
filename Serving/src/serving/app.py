@@ -12,7 +12,7 @@ from datetime import date as calendar_date
 
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
@@ -129,13 +129,18 @@ def create_app(settings: Settings, session_factory=forecasts.default_session) ->
         return 200, {"contract": "predict/v1", "predictions": predictions}, len(rows)
 
     if settings.serves_web:
-        @app.get("/forecasts/{date}")
-        def forecast(date: str, request: Request):
+        def bad_date(date: str) -> JSONResponse | None:
+            """A 422 unless date is a real date written YYYY-MM-DD."""
             try:
                 if not FORECAST_DATE.fullmatch(date) or calendar_date.fromisoformat(date).isoformat() != date:
                     raise ValueError
             except ValueError:
                 return _unprocessable([{"path": "/date", "message": f"{date!r} is not a date as YYYY-MM-DD"}])
+            return None
+
+        def from_store(request: Request, event: str, read):
+            """read(session) from FORECASTS_ROOT, with the store's errors as status codes. The session is made
+            once, on first use."""
             state = request.app.state
             if settings.forecasts_root.startswith("gs://") and state.session is None:
                 try:
@@ -143,7 +148,7 @@ def create_app(settings: Settings, session_factory=forecasts.default_session) ->
                 except Exception as exc:  # credentials that cannot be found, and the like
                     return JSONResponse({"detail": f"cannot read forecasts: {type(exc).__name__}"}, status_code=502)
             try:
-                rows = forecasts.records(forecasts.fetch(settings.forecasts_root, date, state.session))
+                return read(state.session)
             except forecasts.ForecastNotFound as exc:
                 return JSONResponse({"detail": str(exc)}, status_code=404)
             except forecasts.ForecastUnreadable as exc:
@@ -151,9 +156,31 @@ def create_app(settings: Settings, session_factory=forecasts.default_session) ->
             except forecasts.ForecastStorageError as exc:
                 return JSONResponse({"detail": str(exc)}, status_code=502)
             except Exception as exc:  # a bug: a 500, with the type in the log
-                log.error(json.dumps({"event": "forecast_error", "exception": type(exc).__name__}))
+                log.error(json.dumps({"event": event, "exception": type(exc).__name__}))
                 return JSONResponse({"detail": "internal error"}, status_code=500)
-            return rows
+
+        @app.get("/forecasts/{date}")
+        def forecast(date: str, request: Request):
+            if (invalid := bad_date(date)) is not None:
+                return invalid
+            return from_store(request, "forecast_error",
+                              lambda session: forecasts.records(forecasts.fetch(settings.forecasts_root, date, session)))
+
+        # The brief of a forecast date and the history file, as stored (#239). Both are public, like the
+        # forecast they sit beside under forecasts/ (ADR-038 decisions 1 and 4).
+        @app.get("/briefs/{date}")
+        def brief(date: str, request: Request):
+            if (invalid := bad_date(date)) is not None:
+                return invalid
+            return from_store(request, "brief_error",
+                              lambda session: Response(forecasts.brief(settings.forecasts_root, date, session),
+                                                       media_type="application/json"))
+
+        @app.get("/history")
+        def history(request: Request):
+            return from_store(request, "history_error",
+                              lambda session: Response(forecasts.history(settings.forecasts_root, session),
+                                                       media_type="application/json"))
 
         # Last, so the page shadows no other route. With no index.html, / is a 404.
         if settings.frontend_dir.is_dir():

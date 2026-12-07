@@ -1,14 +1,17 @@
-"""Read one day's forecast file (docs/contracts/forecast-file.md) and give its rows as JSON.
+"""Read what brt-web serves from FORECASTS_ROOT: a day's forecast file (docs/contracts/forecast-file.md) as
+JSON rows, and a day's brief (agent-brief.md) and the history file (history-file.md) as they are stored.
 
 FORECASTS_ROOT is a local folder or gs://<bucket>/<prefix>. A bucket is read through the Cloud Storage
 JSON API (alt=media) with google-auth's AuthorizedSession, as Model-Development/scripts/vertex_client.py
 reads Google's APIs, so there is no storage client library. Readers check the file's key-value metadata
-before its columns.
+before its columns, and a JSON file's contract before passing it on: its producer checked it against its
+schema before writing it, so it is not checked again on every request.
 """
 
 from __future__ import annotations
 
 import io
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -19,13 +22,15 @@ from google.auth.exceptions import GoogleAuthError
 
 CONTRACT_KEY = b"contract"
 CONTRACT_VALUE = b"forecast/v1"
+BRIEF_CONTRACT = "brief/v1"
+HISTORY_CONTRACT = "history/v1"
 SCOPES = ("https://www.googleapis.com/auth/devstorage.read_only",)
 TIMEOUT_SECONDS = 30
 TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 
 class ForecastNotFound(Exception):
-    """No file for the date."""
+    """No such file; the message says which."""
 
 
 class ForecastUnreadable(Exception):
@@ -52,28 +57,60 @@ def _split_gs(root: str) -> tuple[str, str]:
     return bucket, prefix.strip("/")
 
 
-def fetch(root: str, date: str, session=None) -> bytes:
-    """The bytes of <root>/<date>.parquet. date has already been checked as YYYY-MM-DD."""
+def read(root: str, name: str, missing: str, session=None) -> bytes:
+    """The bytes of <root>/<name>; ForecastNotFound(missing) when there is no such file."""
     if root.startswith("gs://"):
         bucket, prefix = _split_gs(root)
-        name = f"{prefix}/{date}.parquet" if prefix else f"{date}.parquet"
+        name = f"{prefix}/{name}" if prefix else name
         url = f"https://storage.googleapis.com/storage/v1/b/{quote(bucket, safe='')}/o/{quote(name, safe='')}?alt=media"
         try:
             response = session.get(url, timeout=TIMEOUT_SECONDS)
         except (requests.RequestException, GoogleAuthError) as exc:  # the store cannot be reached or refuses a token
             raise ForecastStorageError(f"cannot read gs://{bucket}/{name}: {type(exc).__name__}: {exc}") from None
         if response.status_code == 404:
-            raise ForecastNotFound(f"no forecast for {date}")
+            raise ForecastNotFound(missing)
         if response.status_code != 200:
             raise ForecastStorageError(f"reading gs://{bucket}/{name} failed with status {response.status_code}")
         return response.content
-    path = Path(root) / f"{date}.parquet"
+    path = Path(root) / name
     try:
         return path.read_bytes()
     except FileNotFoundError:
-        raise ForecastNotFound(f"no forecast for {date}") from None
+        raise ForecastNotFound(missing) from None
     except OSError as exc:
         raise ForecastStorageError(f"cannot read {path}: {exc}") from None
+
+
+def fetch(root: str, date: str, session=None) -> bytes:
+    """The bytes of <root>/<date>.parquet. date has already been checked as YYYY-MM-DD."""
+    return read(root, f"{date}.parquet", f"no forecast for {date}", session)
+
+
+def brief(root: str, date: str, session=None) -> bytes:
+    """The stored bytes of <root>/<date>.brief.json, the brief of that forecast date (#173). date has already
+    been checked as YYYY-MM-DD."""
+    return document(read(root, f"{date}.brief.json", f"no brief for {date}", session), BRIEF_CONTRACT)
+
+
+def history(root: str, session=None) -> bytes:
+    """The stored bytes of <root>/history.json, which the evening run replaces each evening."""
+    missing = "no history file yet: the evening run writes it"
+    return document(read(root, "history.json", missing, session), HISTORY_CONTRACT)
+
+
+def _not_json(name: str):
+    raise ValueError(f"{name} is not a JSON value")
+
+
+def document(data: bytes, contract: str) -> bytes:
+    """data, unchanged, when it is a JSON object whose contract is the one named; ForecastUnreadable otherwise."""
+    try:
+        doc = json.loads(data, parse_constant=_not_json)
+    except ValueError:  # UnicodeDecodeError and JSONDecodeError are ValueErrors too
+        raise ForecastUnreadable(f"the file is not readable JSON, so not a {contract} file") from None
+    if not isinstance(doc, dict) or doc.get("contract") != contract:
+        raise ForecastUnreadable(f"the file is not a {contract} file: its contract is not {contract}")
+    return data
 
 
 def records(data: bytes) -> list[dict]:

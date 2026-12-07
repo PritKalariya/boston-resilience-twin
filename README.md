@@ -25,7 +25,7 @@ Everything runs on Google Cloud, in two projects (ADR-009): project 1 (`boston-r
 | What | Where | Who can reach it |
 |---|---|---|
 | The model service `brt-model`: `POST /predict` | Cloud Run, project 2: `https://brt-model-fd5hb7c3ia-ue.a.run.app` | Private: only the Airflow VM's service account and project 2 admins, with an identity token. Anyone else gets 403 |
-| The web service `brt-web`: `GET /forecasts/{date}` and the map page at `/` | Cloud Run, project 2: `https://brt-web-fd5hb7c3ia-ue.a.run.app` | Public. The [map page](https://brt-web-fd5hb7c3ia-ue.a.run.app/) shows each neighborhood's chance of a surge tomorrow (today's until the evening run publishes) ([Frontend/README.md](Frontend/README.md), #172). Try [`/forecasts/2026-12-05`](https://brt-web-fd5hb7c3ia-ue.a.run.app/forecasts/2026-12-05), the first live evening's forecast |
+| The web service `brt-web`: `GET /forecasts/{date}`, `GET /briefs/{date}`, `GET /history` and the map page at `/` | Cloud Run, project 2: `https://brt-web-fd5hb7c3ia-ue.a.run.app` | Public. The [map page](https://brt-web-fd5hb7c3ia-ue.a.run.app/) shows each neighborhood's chance of a surge tomorrow (today's until the evening run publishes) ([Frontend/README.md](Frontend/README.md), #172). Try [`/forecasts/2026-12-05`](https://brt-web-fd5hb7c3ia-ue.a.run.app/forecasts/2026-12-05), the first live evening's forecast |
 | The agent service `brt-agent`: `POST /brief`, the evening's brief | Cloud Run, project 2: `https://brt-agent-fd5hb7c3ia-ue.a.run.app` | Private: only the Airflow VM's service account calls it, plus project 2 admins and `ci-writer`'s deploy smoke test. Anyone else gets 403 ([Agents/README.md](Agents/README.md), [ADR-044](docs/decisions/ADR-044-response-agent-brief.md)) |
 | The model | Vertex AI Model Registry, project 2: model `surge-forecast`, the `production` alias, files in `gs://boston-resilience-twin-p2-models` | Project 2 roles |
 | The serving and agent images | Artifact Registry `brt-images`, project 2: `brt-serving@sha256:<digest>` and `brt-agent@sha256:<digest>`, one per deploy | Project 2 roles |
@@ -243,7 +243,7 @@ Each item of sections 2, 3, 5, 6, 7 and 8 of the Deployment guidelines, with whe
 boston-resilience-twin/
 ├── Data-Pipeline/          Airflow DAGs, scripts, tests, DVC
 ├── Model-Development/      training, tuning, evaluation, bias checks, SHAP
-├── Serving/                the model service on Cloud Run: /predict, /forecasts/{date}, the deploy script
+├── Serving/                the model service on Cloud Run: /predict, /forecasts/{date}, /briefs/{date}, /history, the deploy script
 ├── Monitoring/             grading, fairness, drift (Evidently), metric points, the retrain dispatch
 ├── Retraining-Controller/  the retraining rule, its thresholds and the replay they came from
 ├── Agents/                 the daily brief agent and its critic

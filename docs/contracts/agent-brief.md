@@ -14,7 +14,7 @@ The daily brief for the person who reviews the forecast: which neighborhoods are
 
 ## Consumers
 
-#174 (the critic that checks the claims) and #172 (the map shows the brief).
+#174 (the critic that checks the claims) and #172 (the map shows the brief, which `brt-web` serves unchanged at `GET /briefs/{forecast_date}`, #239).
 
 ## Fields
 
