@@ -1,0 +1,921 @@
+{
+ "run": {
+  "date": "2026-12-06",
+  "data_version": "sha256:cf3945f8e2c9771b9fd0b0f35ad1959b8cb5dd9c16ec2833be340f47aa741f75",
+  "machine": "one laptop (CPU)",
+  "seeds": 3
+ },
+ "periods": {
+  "train": "2015 to 2023",
+  "pick": "2024",
+  "test": "January 2025 to June 2026"
+ },
+ "reference": "L0_lightgbm",
+ "network": "G3_border_alike",
+ "no_links": "G0_no_links",
+ "versions": [
+  {
+   "id": "L0_lightgbm",
+   "family": "today",
+   "name": "Today's model (LightGBM)",
+   "pick_pr_auc": 0.3367624026642567,
+   "test_pr_auc": 0.6071711683948139,
+   "pick_f1": 0.3435294117647058,
+   "test_f1": 0.4533715925394548,
+   "fairness_gap": 0.043454007921013
+  },
+  {
+   "id": "L1_border",
+   "family": "lightgbm",
+   "name": "LightGBM + border neighbors",
+   "pick_pr_auc": 0.3390900047747303,
+   "test_pr_auc": 0.5957582370422091,
+   "pick_f1": 0.3402187120291616,
+   "test_f1": 0.4705274043433299,
+   "fairness_gap": 0.0081441401238355
+  },
+  {
+   "id": "L2_alike",
+   "family": "lightgbm",
+   "name": "LightGBM + look-alike neighbors",
+   "pick_pr_auc": 0.3251383892572661,
+   "test_pr_auc": 0.5829635583844592,
+   "pick_f1": 0.3412587412587413,
+   "test_f1": 0.4797258709308966,
+   "fairness_gap": 0.0043788698611033
+  },
+  {
+   "id": "L3_border_alike",
+   "family": "lightgbm",
+   "name": "LightGBM + both",
+   "pick_pr_auc": 0.3309411799055873,
+   "test_pr_auc": 0.598279136449092,
+   "pick_f1": 0.336283185840708,
+   "test_f1": 0.5129716981132075,
+   "fairness_gap": 0.0132760640374853
+  },
+  {
+   "id": "L4_city",
+   "family": "lightgbm",
+   "name": "LightGBM + whole city, no map",
+   "pick_pr_auc": 0.3365648074926936,
+   "test_pr_auc": 0.5821218601694805,
+   "pick_f1": 0.3505747126436782,
+   "test_f1": 0.4773574853489611,
+   "fairness_gap": 0.0149495174875885
+  },
+  {
+   "id": "G0_no_links",
+   "family": "network",
+   "name": "Network, no links",
+   "pick_pr_auc": 0.3301547695691158,
+   "test_pr_auc": 0.6449106308869943,
+   "pick_f1": 0.3259452411994785,
+   "test_f1": 0.4743465634075508,
+   "fairness_gap": 0.0214202041613209
+  },
+  {
+   "id": "G1_border",
+   "family": "network",
+   "name": "Network + border links",
+   "pick_pr_auc": 0.3285761229257894,
+   "test_pr_auc": 0.6584652716638856,
+   "pick_f1": 0.3342939481268011,
+   "test_f1": 0.4692898272552783,
+   "fairness_gap": 0.0180175154794444
+  },
+  {
+   "id": "G2_alike",
+   "family": "network",
+   "name": "Network + look-alike links",
+   "pick_pr_auc": 0.3294076221931133,
+   "test_pr_auc": 0.6519773742025886,
+   "pick_f1": 0.3315696649029982,
+   "test_f1": 0.5151348376444689,
+   "fairness_gap": 0.0120488648407429
+  },
+  {
+   "id": "G3_border_alike",
+   "family": "network",
+   "name": "Network + both",
+   "pick_pr_auc": 0.3302308149940287,
+   "test_pr_auc": 0.6563611935546189,
+   "pick_f1": 0.3393602225312934,
+   "test_f1": 0.4709219858156028,
+   "fairness_gap": 0.016762425391867
+  },
+  {
+   "id": "G4_city",
+   "family": "network",
+   "name": "Network + whole city, no map",
+   "pick_pr_auc": 0.3365893816984996,
+   "test_pr_auc": 0.6548328605387915,
+   "pick_f1": 0.3339317773788151,
+   "test_f1": 0.5383693045563549,
+   "fairness_gap": 0.0069727227087633
+  }
+ ],
+ "baseline": {
+  "name": "Seasonal baseline",
+  "pick_pr_auc": 0.0624964590817394,
+  "test_pr_auc": 0.0806559786152326
+ },
+ "units": [
+  {
+   "unit": "Allston",
+   "test_surges": 33,
+   "pr_auc": {
+    "L0_lightgbm": 0.6414633815046924,
+    "L1_border": 0.6079439914966298,
+    "L2_alike": 0.6233350598093239,
+    "L3_border_alike": 0.6187859232294733,
+    "L4_city": 0.6107393341124685,
+    "G0_no_links": 0.6663680037659274,
+    "G1_border": 0.6690737151138739,
+    "G2_alike": 0.6744558802663955,
+    "G3_border_alike": 0.6625733589264362,
+    "G4_city": 0.6621636381195617
+   }
+  },
+  {
+   "unit": "Back Bay",
+   "test_surges": 34,
+   "pr_auc": {
+    "L0_lightgbm": 0.472983510160709,
+    "L1_border": 0.4744928409933717,
+    "L2_alike": 0.4762114771142825,
+    "L3_border_alike": 0.494853948139517,
+    "L4_city": 0.5174782921499095,
+    "G0_no_links": 0.5573340993227826,
+    "G1_border": 0.5647442044560396,
+    "G2_alike": 0.568617190232334,
+    "G3_border_alike": 0.565434409760244,
+    "G4_city": 0.5649502406876517
+   }
+  },
+  {
+   "unit": "Beacon Hill",
+   "test_surges": 25,
+   "pr_auc": {
+    "L0_lightgbm": 0.6297540964663874,
+    "L1_border": 0.6300455940663375,
+    "L2_alike": 0.6345838078669485,
+    "L3_border_alike": 0.6392940554635275,
+    "L4_city": 0.6388758019955886,
+    "G0_no_links": 0.6855826838516095,
+    "G1_border": 0.6879631443228581,
+    "G2_alike": 0.6881186454559091,
+    "G3_border_alike": 0.6719732659328108,
+    "G4_city": 0.6782077559533354
+   }
+  },
+  {
+   "unit": "Brighton",
+   "test_surges": 37,
+   "pr_auc": {
+    "L0_lightgbm": 0.6459136299228007,
+    "L1_border": 0.6367956839195635,
+    "L2_alike": 0.6237406428604121,
+    "L3_border_alike": 0.6103202013443261,
+    "L4_city": 0.6074114138912864,
+    "G0_no_links": 0.6701907049585687,
+    "G1_border": 0.6837785271955309,
+    "G2_alike": 0.6904671918734754,
+    "G3_border_alike": 0.6902529966462674,
+    "G4_city": 0.6892415118640446
+   }
+  },
+  {
+   "unit": "Charlestown",
+   "test_surges": 32,
+   "pr_auc": {
+    "L0_lightgbm": 0.6060493208663754,
+    "L1_border": 0.5917817197595824,
+    "L2_alike": 0.6223653134594487,
+    "L3_border_alike": 0.6328531681789199,
+    "L4_city": 0.6063358529066907,
+    "G0_no_links": 0.6375666565438209,
+    "G1_border": 0.6404118006600027,
+    "G2_alike": 0.6557239292308482,
+    "G3_border_alike": 0.6445498220360802,
+    "G4_city": 0.642416029318698
+   }
+  },
+  {
+   "unit": "Chinatown",
+   "test_surges": 14,
+   "pr_auc": {
+    "L0_lightgbm": 0.7653780682233368,
+    "L1_border": 0.7812613795586814,
+    "L2_alike": 0.7867469021506908,
+    "L3_border_alike": 0.7767843036863619,
+    "L4_city": 0.7635187866793667,
+    "G0_no_links": 0.7809948535317993,
+    "G1_border": 0.7967814578108696,
+    "G2_alike": 0.7941874569487809,
+    "G3_border_alike": 0.7962337265908694,
+    "G4_city": 0.7759893455363838
+   }
+  },
+  {
+   "unit": "Dorchester",
+   "test_surges": 50,
+   "pr_auc": {
+    "L0_lightgbm": 0.5595846806230368,
+    "L1_border": 0.5463422028789987,
+    "L2_alike": 0.5341895404168229,
+    "L3_border_alike": 0.5298551755608589,
+    "L4_city": 0.5311970750896345,
+    "G0_no_links": 0.5991515076572835,
+    "G1_border": 0.6041418295811536,
+    "G2_alike": 0.6055130763401404,
+    "G3_border_alike": 0.6026904878546061,
+    "G4_city": 0.5985865443991811
+   }
+  },
+  {
+   "unit": "Downtown",
+   "test_surges": 27,
+   "pr_auc": {
+    "L0_lightgbm": 0.7307628622278951,
+    "L1_border": 0.6997521780580196,
+    "L2_alike": 0.6965571694370102,
+    "L3_border_alike": 0.687906602323494,
+    "L4_city": 0.707295584098249,
+    "G0_no_links": 0.793513604973193,
+    "G1_border": 0.8101772066250428,
+    "G2_alike": 0.8103958260245613,
+    "G3_border_alike": 0.8054778944088536,
+    "G4_city": 0.8169229956154215
+   }
+  },
+  {
+   "unit": "East Boston",
+   "test_surges": 30,
+   "pr_auc": {
+    "L0_lightgbm": 0.625212016384249,
+    "L1_border": 0.5983568061516942,
+    "L2_alike": 0.6211194001658358,
+    "L3_border_alike": 0.6392807675098433,
+    "L4_city": 0.6313141627373408,
+    "G0_no_links": 0.6682088863717258,
+    "G1_border": 0.6730149543696141,
+    "G2_alike": 0.6923888785680967,
+    "G3_border_alike": 0.6863966538001177,
+    "G4_city": 0.6801865351733015
+   }
+  },
+  {
+   "unit": "Fenway",
+   "test_surges": 27,
+   "pr_auc": {
+    "L0_lightgbm": 0.7048198217229257,
+    "L1_border": 0.684294359184184,
+    "L2_alike": 0.6800598930866979,
+    "L3_border_alike": 0.6789639062063733,
+    "L4_city": 0.7167860829733211,
+    "G0_no_links": 0.7252874006063178,
+    "G1_border": 0.7276836368725861,
+    "G2_alike": 0.7411080244326825,
+    "G3_border_alike": 0.7303509182522736,
+    "G4_city": 0.7125385901337264
+   }
+  },
+  {
+   "unit": "Harbor Islands",
+   "test_surges": 0,
+   "pr_auc": {
+    "L0_lightgbm": null,
+    "L1_border": null,
+    "L2_alike": null,
+    "L3_border_alike": null,
+    "L4_city": null,
+    "G0_no_links": null,
+    "G1_border": null,
+    "G2_alike": null,
+    "G3_border_alike": null,
+    "G4_city": null
+   }
+  },
+  {
+   "unit": "Hyde Park",
+   "test_surges": 35,
+   "pr_auc": {
+    "L0_lightgbm": 0.6245897598551149,
+    "L1_border": 0.6115782085277556,
+    "L2_alike": 0.5546964527610515,
+    "L3_border_alike": 0.6186601771425472,
+    "L4_city": 0.5839836998168922,
+    "G0_no_links": 0.6538993136553911,
+    "G1_border": 0.6632278690683759,
+    "G2_alike": 0.6528617968573819,
+    "G3_border_alike": 0.6599722539733494,
+    "G4_city": 0.6735824039612347
+   }
+  },
+  {
+   "unit": "Jamaica Plain",
+   "test_surges": 35,
+   "pr_auc": {
+    "L0_lightgbm": 0.6114455668363042,
+    "L1_border": 0.5978827947183195,
+    "L2_alike": 0.5831225570398114,
+    "L3_border_alike": 0.5979770233052539,
+    "L4_city": 0.5763820570627448,
+    "G0_no_links": 0.6238318183543208,
+    "G1_border": 0.6359028634727732,
+    "G2_alike": 0.6310490101573574,
+    "G3_border_alike": 0.6356314758203708,
+    "G4_city": 0.6258812575262309
+   }
+  },
+  {
+   "unit": "Longwood",
+   "test_surges": 5,
+   "pr_auc": {
+    "L0_lightgbm": 0.0338387635756056,
+    "L1_border": 0.0411883530970949,
+    "L2_alike": 0.0722719613455955,
+    "L3_border_alike": 0.0471274672500784,
+    "L4_city": 0.0497442895046581,
+    "G0_no_links": 0.0445644929539881,
+    "G1_border": 0.041871480397668,
+    "G2_alike": 0.0371872176256929,
+    "G3_border_alike": 0.0410258365425375,
+    "G4_city": 0.0415020818140008
+   }
+  },
+  {
+   "unit": "Mattapan",
+   "test_surges": 29,
+   "pr_auc": {
+    "L0_lightgbm": 0.6898185559333766,
+    "L1_border": 0.6915139307227601,
+    "L2_alike": 0.6805965129728592,
+    "L3_border_alike": 0.7033213707931808,
+    "L4_city": 0.6710522458803161,
+    "G0_no_links": 0.7331218078443226,
+    "G1_border": 0.7510706250879876,
+    "G2_alike": 0.7572220045684439,
+    "G3_border_alike": 0.7691476847193174,
+    "G4_city": 0.7657935625754431
+   }
+  },
+  {
+   "unit": "Mission Hill",
+   "test_surges": 23,
+   "pr_auc": {
+    "L0_lightgbm": 0.6673063841840211,
+    "L1_border": 0.5676895167424416,
+    "L2_alike": 0.5937330349188176,
+    "L3_border_alike": 0.6091526972229132,
+    "L4_city": 0.5898839335059095,
+    "G0_no_links": 0.6117233309273297,
+    "G1_border": 0.6346227246851537,
+    "G2_alike": 0.6341014206577323,
+    "G3_border_alike": 0.6377446146501661,
+    "G4_city": 0.6226444188187741
+   }
+  },
+  {
+   "unit": "North End",
+   "test_surges": 29,
+   "pr_auc": {
+    "L0_lightgbm": 0.7480115772380991,
+    "L1_border": 0.718741771913783,
+    "L2_alike": 0.7097923334099949,
+    "L3_border_alike": 0.716053269498847,
+    "L4_city": 0.6942530361128331,
+    "G0_no_links": 0.7413518510372252,
+    "G1_border": 0.7515109906996253,
+    "G2_alike": 0.7482659494945627,
+    "G3_border_alike": 0.743893276239744,
+    "G4_city": 0.7442016038661271
+   }
+  },
+  {
+   "unit": "Roslindale",
+   "test_surges": 41,
+   "pr_auc": {
+    "L0_lightgbm": 0.6306455724402015,
+    "L1_border": 0.6328639240492714,
+    "L2_alike": 0.5863750775971072,
+    "L3_border_alike": 0.6074812304748677,
+    "L4_city": 0.5834831021885112,
+    "G0_no_links": 0.6814397081669271,
+    "G1_border": 0.693450999954549,
+    "G2_alike": 0.6811746688979565,
+    "G3_border_alike": 0.6922608126452751,
+    "G4_city": 0.6872995774251711
+   }
+  },
+  {
+   "unit": "Roxbury",
+   "test_surges": 33,
+   "pr_auc": {
+    "L0_lightgbm": 0.6373993383559412,
+    "L1_border": 0.6249079068169895,
+    "L2_alike": 0.6300754855570819,
+    "L3_border_alike": 0.6512825802980545,
+    "L4_city": 0.6242605543889734,
+    "G0_no_links": 0.662959001352066,
+    "G1_border": 0.66526560957711,
+    "G2_alike": 0.6754494894393809,
+    "G3_border_alike": 0.6659870767280218,
+    "G4_city": 0.6631452925822866
+   }
+  },
+  {
+   "unit": "South Boston",
+   "test_surges": 33,
+   "pr_auc": {
+    "L0_lightgbm": 0.6543337633017132,
+    "L1_border": 0.6588257354175415,
+    "L2_alike": 0.633066153095872,
+    "L3_border_alike": 0.6448324965767102,
+    "L4_city": 0.6504260767921032,
+    "G0_no_links": 0.6724520585592677,
+    "G1_border": 0.6920033686092728,
+    "G2_alike": 0.6879402364175775,
+    "G3_border_alike": 0.6885246095186137,
+    "G4_city": 0.6800779299157762
+   }
+  },
+  {
+   "unit": "South Boston Waterfront",
+   "test_surges": 19,
+   "pr_auc": {
+    "L0_lightgbm": 0.5931840446935848,
+    "L1_border": 0.6507610300385253,
+    "L2_alike": 0.6281202690664888,
+    "L3_border_alike": 0.6862733884192391,
+    "L4_city": 0.6345098126542588,
+    "G0_no_links": 0.6246353415189414,
+    "G1_border": 0.6671455634579554,
+    "G2_alike": 0.6317525966315242,
+    "G3_border_alike": 0.6761292350029474,
+    "G4_city": 0.662211648490421
+   }
+  },
+  {
+   "unit": "South End",
+   "test_surges": 30,
+   "pr_auc": {
+    "L0_lightgbm": 0.642490153358094,
+    "L1_border": 0.6125624944630731,
+    "L2_alike": 0.6175387283258986,
+    "L3_border_alike": 0.6202786897779643,
+    "L4_city": 0.6123182526339048,
+    "G0_no_links": 0.672730420965556,
+    "G1_border": 0.6621112987155137,
+    "G2_alike": 0.6687309083125494,
+    "G3_border_alike": 0.6555038030108842,
+    "G4_city": 0.6609208811639424
+   }
+  },
+  {
+   "unit": "West End",
+   "test_surges": 12,
+   "pr_auc": {
+    "L0_lightgbm": 0.681505143546948,
+    "L1_border": 0.6479356060606061,
+    "L2_alike": 0.6465712982370676,
+    "L3_border_alike": 0.6706850574536246,
+    "L4_city": 0.6426981060623483,
+    "G0_no_links": 0.6327888206564678,
+    "G1_border": 0.6573232323232324,
+    "G2_alike": 0.6272077638563707,
+    "G3_border_alike": 0.6665463857919102,
+    "G4_city": 0.6214630940095337
+   }
+  },
+  {
+   "unit": "West Roxbury",
+   "test_surges": 36,
+   "pr_auc": {
+    "L0_lightgbm": 0.5301220321328997,
+    "L1_border": 0.5025380522631774,
+    "L2_alike": 0.5061377535847763,
+    "L3_border_alike": 0.5126368527548797,
+    "L4_city": 0.4874871579458676,
+    "G0_no_links": 0.5964932186361903,
+    "G1_border": 0.5737900219392154,
+    "G2_alike": 0.5654015271983027,
+    "G3_border_alike": 0.5636891789080944,
+    "G4_city": 0.5780710260208026
+   }
+  }
+ ],
+ "graph": {
+  "border": [
+   [
+    "Allston",
+    "Brighton"
+   ],
+   [
+    "Allston",
+    "Fenway"
+   ],
+   [
+    "Back Bay",
+    "Beacon Hill"
+   ],
+   [
+    "Back Bay",
+    "Fenway"
+   ],
+   [
+    "Back Bay",
+    "South End"
+   ],
+   [
+    "Beacon Hill",
+    "Downtown"
+   ],
+   [
+    "Beacon Hill",
+    "Fenway"
+   ],
+   [
+    "Beacon Hill",
+    "South End"
+   ],
+   [
+    "Beacon Hill",
+    "West End"
+   ],
+   [
+    "Brighton",
+    "Fenway"
+   ],
+   [
+    "Charlestown",
+    "East Boston"
+   ],
+   [
+    "Charlestown",
+    "North End"
+   ],
+   [
+    "Charlestown",
+    "West End"
+   ],
+   [
+    "Chinatown",
+    "Downtown"
+   ],
+   [
+    "Chinatown",
+    "South End"
+   ],
+   [
+    "Dorchester",
+    "Mattapan"
+   ],
+   [
+    "Dorchester",
+    "Roxbury"
+   ],
+   [
+    "Dorchester",
+    "South Boston"
+   ],
+   [
+    "Downtown",
+    "North End"
+   ],
+   [
+    "Downtown",
+    "South Boston"
+   ],
+   [
+    "Downtown",
+    "South Boston Waterfront"
+   ],
+   [
+    "Downtown",
+    "South End"
+   ],
+   [
+    "Downtown",
+    "West End"
+   ],
+   [
+    "Fenway",
+    "Jamaica Plain"
+   ],
+   [
+    "Fenway",
+    "Longwood"
+   ],
+   [
+    "Fenway",
+    "Mission Hill"
+   ],
+   [
+    "Fenway",
+    "Roxbury"
+   ],
+   [
+    "Fenway",
+    "West End"
+   ],
+   [
+    "Hyde Park",
+    "Mattapan"
+   ],
+   [
+    "Hyde Park",
+    "Roslindale"
+   ],
+   [
+    "Hyde Park",
+    "West Roxbury"
+   ],
+   [
+    "Jamaica Plain",
+    "Longwood"
+   ],
+   [
+    "Jamaica Plain",
+    "Mattapan"
+   ],
+   [
+    "Jamaica Plain",
+    "Mission Hill"
+   ],
+   [
+    "Jamaica Plain",
+    "Roslindale"
+   ],
+   [
+    "Jamaica Plain",
+    "Roxbury"
+   ],
+   [
+    "Jamaica Plain",
+    "West Roxbury"
+   ],
+   [
+    "Longwood",
+    "Mission Hill"
+   ],
+   [
+    "Mattapan",
+    "Roslindale"
+   ],
+   [
+    "Mattapan",
+    "Roxbury"
+   ],
+   [
+    "Mission Hill",
+    "Roxbury"
+   ],
+   [
+    "North End",
+    "West End"
+   ],
+   [
+    "Roslindale",
+    "West Roxbury"
+   ],
+   [
+    "Roxbury",
+    "South Boston"
+   ],
+   [
+    "Roxbury",
+    "South End"
+   ],
+   [
+    "South Boston",
+    "South Boston Waterfront"
+   ],
+   [
+    "South Boston",
+    "South End"
+   ]
+  ],
+  "alike": [
+   [
+    "Allston",
+    "Brighton"
+   ],
+   [
+    "Allston",
+    "Jamaica Plain"
+   ],
+   [
+    "Allston",
+    "South Boston"
+   ],
+   [
+    "Back Bay",
+    "Beacon Hill"
+   ],
+   [
+    "Back Bay",
+    "East Boston"
+   ],
+   [
+    "Back Bay",
+    "Roxbury"
+   ],
+   [
+    "Back Bay",
+    "South End"
+   ],
+   [
+    "Beacon Hill",
+    "East Boston"
+   ],
+   [
+    "Beacon Hill",
+    "South End"
+   ],
+   [
+    "Brighton",
+    "Downtown"
+   ],
+   [
+    "Brighton",
+    "Fenway"
+   ],
+   [
+    "Brighton",
+    "Jamaica Plain"
+   ],
+   [
+    "Brighton",
+    "North End"
+   ],
+   [
+    "Brighton",
+    "Roslindale"
+   ],
+   [
+    "Brighton",
+    "South Boston"
+   ],
+   [
+    "Brighton",
+    "West End"
+   ],
+   [
+    "Charlestown",
+    "Dorchester"
+   ],
+   [
+    "Charlestown",
+    "Jamaica Plain"
+   ],
+   [
+    "Charlestown",
+    "Roxbury"
+   ],
+   [
+    "Chinatown",
+    "East Boston"
+   ],
+   [
+    "Chinatown",
+    "Jamaica Plain"
+   ],
+   [
+    "Chinatown",
+    "Roxbury"
+   ],
+   [
+    "Dorchester",
+    "East Boston"
+   ],
+   [
+    "Dorchester",
+    "Hyde Park"
+   ],
+   [
+    "Dorchester",
+    "Mattapan"
+   ],
+   [
+    "Dorchester",
+    "Mission Hill"
+   ],
+   [
+    "Dorchester",
+    "Roslindale"
+   ],
+   [
+    "Dorchester",
+    "Roxbury"
+   ],
+   [
+    "Dorchester",
+    "West Roxbury"
+   ],
+   [
+    "Downtown",
+    "East Boston"
+   ],
+   [
+    "Downtown",
+    "Jamaica Plain"
+   ],
+   [
+    "Downtown",
+    "North End"
+   ],
+   [
+    "Downtown",
+    "West End"
+   ],
+   [
+    "East Boston",
+    "Jamaica Plain"
+   ],
+   [
+    "East Boston",
+    "Roxbury"
+   ],
+   [
+    "East Boston",
+    "South End"
+   ],
+   [
+    "Fenway",
+    "Jamaica Plain"
+   ],
+   [
+    "Fenway",
+    "Roxbury"
+   ],
+   [
+    "Hyde Park",
+    "Mattapan"
+   ],
+   [
+    "Hyde Park",
+    "Roxbury"
+   ],
+   [
+    "Hyde Park",
+    "West Roxbury"
+   ],
+   [
+    "Jamaica Plain",
+    "Mission Hill"
+   ],
+   [
+    "Jamaica Plain",
+    "North End"
+   ],
+   [
+    "Jamaica Plain",
+    "Roslindale"
+   ],
+   [
+    "Jamaica Plain",
+    "Roxbury"
+   ],
+   [
+    "Jamaica Plain",
+    "South Boston"
+   ],
+   [
+    "Mattapan",
+    "Roxbury"
+   ],
+   [
+    "Mission Hill",
+    "Roxbury"
+   ],
+   [
+    "North End",
+    "West End"
+   ],
+   [
+    "Roslindale",
+    "South Boston"
+   ],
+   [
+    "Roxbury",
+    "South End"
+   ],
+   [
+    "Roxbury",
+    "West Roxbury"
+   ]
+  ],
+  "no_border_link": [
+   "Harbor Islands"
+  ],
+  "no_alike_link": [
+   "Harbor Islands",
+   "Longwood",
+   "South Boston Waterfront"
+  ]
+ },
+ "seed_spread": 0.0234,
+ "min_test_surges": 5
+}

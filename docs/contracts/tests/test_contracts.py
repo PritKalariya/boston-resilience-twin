@@ -33,10 +33,11 @@ POVERTY_GROUPS = ROOT / "Model-Development" / "config" / "poverty_groups.csv"
 DVC_CONFIG = ROOT / ".dvc" / "config"
 BUILD_FIXTURES = CONTRACTS / "tools" / "build_fixtures.py"
 TRAINING_CSV = ROOT / "Model-Development" / "config" / "training.csv"
+SURGE_RULES = ROOT / "Data-Pipeline" / "config" / "surge_rules.csv"
 
 DRAFT_2020_12 = "https://json-schema.org/draft/2020-12/schema"
 SCHEMA_NAMES = ["predict-request", "predict-response", "forecast-row", "data-manifest", "monitoring-output",
-                "retrain-decision", "agent-brief", "metric-names"]
+                "retrain-decision", "agent-brief", "metric-names", "history-file"]
 PAGES = {
     "predict.md": (["predict-request", "predict-response"], ["predict/request.json", "predict/response.json",
                                                          "forecast-rows/2026-11-25/features.parquet"]),
@@ -49,6 +50,7 @@ PAGES = {
                                                    "monitoring/decisions/latest.json"]),
     "agent-brief.md": (["agent-brief"], ["forecasts/2026-11-26.brief.json"]),
     "metric-names.md": (["metric-names"], ["metrics/metric-names.json"]),
+    "history-file.md": (["history-file"], ["forecasts/history.json"]),
 }
 SECTIONS = ["Purpose", "Location", "Producer", "Consumers", "Fields", "Rules", "Example", "Schema", "Versioning",
             "Where it breaks"]
@@ -65,6 +67,7 @@ JSON_FIXTURES = {
     "monitoring/decisions/latest.json": "retrain-decision",
     "forecasts/2026-11-26.brief.json": "agent-brief",
     "metrics/metric-names.json": "metric-names",
+    "forecasts/history.json": "history-file",
 }
 RECORDS = "forecasts/2026-11-26.records.json"
 PARQUET = "forecasts/2026-11-26.parquet"
@@ -86,7 +89,7 @@ REASONS = {"insufficient data", "no data", "undefined"}
 MIN_POSITIVES = 5
 RUN_ID = "3f9a1c07d2e84b56a0c1e7d94b2f6a85"
 # schema -> where the unit enum and the input-column enum must be defined, once each
-SCHEMAS_WITH_UNIT = ["predict-request", "predict-response", "forecast-row", "agent-brief"]
+SCHEMAS_WITH_UNIT = ["predict-request", "predict-response", "forecast-row", "agent-brief", "history-file"]
 SCHEMAS_WITH_FEATURE = ["predict-request", "monitoring-output", "agent-brief"]
 
 
@@ -184,7 +187,7 @@ def data_version() -> str:
 
 
 # ---------------------------------------------------------------- schemas
-def test_the_eight_schemas_exist():
+def test_the_nine_schemas_exist():
     assert sorted(p.name.removesuffix(".schema.json") for p in SCHEMAS.glob("*.schema.json")) == sorted(SCHEMA_NAMES)
 
 
@@ -635,13 +638,13 @@ def test_every_fixture_carries_the_manifest_data_version():
     expected = data_version()
     seen = []
     for rel in ("predict/request.json", "forecasts/2026-11-26.brief.json", "monitoring/2026-11-27.json",
-                "monitoring/2026-12-03.json"):
+                "monitoring/2026-12-03.json", "forecasts/history.json"):
         assert load_fixture(rel)["data_version"] == expected, rel
         seen.append(rel)
     assert {p["data_version"] for p in load_fixture("predict/response.json")["predictions"]} == {expected}
     assert {r["data_version"] for r in load_fixture(RECORDS)} == {expected}
     assert set(pq.read_table(FIXTURES / PARQUET).column("data_version").to_pylist()) == {expected}
-    assert len(seen) == 4
+    assert len(seen) == 5
 
 
 def test_model_version_is_the_same_everywhere():
@@ -1067,6 +1070,137 @@ def test_metric_names_descriptors():
     assert set(schema["properties"]["source"]["enum"]) == {"live", "replay", "manual"}
 
 
+# ---------------------------------------------------------------- history file
+HISTORY = "forecasts/history.json"
+
+
+def chosen_surge_rule() -> str:
+    with SURGE_RULES.open(newline="", encoding="utf-8") as handle:
+        (rule,) = [r["rule_id"] for r in csv.DictReader(handle) if r["chosen"] == "yes"]
+    return rule
+
+
+def history_problems(doc) -> list[str]:
+    """The history file's cross-field rules (history-file.md, Rules), the ones a schema cannot say."""
+    problems = []
+    dates = [date.fromisoformat(day[0]) for day in doc["days"]]
+    if any(later - earlier != timedelta(days=1) for earlier, later in zip(dates, dates[1:])):
+        problems.append("the days are not one a day, oldest first")
+    if (doc["first"], doc["last"]) != (doc["days"][0][0], doc["days"][-1][0]):
+        problems.append("first and last are not the first and last days")
+    if date.fromisoformat(doc["last"]) > date.fromisoformat(doc["as_of"]) - timedelta(days=2):
+        problems.append("last is less than 2 days before as_of")
+    if doc["years"] != list(range(dates[0].year, dates[-1].year + 1)):
+        problems.append("the years are not every year from first's to last's")
+    if [entry["unit"] for entry in doc["surge_days"]] != sorted(poverty_units()):
+        problems.append("surge_days is not the 24 neighborhoods, sorted")
+    if any(len(entry["by_year"]) != len(doc["years"]) for entry in doc["surge_days"]):
+        problems.append("a by_year does not have one count a year")
+    else:
+        for index, year in enumerate(doc["years"]):
+            in_days = sum(day[3] for day in doc["days"] if day[0].startswith(f"{year}-"))
+            if sum(entry["by_year"][index] for entry in doc["surge_days"]) != in_days:
+                problems.append(f"the surge days of {year} do not add up to its days'")
+    if any(round(day[2], 1) != day[2] for day in doc["days"]):
+        problems.append("a usual level has more than one decimal")
+    return problems
+
+
+def _history_across_a_new_year():
+    """The fixture's seven days moved to 2026-12-29 to 2027-01-04: three of its surge days fall in 2027."""
+    doc = load_fixture(HISTORY)
+    start = date(2026, 12, 29)
+    for offset, day in enumerate(doc["days"]):
+        day[0] = (start + timedelta(days=offset)).isoformat()
+    doc["first"], doc["last"] = doc["days"][0][0], doc["days"][-1][0]
+    doc["as_of"] = "2027-01-07"
+    doc["years"] = [2026, 2027]
+    in_2027 = {"Roxbury", "West Roxbury"}
+    for entry in doc["surge_days"]:
+        (count,) = entry["by_year"]
+        entry["by_year"] = [0, count] if entry["unit"] in in_2027 else [count, 0]
+    return doc
+
+
+def test_history_rules_hold_on_the_fixture():
+    doc = load_fixture(HISTORY)
+    assert history_problems(doc) == []
+    manifest = load_fixture("manifests/latest.json")
+    assert (doc["as_of"], doc["last"]) == (manifest["as_of"], manifest["last_final_label_date"])
+    assert doc["rule_id"] == chosen_surge_rule()
+    assert sum(sum(entry["by_year"]) for entry in doc["surge_days"]) > 0
+
+
+def test_history_rules_hold_across_a_new_year():
+    doc = _history_across_a_new_year()
+    assert errors("history-file", doc) == []
+    assert history_problems(doc) == []
+    roxbury = next(entry for entry in doc["surge_days"] if entry["unit"] == "Roxbury")
+    roxbury["by_year"] = [1, 0]
+    assert [p for p in history_problems(doc) if "add up" in p] == [
+        "the surge days of 2026 do not add up to its days'", "the surge days of 2027 do not add up to its days'"]
+
+
+@pytest.mark.parametrize("change,problem", [
+    ("a gap", "one a day"),
+    ("first", "first and last"),
+    ("as_of", "2 days before"),
+    ("years", "every year"),
+    ("order", "24 neighborhoods"),
+    ("by_year", "one count a year"),
+    ("a sum", "add up"),
+    ("decimals", "one decimal"),
+])
+def test_a_broken_history_rule_is_caught(change, problem):
+    doc = load_fixture(HISTORY)
+    if change == "a gap":
+        del doc["days"][3]
+    elif change == "first":
+        doc["first"] = "2026-11-15"
+    elif change == "as_of":
+        doc["as_of"] = "2026-11-23"
+    elif change == "years":
+        doc["years"] = [2025, 2026]
+    elif change == "order":
+        doc["surge_days"][0], doc["surge_days"][1] = doc["surge_days"][1], doc["surge_days"][0]
+    elif change == "by_year":
+        doc["surge_days"][0]["by_year"].append(0)
+    elif change == "a sum":
+        doc["surge_days"][2]["by_year"][0] += 1
+    else:
+        doc["days"][0][2] = 28.45
+    found = history_problems(doc)
+    assert any(problem in p for p in found), found
+
+
+@pytest.mark.parametrize("day", [
+    ["2026-11-16", "31", 28.4, 0],
+    ["2026-11-16", 31, -1.0, 0],
+    ["2026-11-16", 31, 28.4, 25],
+    ["2026-11-16", 31, 28.4, 0, 0],
+    ["2026-11-16", 31, 28.4],
+    ["16/11/2026", 31, 28.4, 0],
+], ids=["count as text", "negative usual", "25 neighborhoods", "a fifth place", "three places", "not a date"])
+def test_a_bad_history_day_fails_the_schema(day):
+    bad = load_fixture(HISTORY)
+    bad["days"][0] = day
+    assert errors("history-file", bad)
+
+
+@pytest.mark.parametrize("change", ["drop one", "not a neighborhood", "extra field", "columns reordered"])
+def test_history_surge_days_and_columns_are_strict(change):
+    bad = load_fixture(HISTORY)
+    if change == "drop one":
+        bad["surge_days"].pop()
+    elif change == "not a neighborhood":
+        bad["surge_days"][0]["unit"] = "Cambridge"
+    elif change == "extra field":
+        bad["surge_days"][0]["unexpected"] = 1
+    else:
+        bad["columns"] = ["date", "requests", "surge_units", "usual"]
+    assert errors("history-file", bad)
+
+
 # ---------------------------------------------------------------- the fixture tool
 def _run_tool(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(BUILD_FIXTURES), *args], capture_output=True, text=True, check=False,
@@ -1160,7 +1294,7 @@ def test_page_has_every_section_and_links_its_schema_and_fixtures(page):
         assert (FIXTURES / rel).is_file()
 
 
-def test_readme_lists_all_seven_contracts():
+def test_readme_lists_every_contract():
     text = (CONTRACTS / "README.md").read_text(encoding="utf-8")
     for page in PAGES:
         assert f"]({page})" in text, f"README.md does not link {page}"

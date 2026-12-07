@@ -54,6 +54,7 @@ COPY Model-Development/scripts/models.py Model-Development/scripts/inner_folds.p
      Model-Development/scripts/seasonal_baseline.py /app/Model-Development/scripts/
 COPY docs/contracts/fixtures/predict/request.json docs/contracts/fixtures/predict/response.json /app/contracts/fixtures/predict/
 COPY docs/contracts/fixtures/forecasts/2026-11-26.parquet docs/contracts/fixtures/forecasts/2026-11-26.records.json /app/contracts/fixtures/forecasts/
+COPY docs/contracts/fixtures/forecasts/2026-11-26.brief.json docs/contracts/fixtures/forecasts/history.json /app/contracts/fixtures/forecasts/
 COPY Serving/scripts /app/scripts
 # The deploy and rollout scripts' tests read its two settings files and check the deploy workflow against model.yml's
 # auth step and dispatch job (#161, #166).

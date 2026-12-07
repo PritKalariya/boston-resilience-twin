@@ -25,6 +25,16 @@ def test_model_mode_has_no_page_and_no_forecasts(make_client, model_dir, tmp_pat
     assert client.get("/health").status_code == 200
 
 
+def test_the_brief_and_the_history_are_on_brt_web_only(make_client, model_dir):
+    # Public, like the forecast they sit beside under forecasts/ (ADR-038 decisions 1 and 4, #239).
+    model = make_client("model", model_dir=model_dir)
+    assert model.get("/briefs/2026-11-26").json() == {"detail": "Not Found"}
+    assert model.get("/history").json() == {"detail": "Not Found"}
+    web = make_client("web")  # an empty forecasts folder: the routes answer, with nothing to serve yet
+    assert web.get("/briefs/2026-11-26").json() == {"detail": "no brief for 2026-11-26"}
+    assert web.get("/history").json() == {"detail": "no history file yet: the evening run writes it"}
+
+
 def test_all_mode_serves_everything(make_client, model_dir, body, tmp_path):
     (tmp_path / "frontend").mkdir()
     (tmp_path / "frontend" / "index.html").write_text("<h1>map</h1>", encoding="utf-8")

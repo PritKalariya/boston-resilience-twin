@@ -4,7 +4,7 @@ SERVING_ROUTES picks what one process serves (ADR-037): Cloud Run invoker IAM is
 path, so `/predict` must live on a service that is not public.
 
   model  /health and /predict
-  web    /health, GET /forecasts/{date} and the static page at /
+  web    /health, GET /forecasts/{date}, GET /briefs/{date}, GET /history and the static page at /
   all    everything; for the local compose profile only
 
 There is no default: an unset or unknown value stops the process at startup.

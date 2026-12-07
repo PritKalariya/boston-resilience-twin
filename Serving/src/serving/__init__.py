@@ -1,1 +1,2 @@
-"""The model service (#161, ADR-037): /predict, /forecasts/{date} and the forecast map page."""
+"""The model service (#161, ADR-037): /predict, /forecasts/{date}, /briefs/{date}, /history and the forecast
+map page."""

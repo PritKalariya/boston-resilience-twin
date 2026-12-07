@@ -16,20 +16,22 @@ The model service of Boston Resilience Twin: the surge forecast as a web service
 One image runs as two Cloud Run services in project 2, and the environment variable `SERVING_ROUTES` picks which routes a process serves. The process refuses to start with it unset or unknown.
 
 - **`brt-model`** (`SERVING_ROUTES=model`) is private. It answers `/predict` for the evening run, which sends one request with a row of inputs per neighborhood and gets back a probability, a 0 or 1 flag and the model's version for each.
-- **`brt-web`** (`SERVING_ROUTES=web`) is public. It serves `/forecasts/{date}`, the day's forecast rows read from the data bucket, and the forecast map page at `/` ([Frontend README](../Frontend/README.md)).
+- **`brt-web`** (`SERVING_ROUTES=web`) is public. It serves `/forecasts/{date}`, the day's forecast rows read from the data bucket; `/briefs/{date}`, that forecast's daily brief, and `/history`, the history file the evening run writes, both as they are stored (#239); and the forecast map page at `/` ([Frontend README](../Frontend/README.md)).
 - **The model is baked into the image.** It enters only as a build context, every file its `metadata.json` lists is hashed before the model is loaded, and the threshold in `metadata.json` must equal the one inside the model. If either check fails the model stays unloaded, `/health` answers 503 and Cloud Run never sends the revision traffic.
 
 Why two services, why the model is in the image, and why Terraform creates the services while a script deploys them: [ADR-037](../docs/decisions/ADR-037-deployment-architecture.md) and [ADR-038](../docs/decisions/ADR-038-serving-on-cloud-run.md).
 
 ## Endpoints
 
-Request and response shapes of `/predict` are in the [predict contract](../docs/contracts/predict.md); the forecast file `/forecasts/{date}` reads is in the [forecast file contract](../docs/contracts/forecast-file.md). The routes are fixed per service in `src/serving/config.py`.
+Request and response shapes of `/predict` are in the [predict contract](../docs/contracts/predict.md); the forecast file `/forecasts/{date}` reads is in the [forecast file contract](../docs/contracts/forecast-file.md), the brief `/briefs/{date}` returns in the [agent brief contract](../docs/contracts/agent-brief.md), and the file `/history` returns in the [history file contract](../docs/contracts/history-file.md). The routes are fixed per service in `src/serving/config.py`.
 
 | Route | Served by | Who may call it | Status codes |
 |---|---|---|---|
 | `GET /health` | both | `brt-model`: a caller with `roles/run.invoker` or `roles/run.admin` (below) and its identity token. `brt-web`: anyone | `brt-web`: 200 `{"status":"ok"}`. `brt-model`: 200 with `model_version` and `model_run_id`, or 503 with the reason when the model is not loaded |
 | `POST /predict` | `brt-model` | A caller with `roles/run.invoker` or `roles/run.admin` (below) and its identity token. On `brt-web` the route does not exist (404) | 200 the predictions; 422 for a body that is not JSON, breaks the request schema, repeats a unit, mixes dates, or whose inputs differ from the served model's; 503 when no model is loaded |
 | `GET /forecasts/{date}` | `brt-web` | Anyone. On `brt-model` the route does not exist (404) | 200 the day's rows as JSON; 404 when there is no forecast for the date; 422 when the date is not `YYYY-MM-DD`; 500 when the file is not a readable `forecast/v1` file; 502 when the bucket cannot be read |
+| `GET /briefs/{date}` | `brt-web` | Anyone. On `brt-model` the route does not exist (404) | 200 the brief of that forecast date, `forecasts/<date>.brief.json` as stored; 404 when there is no brief for the date; 422 when the date is not `YYYY-MM-DD`; 500 when the file is not JSON whose `contract` is `brief/v1`; 502 when the bucket cannot be read |
+| `GET /history` | `brt-web` | Anyone. On `brt-model` the route does not exist (404) | 200 `forecasts/history.json` as stored; 404 before the first evening run writes it; 500 when the file is not JSON whose `contract` is `history/v1`; 502 when the bucket cannot be read |
 | `GET /` | `brt-web` | Anyone | 200 the forecast map page, and its other files from `Frontend/` at their own paths ([Frontend README](../Frontend/README.md)); 404 for a path with no file |
 
 Who may call `brt-model` is a caller with `roles/run.invoker` on the service (held by `airflow-vm-sa`, the Airflow VM's service account) or `roles/run.admin` in project 2, sending its identity token. Any other caller gets 403, with or without a token: Cloud Run answers it before the service's code runs. A local run (below) serves every route on one port with no token.
@@ -64,6 +66,8 @@ curl -s http://127.0.0.1:8081/health
 curl -s -X POST -H 'Content-Type: application/json' --data @docs/contracts/fixtures/predict/request.json http://127.0.0.1:8081/predict | python3 -m json.tool | head -14
 curl -s -w ' %{http_code}\n' http://127.0.0.1:8081/forecasts/1999-01-01
 curl -s -o /dev/null -w 'forecast 2026-11-26: %{http_code}\n' http://127.0.0.1:8081/forecasts/2026-11-26
+curl -s -o /dev/null -w 'brief 2026-11-26: %{http_code}\n' http://127.0.0.1:8081/briefs/2026-11-26
+curl -s -o /dev/null -w 'history: %{http_code}\n' http://127.0.0.1:8081/history
 ```
 
 Expected:
@@ -72,6 +76,7 @@ Expected:
 - `/predict` prints `"contract": "predict/v1"` and then the first prediction: `unit` `Allston`, `date` `2026-11-26`, a `probability`, a `prediction` of 0 or 1, the model's `threshold`, `"model_version": "0"`, the `model_run_id` and the request's `data_version`. The response holds 24 predictions in the request's order. The values depend on your training run; the contract's [response fixture](../docs/contracts/fixtures/predict/response.json) is an illustration of the shape, not this model's output.
 - The third prints `{"detail":"no forecast for 1999-01-01"} 404`.
 - The fourth prints `forecast 2026-11-26: 200`: the compose service reads the synthetic forecast fixtures in `docs/contracts/fixtures/forecasts`, not the bucket.
+- The last two print `brief 2026-11-26: 200` and `history: 200`, from the brief and history fixtures in the same folder.
 
 Stop it with `docker compose --profile serve down serving`. Name the service: without it, `down` also stops every other service of this compose project, such as a running Airflow stack.
 
@@ -96,15 +101,15 @@ docker build --target test -f Serving/Dockerfile -t serving:test .
 docker run --rm --network none serving:test python -m pytest tests --cov=serving --cov=/app/scripts --cov-fail-under=70 --cov-report=term-missing
 ```
 
-The second command exits non-zero below 70 percent line coverage of the service and its three scripts together. Run on `d7-docs` at `669a012` on 2026-11-29, every test passed and the run ended with `Required test coverage of 70% reached`.
+The second command exits non-zero below 70 percent line coverage of the service and its three scripts together. Run on 2026-12-07 with the brief and history routes (#239), every test passed and the run ended with `Required test coverage of 70% reached`.
 
 ## What it produces and where results live
 
 - **Images** go to Artifact Registry `brt-images` in project 2 (`us-east1-docker.pkg.dev/boston-resilience-twin-p2/brt-images`) as `brt-serving:v<registry version id>-<first 12 characters of the commit>`. A service never runs a tag: the deploy script reads the pushed digest and points both services at `brt-serving@sha256:<digest>`. An image also carries the label `brt.model_version`.
 - **Revisions** carry the template labels `model-version` (the registry version id) and `git-commit` (12 characters), so a revision says which model and which commit it holds.
-- **It reads** `gs://boston-resilience-twin-data/forecasts/<date>.parquet` from `brt-web`, as the service account `brt-serving`, which may read objects under `forecasts/` and nothing else. The deploy script, not the services, reads the Vertex AI Model Registry and `gs://boston-resilience-twin-p2-models`, and only at build time.
+- **It reads** `gs://boston-resilience-twin-data/forecasts/<date>.parquet`, `<date>.brief.json` and `history.json` from `brt-web`, by name, as the service account `brt-serving`, which may read objects under `forecasts/` and nothing else. The deploy script, not the services, reads the Vertex AI Model Registry and `gs://boston-resilience-twin-p2-models`, and only at build time.
 - **It writes** no bucket object. Its only outputs are the images, the revisions and the logs.
-- **Logs** are JSON lines on stdout, which Cloud Run sends to Cloud Logging in project 2: `predict` (status, rows, model version, latency), `model_loaded`, `model_not_loaded` and `forecast_error`. The runbook's [Read the logs](../docs/runbook/serving.md#read-the-logs) has the commands. A local run's logs are `docker compose logs serving`.
+- **Logs** are JSON lines on stdout, which Cloud Run sends to Cloud Logging in project 2: `predict` (status, rows, model version, latency), `model_loaded`, `model_not_loaded`, and `forecast_error`, `brief_error` and `history_error` (an unexpected error in that route, with its type). The runbook's [Read the logs](../docs/runbook/serving.md#read-the-logs) has the commands. A local run's logs are `docker compose logs serving`.
 
 ## Deploying
 

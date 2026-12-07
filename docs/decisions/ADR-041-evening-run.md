@@ -98,6 +98,8 @@ What #162 has to settle:
 
 Note (2026-12-06): ADR-044 adds the evening task `evening_brief`, which follows `score_forecast` beside the summary. It asks `brt-agent` for the brief of the forecast just written and posts it to Slack (ADR-044 decision 1); ADR-044's decision 8 has the cap of ten Gemini calls an evening and the count kept on the VM, and decision 9 the alert when no brief is published. The forecast, the summary and the 20:00 check are unchanged.
 
+Note (2026-12-07): #239 adds the evening task `write_history`, after `write_manifest` and beside `score_forecast`. It counts the final labels that manifest names into `forecasts/history.json` (`docs/contracts/history-file.md`), which `brt-web` serves at `GET /history` for the map page's History tab. Nothing waits for it and it is not retried, so a failure alerts and holds up nothing. The forecast, the summary, the brief and the 20:00 check are unchanged.
+
 ## Alternatives considered
 
 | Option | Cost | Effort | Failure behavior |

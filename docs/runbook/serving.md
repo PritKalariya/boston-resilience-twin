@@ -106,6 +106,8 @@ After a deploy, from the repo root:
    curl -s -o /dev/null -w 'model, no token: %{http_code}\n' $M/health; curl -s -w '  web: %{http_code}\n' $W/health
    curl -s -w '  model, with token: %{http_code}\n' -H "Authorization: Bearer $(gcloud auth print-identity-token)" $M/health
    curl -s -w ' web forecast 1999-01-01: %{http_code}\n' $W/forecasts/1999-01-01
+   curl -s -w ' web brief 1999-01-01: %{http_code}\n' $W/briefs/1999-01-01
+   curl -s -o /dev/null -w 'web history: %{http_code}\n' $W/history
    ```
 
    The forecast line (the last) ran on main at `669a012` on 2026-11-30, run by a person, and printed `{"detail":"no forecast for 1999-01-01"} web forecast 1999-01-01: 404`. It replaces the earlier form that sent the body to `/dev/null`, so that the detail prints. Expected, and what each result is for:
@@ -116,6 +118,8 @@ After a deploy, from the repo root:
    - `{"detail":"no forecast for 1999-01-01"} web forecast 1999-01-01: 404`: the detail, then the status. `brt-serving` can read `forecasts/` and there is no file for that date (`forecasts.py` maps the bucket's 404 to "no forecast"). That is the healthy answer.
    - A 502 whose detail ends `failed with status 403` (`reading gs://... failed with status 403`): the bucket refused the read, so the project 1 grant is missing (`serving_forecasts_reader` in `Deployment/terraform/iam.tf`; apply project 2 first, then project 1). `forecasts.py` turns every bucket answer other than 200 and 404 into a 502, so a missing grant is a 502 here, never a 403.
    - Any other 502, with a detail of `reading gs://... failed with status <other>`, `cannot read gs://...: <error type>` or `cannot read forecasts: <error type>`: the bucket or its credentials could not be reached, or the bucket answered something else. The detail names which; the failed request shows in the `brt-web` log query below.
+   - `{"detail":"no brief for 1999-01-01"} web brief 1999-01-01: 404`: the brief route is deployed (#239) and finds no brief for that date, the healthy answer. A 404 with `{"detail":"Not Found"}` means the revision serving predates the route.
+   - `web history: 200` once an evening run has written `forecasts/history.json` (#239). Before the first one it is a 404 with `{"detail":"no history file yet: the evening run writes it"}`. The 500 and 502 answers of both routes read as the forecast's above.
    - A 403 from `brt-web` itself: Cloud Run refused the call before our code ran, so the `allUsers` `roles/run.invoker` binding on `brt-web` is gone. Read the policy in "Access".
 
 3. **Parity with the training code.** The deployed service must return the probabilities that the training image gives for the same model, to within 1e-9. It needs `~/brt-prod-model` from the deploy (`--keep`), the training image `brt-train:local` ([Model Development README](../../Model-Development/README.md#run-it-without-our-cloud)) and `features.parquet`, which `parity.py` reads for the Arrow types of the inputs. Run on main at `df5a8d7` on 2026-11-26, with `M` set as above:

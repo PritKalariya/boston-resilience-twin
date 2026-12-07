@@ -355,12 +355,14 @@ Do not trigger `daily_pipeline` while it is paused. Airflow 3.3.2 starts a queue
   - `write_manifest`, which writes `manifests/<as_of>.json`;
   - `score_forecast`, which calls `brt-model`'s `/predict` and writes `forecasts/<forecast_date>.parquet`;
   - `evening_summary`, which posts one Slack message;
-  - `evening_brief`, beside the summary, which asks `brt-agent` for the brief of tomorrow's forecast and posts it to Slack under "Daily brief" (#173, ADR-044).
+  - `evening_brief`, beside the summary, which asks `brt-agent` for the brief of tomorrow's forecast and posts it to Slack under "Daily brief" (#173, ADR-044);
+  - `write_history`, beside the scoring, which counts the labels the manifest names into `forecasts/history.json`, the map page's History tab (`history/v1`, #239).
 
   They do not wait for `push_data` or the reports, so a failed report does not stop the forecast. Each skips outside the full build's evening run, and in one that started at or after midnight Boston ("A missed evening"). On the VM a lost bucket fails `push_data` instead of skipping.
 - **Alerts.**
   - A failed task alerts Slack.
   - A brief that is not published fails `evening_brief`, and the alert names `brt-agent`'s status and failures; the forecast is already published and stays as it is. `Data-Pipeline/data/forecast/<as_of>/brief_calls.json` counts the evening's Gemini calls: at most 10, and 3 a request (`Data-Pipeline/config/evening_run.csv`, ADR-044 decision 8). To ask again, clear `evening_brief` alone. It asks for what is left of the 10, and with none left it fails without calling. When the alert says the count file is not one the task wrote, read the file before you delete it: deleting it resets the evening's count. A brief that Slack refuses is only a warning, since it is stored at `forecasts/<forecast_date>.brief.json`.
+  - A history file that cannot be built or written fails `write_history` alone; the forecast, the summary and the brief stand. The alert names why: labels that are not the file the manifest names, a day without all 24 neighborhoods, a file that breaks its contract, or a lost bucket. To write it again, clear `write_history` alone before midnight Boston, or write it by hand ("The history file by hand" below); otherwise the next evening's run writes it from that evening's labels. It never replaces a file that names a newer evening, and logs `kept the newer` instead.
   - At 20:00, `forecast_check` fails, and so alerts, when tomorrow's forecast file is not in the bucket. When tonight's run is still queued or running, the alert says so: let it end before you rerun the evening.
   - A summary that Slack refuses is only a warning in the task log, since the forecast is already published.
 - **A missed evening.** A VM that is off at 18:05 starts that evening's run as soon as its scheduler is up, when `daily_pipeline` is unpaused: Airflow starts the newest tick it missed, and only that one, since catchup is off (ADR-048).
@@ -369,14 +371,24 @@ Do not trigger `daily_pipeline` while it is paused. Airflow 3.3.2 starts a queue
 
   A manual trigger before midnight is that evening's run too; after midnight it publishes nothing.
 - **A rerun.** Clearing a task of a run that has ended starts the run again, and the midnight rule applies to that new start, so rerun a failed evening before midnight Boston. Clearing a task while the run is still going keeps the run's start (Airflow 3.3.2, `clear_task_instances` in `models/taskinstance.py`).
-- **Read an evening's outputs.** On the VM, where `gcloud` runs as `airflow-vm-sa`, read the runs, each task's state in one run, the forecast files and the newest manifest. An evening's run id is `scheduled__<as_of>T23:05:00+00:00` in winter (`T22:05` in summer).
+- **The history file by hand** (#239). This writes `forecasts/history.json` from the newest evening's manifest on disk, with `write_history`'s checks; `--as-of <YYYY-MM-DD>` picks another evening. Use it once after the merge that adds `write_history`, once the code sync has pulled it (`sudo systemctl start brt-code-sync.service` above, for a merge after 17:00), so the History tab has its file before the next 18:05; or after a `write_history` that failed past midnight. Run it only when the two `list-runs` checks under "Update after a merge to main" print `No data found`, so no run is rewriting the labels:
+
+  ```bash
+  cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler python /opt/airflow/repo/Data-Pipeline/scripts/history_file.py
+  ```
+
+  It prints one JSON line: the file's URI, its `first` and `last` days, the label rows read, the days written, and `"written": true`. `"written": false` means the bucket's file already names a newer evening, which it keeps. An error names what does not match, such as labels that are no longer the file the manifest names, and writes nothing.
+- **Read an evening's outputs.** On the VM, where `gcloud` runs as `airflow-vm-sa`, read the runs, each task's state in one run, the forecast files, the newest manifest and the history file's evening, data version and days. An evening's run id is `scheduled__<as_of>T23:05:00+00:00` in winter (`T22:05` in summer).
 
   ```bash
   cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow dags list-runs daily_pipeline
   cd /opt/boston-resilience-twin && sudo docker compose exec airflow-scheduler airflow tasks states-for-dag-run daily_pipeline <run_id>
   gcloud storage ls gs://boston-resilience-twin-data/forecasts/
   gcloud storage cat gs://boston-resilience-twin-data/manifests/latest.json | python3 -m json.tool
+  gcloud storage cat gs://boston-resilience-twin-data/forecasts/history.json | python3 -c 'import json, sys; d = json.load(sys.stdin); print(d["as_of"], d["data_version"], d["first"], d["last"], len(d["days"]))'
   ```
+
+  The history file's `as_of` and `data_version` match `latest.json`'s evening and the forecast's `data_version` when that evening's `write_history` succeeded.
 
   Anyone can read a forecast's rows from `brt-web` (its URL is in `terraform output serving_service_urls`, `Deployment/terraform-project2`). A 404 means there is no forecast for that date.
 

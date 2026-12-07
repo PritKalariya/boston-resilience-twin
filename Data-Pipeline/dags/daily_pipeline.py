@@ -46,6 +46,13 @@ forecast, within the evening's cap on Gemini calls, and posts it to Slack
 (agent_brief.py). It skips where the other evening tasks skip, and is never
 retried: a brief that is not published fails it, and its alert names why.
 
+The history file (#239) follows write_manifest beside the scoring:
+write_history counts the labels the manifest names, up to its
+last_final_label_date, into forecasts/history.json, which the map page's
+History tab reads (history_file.py, docs/contracts/history-file.md). It skips
+where the other evening tasks skip, and nothing waits for it, so a history that
+fails alerts but holds up neither the forecast, the summary nor the brief.
+
 Every task logs its run id, rows in and rows out (#36). The ingest tasks retry
 twice, about 5 to 10 minutes and then 10 to 15 minutes apart (exponential
 backoff with a random spread); the others fail at once. A missing or empty
@@ -67,6 +74,7 @@ import alerts
 import dvc_push
 import evening_run
 import forecast_scoring
+import history_file
 import live_manifest
 import pipeline_steps as steps
 
@@ -240,6 +248,12 @@ def daily_pipeline():
         steps.log_task(run_id(), "score_forecast", None, result["units"])
         return result
 
+    @task(doc_md="Counts the labels the manifest names into forecasts/history.json (history_file.py, #239).")
+    def write_history(version: str) -> None:
+        days = live_evening()
+        result = history_file.write_history(days.as_of, version)
+        steps.log_task(run_id(), "write_history", result["label_rows"], result["days"])
+
     @task(doc_md="Posts the evening's one summary to Slack (evening_run.summary_text, #162).")
     def evening_summary(result: dict) -> None:
         live_evening()
@@ -324,6 +338,9 @@ def daily_pipeline():
     # The brief (#173) also follows the scoring, beside the summary, so a brief that fails cannot hold up the
     # summary. It has no retries: a retry would spend more of the evening's Gemini calls (agent_brief.py).
     evening_brief(scored)
+    # The history file (#239) counts the labels the manifest names, beside the scoring. Nothing waits for it, so a
+    # history that fails cannot hold up the forecast, the summary or the brief.
+    write_history(manifest)
 
 
 daily_pipeline()
