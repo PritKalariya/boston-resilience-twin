@@ -223,7 +223,7 @@ Each item of sections 2, 3, 5, 6, 7 and 8 of the Deployment guidelines, with whe
 
 | Item | Where |
 |---|---|
-| A fresh environment, setup, deploy, verify, 5 to 10 minutes | [youtube.com/watch?v=X5yTLLdCQos](https://www.youtube.com/watch?v=X5yTLLdCQos) |
+| A fresh environment, setup, deploy, verify, 5 to 10 minutes | [youtube.com/watch?v=3W_vsFY4vrM](https://www.youtube.com/watch?v=3W_vsFY4vrM) |
 
 **8. Evaluation criteria**
 
