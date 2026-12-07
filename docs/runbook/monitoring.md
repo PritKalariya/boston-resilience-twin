@@ -65,7 +65,7 @@ The decide step writes one decision a monitored day; the rule and its thresholds
 gcloud storage cat gs://boston-resilience-twin-data/monitoring/decisions/latest.json | jq '{date, retrain, reasons, cooldown_until, thresholds_sha256}'
 ```
 
-On 2026-12-06 the bucket had no decision yet; the same step run locally on main at `5f0d02a`, with the bucket's outputs of 2026-12-05 and 2026-12-06 ([Run it locally](../../Retraining-Controller/README.md#the-decide-step)), wrote a `latest.json` that the filter prints as:
+The first decision in the bucket came from monitor run [47732637420](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47732637420), started by hand on main on 2026-12-06 at 21:00 Boston; its plan said `the decision says no retrain`. The filter printed:
 
 ```json
 {
