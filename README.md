@@ -68,6 +68,25 @@ curl -s -X POST -H "Authorization: Bearer $(gcloud auth print-identity-token)" -
 
 The deploy's smoke test makes the same `/predict` call on the new `brt-model` revision before it takes traffic; its result is `smoke.json` in the run's `rollout` artifact. The deploy script can also be run by hand: [docs/runbook/serving.md, "Deploy"](docs/runbook/serving.md#deploy). What each check and each refusal means is in the same runbook.
 
+**Tested from a fresh clone (#178).** On 2026-12-06, in a new Ubuntu 24.04 container with its own Docker Engine and nothing else installed, on a laptop (24 CPUs, 16 GB for Docker), the first two ways ran with the steps written here. That run found the install line, the venv and the DVC block missing, and they were added after it. Wall-clock times:
+
+| Step | Time |
+|---|---|
+| Install Git, Docker Engine with the Compose plugin, Python 3.12 | 1 min 9 s |
+| `git clone` (`main` at `1a530f1`) | 2 s |
+| Install the Google Cloud CLI and the GitHub CLI | 2 min 11 s |
+| Log in to both, by hand | not timed |
+| DVC in a venv from `requirements-pull.txt` | 35 s |
+| `dvc pull` of the two files | 5 s |
+| Build the training image | 2 min 17 s |
+| Train LightGBM: validation F1 0.3435, test F1 0.4534, as the locked selection | 17 s |
+| `local_model.py`, then build and start the `serve` profile | 66 s |
+| `/health`, `/predict` (`predict/v1`, 24 predictions in the request's order), both forecast routes, the map page at `?date=2026-11-26` | seconds |
+| `gh workflow run deploy.yml --ref main`: run [47727324043](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47727324043), version 1 | 2 min 55 s |
+| `brt-web` `/health` (`{"status":"ok"}`), the live map page | seconds |
+
+The run's smoke test passed: `/predict` gave the fixture's 24 probabilities within 1e-9 of the training image's scores, with a warm p95 of 143.58 ms against the 1000 ms limit. A forced retrain was not run: until go-live, main refuses it (Known limitations, item 9).
+
 **In your own Google Cloud project.** Our projects' names are in a few committed settings, so a fresh project takes these steps:
 
 1. Create the project, link billing, and create the Terraform state bucket (ADR-030, "Bootstrap").
