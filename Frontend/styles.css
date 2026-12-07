@@ -444,6 +444,13 @@ body[data-state="empty"] .list { display: none; }
 .hint { margin-top: 18px; color: var(--faint); font-size: 12.5px; }
 .brief-section { margin-top: 40px; }
 
+/* In plain words (brief.mjs, health.mjs): the first box on the Brief and Model health views, for a reader who does
+   not know the model's terms, on the accent's soft tint so it reads as the summary of what follows. */
+.box.plain { margin-top: 16px; background: var(--accent-soft); box-shadow: none; }
+.plain .eyebrow { color: #1c3d7a; }
+.plain-list { display: grid; gap: 10px; max-width: 80ch; margin-top: 12px; font-size: 16px; line-height: 1.6; }
+.plain-list strong { font-weight: 600; }
+
 /* A number or a name in the brief that tells more on hover and focus (brief.mjs): a number with a source is
    underlined in the accent, one without in a warning wave; a column name reads as code. */
 .ref {
@@ -559,9 +566,6 @@ body[data-tab="home"] .dates, body[data-tab="health"] .dates, body[data-tab="his
 .switch-option[aria-checked="true"] { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-sm); }
 #health-body.is-loading { opacity: 0.55; transition: opacity 0.2s; }
 .health-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
-.callout { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 16px; padding: 14px 18px; border-radius: 14px; background: var(--accent-soft); color: #1c3d7a; font-size: 14px; }
-.callout svg { flex: none; }
-.callout p { flex: 1 1 420px; }
 .health-section { margin-top: 40px; }
 .box-head { margin-bottom: 6px; }
 .box-title { font: 700 19px/1.25 var(--display); letter-spacing: -0.015em; }

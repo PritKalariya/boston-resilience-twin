@@ -3,8 +3,8 @@
 // history.mjs, charts.mjs and research.mjs draw what these functions return.
 
 import {
-  addDays, barScale, bostonTomorrow, dateLabel, failureTitle, forecastLine, heroCount, isDate, probabilityText,
-  resultLine,
+  addDays, barScale, bostonTomorrow, cutIsExact, cutText, dateLabel, failureTitle, forecastLine, heroCount, isDate,
+  probabilityText, resultLine,
 } from "./forecast.mjs";
 
 // The views, in tab order. Home is the site's first page. A view's tab shows only once its page is built
@@ -347,6 +347,151 @@ export function briefHealth(brief) {
   const reasons = new Set(rows.map((row) => row.reason));
   if (rows.some((row) => row.measured) || reasons.size > 1) return {rows, shared: ""};
   return {rows: rows.map((row) => ({...row, reason: ""})), shared: rows[0].reason};
+}
+
+// In plain words (#239): the brief and the model health for a reader who does not know the model's terms, as
+// the lines the Brief and Model health views put first. Every number comes from the brief or the forecast, as the
+// cards show it; the inputs go with the flags and never cause them; and no number is called good or bad, since
+// that line would be a threshold, and those are #170's.
+
+const PLAIN_DAY = new Intl.DateTimeFormat("en-US", {timeZone: "UTC", weekday: "long", month: "long", day: "numeric"});
+const SURGE_WORDS = "far more 311 requests about snow and ice, or about trees, than usual for the time of year";
+export const PLAIN_ADVICE = "this is advice, not a warning, and a person reviews every recommendation. Official "
+  + "warnings come from the City of Boston and the National Weather Service.";
+// Why a health number has no value, as a reader would say it.
+const PLAIN_REASONS = {
+  "no data": "no forecast has been graded so far",
+  "insufficient data": "too few surges have been graded so far",
+  "undefined": "the forecasts graded so far cannot give a number",
+};
+// One alert of each kind, and the two kinds of request ratio, in FEATURES' order.
+const PLAIN_ALERTS = [
+  ["alert_snow_ice_count", "winter storm alert"], ["alert_tree_count", "wind or storm alert"],
+  ["alert_flooding_count", "flood alert"],
+];
+const PLAIN_RATIOS = [["snow_ice_rel", "Snow and ice requests"], ["tree_rel", "Tree requests"]];
+// The most neighborhoods a line names before "and 2 more".
+const PLAIN_NAMES = 4;
+
+// "A", "A and B", "A, B and C"; past `most` items, "A, B, C, D and 2 more".
+function plainList(items, most = Infinity) {
+  if (items.length > most) return `${items.slice(0, most).join(", ")} and ${items.length - most} more`;
+  return items.length === 1 ? items[0] : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+}
+
+// What goes with the flags, in words: the alerts, the rain or snow, the strongest gust, then where storm requests
+// have been above usual. An alert count or an amount that differs between neighborhoods is "up to" the highest. A
+// ratio counts only when its shown value is above 1.0, as the agent names them (ADR-044 decision 3).
+function plainInputs(brief, flagged) {
+  const values = (feature) => flagged.flatMap((flag) => flag.associations
+    .filter((input) => input.feature === feature).map((input) => input.value));
+  const upTo = (found) => (new Set(found).size > 1 ? "up to " : "");
+  const alerts = PLAIN_ALERTS.flatMap(([feature, words]) => {
+    const found = values(feature);
+    if (found.length === 0) return [];
+    const most = Math.max(...found);
+    return [most === 1 ? `a ${words}` : `${upTo(found)}${most} ${words}s`];
+  });
+  const amount = (feature, words) => {
+    const found = values(feature);
+    if (found.length === 0) return [];
+    return [`${upTo(found)}${(Math.max(...found) / MM_PER_INCH).toFixed(2)} inches of ${words}`];
+  };
+  const gusts = values("wx_gust_max_ms");
+  const weather = [
+    ...(alerts.length > 0 ? [`${plainList(alerts)} from the National Weather Service`] : []),
+    ...amount("wx_precip_mm", "precipitation (rain or snow)"),
+    ...amount("wx_snowfall_mm", "snow"),
+    ...(gusts.length > 0 ? [`gusts up to ${Math.round(Math.max(...gusts) / MPS_PER_MPH)} mph`] : []),
+  ];
+  const above = (flag, prefix) => flag.associations.some(({feature, value}) => feature.startsWith(prefix)
+    && FEATURE_WORDS[feature]?.kind === "ratio"
+    && Number(associationClaim(brief, flag.unit, feature, value)?.display ?? value) > 1);
+  const ratios = PLAIN_RATIOS.flatMap(([prefix, words]) => {
+    const units = flagged.filter((flag) => above(flag, prefix)).map((flag) => flag.unit);
+    return units.length > 0 ? [`${words} have been above usual lately in ${plainList(units, PLAIN_NAMES)}.`] : [];
+  });
+  const parts = [...(weather.length > 0 ? [`${plainList(weather)}.`] : []), ...ratios];
+  return parts.length > 0 ? parts.join(" ") : "the brief names none.";
+}
+
+// The Brief view's first box, one {lead, text} a line (the view puts the lead in bold): what is flagged and for
+// which day, the chances and the flag threshold, what goes with the flags, how the model is doing, and that a
+// person decides. On a quiet day, the highest chance instead of the flags.
+export function plainBrief(brief, forecast) {
+  const day = PLAIN_DAY.format(new Date(`${brief.forecast_date}T00:00:00Z`));
+  const flagged = [...brief.flagged].sort((a, b) => b.probability - a.probability || (a.unit < b.unit ? -1 : 1));
+  const rule = `A neighborhood is flagged once its chance reaches ${cutIsExact(forecast.threshold) ? "" : "about "}`
+    + `${cutText(forecast.threshold)}.`;
+  const lines = [];
+  if (flagged.length === 0) {
+    const [top] = forecast.rows;
+    const tied = forecast.rows.filter((row) => row.probability === top.probability).map((row) => row.unit);
+    const where = tied.length > 3 ? `${tied.length} neighborhoods` : plainList(tied);
+    lines.push(
+      {lead: `No neighborhood is flagged for ${day}.`,
+        text: `A flag would mean a neighborhood may get ${SURGE_WORDS}.`},
+      {lead: "Chance of a surge:", text: `the highest is ${top.text}, in ${where}. ${rule}`},
+    );
+  } else {
+    const one = flagged.length === 1;
+    const chance = (flag) => `${flag.unit} (${probabilityText(flag.probability, forecast.threshold)})`;
+    const rest = flagged.length - 3;
+    const chances = rest > 0
+      ? `highest in ${plainList(flagged.slice(0, 3).map(chance))}; the other ${rest === 1 ? "one is" : `${rest} are`} `
+        + "in the cards below."
+      : `${plainList(flagged.map(chance))}.`;
+    lines.push(
+      {
+        lead: `${flagged.length} of Boston's ${forecast.rows.length} neighborhoods ${one ? "is" : "are"} flagged `
+          + `for ${day}.`,
+        text: `${one ? flagged[0].unit : "They"} may get ${SURGE_WORDS}.`,
+      },
+      {lead: "Chance of a surge:", text: `${chances} ${rule}`},
+      {lead: one ? "What goes with this flag:" : "What goes with these flags:", text: plainInputs(brief, flagged)},
+    );
+  }
+  lines.push({lead: "How the model is doing:", text: plainHealth(brief)}, {lead: "Keep in mind:", text: PLAIN_ADVICE});
+  return lines;
+}
+
+// Surges caught (recall) as a reader would say it: none, fewer than 1 in 10, about 7 in 10, nearly every, every.
+export function caughtText(recall) {
+  if (recall === 0) return "none of the surges";
+  if (recall === 1) return "every surge";
+  const tenths = Math.round(recall * 10);
+  if (tenths === 0) return "fewer than 1 in 10 surges";
+  if (tenths === 10) return "nearly every surge";
+  return `about ${tenths} in 10 surges`;
+}
+
+// How the model is doing, without its terms: surges caught, the F1 score as caught and false alarms counted
+// together, and the fairness gap, each as the brief gives it or why it has none; one line when all three share
+// their reason.
+export function plainHealth(brief) {
+  const health = brief.model_health;
+  const metrics = HEALTH.map(([name]) => health[name]);
+  const reason = (metric) => PLAIN_REASONS[metric.reason] ?? metric.reason;
+  if (metrics.every((metric) => metric.value === null) && new Set(metrics.map((metric) => metric.reason)).size === 1) {
+    return `Not known yet, as ${reason(metrics[0])}.`;
+  }
+  const shown = (name) => healthValue(brief, HEALTH.find(([found]) => found === name)[3], health[name].value);
+  const {f1, recall, fairness_gap: gap} = health;
+  return [
+    recall.value === null
+      ? `How many surges it catches is not known yet, as ${reason(recall)}.`
+      : `Over the last 30 days it caught ${caughtText(recall.value)}.`,
+    f1.value === null
+      ? "Its overall score, counting surges caught and false alarms together, is not known yet, as "
+        + `${reason(f1)}.`
+      : `Counting surges caught and false alarms together, it scores ${shown("f1")} out of 1, where 1 means every `
+        + "surge caught with no false alarm.",
+    gap.value === null
+      ? "Whether it catches surges as often in higher-poverty neighborhoods as in lower-poverty ones is not known "
+        + `yet, as ${reason(gap)}.`
+      : `The share of surges it caught differs by ${shown("fairness_gap")} between higher- and lower-poverty `
+        + "neighborhoods, where 0 means no difference.",
+  ].join(" ");
 }
 
 // A JSON file: {ok: true, body} or {ok: false, kind, detail}, kind as for a forecast: "missing" (404), "server"

@@ -65,6 +65,7 @@ For one forecast date:
 
 The agent's brief for the date the map shows ([agent brief contract](../docs/contracts/agent-brief.md)), from `GET /briefs/{date}`:
 
+- **In plain words,** first, for a reader who does not know the model's terms: how many neighborhoods are flagged and for which day, the highest chances and the chance at which a neighborhood is flagged, what goes with the flags (the alerts, rain or snow in inches, gusts in mph, and where storm requests have been above usual), how the model is doing, and that a person reviews every recommendation. The page writes it from the brief's own numbers, as the cards show them, so it says no number the brief and the forecast do not hold. It never says F1 or recall, and it calls no number good or bad: that line would be a threshold, and those are #170's. The agent's text stays as written, below it.
 - **What the agent wrote**, advisory and for human review. Each number in the text is tied to the claim that gives its source: hovering over or tabbing to it shows what it is, its exact value, and the file and column it comes from. A number no claim covers is marked.
 - **The model health the brief copied:** the F1 score, surges caught and the fairness gap over 30 days, or why each has no value yet.
 - **One card per flagged neighborhood,** with its chance as the map prints it and the inputs the brief names with the flag. The inputs go with the flag in the model's data; they are not its causes.
@@ -85,6 +86,7 @@ The line over the chart names the first and last day, the evening that wrote the
 
 How the model is doing over its last 30 days of graded forecasts, as each evening's brief reports it. The brief copies three numbers from the monitor workflow's latest check: the F1 score, surges caught (recall) and the fairness gap, the difference in surges caught between higher- and lower-poverty neighborhoods.
 
+- **In plain words,** first, from the newest brief: surges caught as "about 7 in 10", the F1 score as a score out of 1 that counts surges caught and false alarms together, and the fairness gap as a difference where 0 means none; or, while a number has no value, that it is not known yet and why. Then how a forecast is checked. The Brief tab's box says the same about the model.
 - **The newest brief's three numbers.** A number not measured yet says why. A forecast is graded 48 hours after its day, once that day's 311 labels are final, and each number needs at least 5 surge days among the last 30 days' graded forecasts (the fairness gap, 5 in each poverty group). Until then the briefs carry "insufficient data", and the tab says so.
 - **The last 30 evenings:** one row per brief, newest first, with the three numbers as they stood that evening and the model version. A row's date opens that brief.
 - **How the loop works:** forecast, grade, monitor, decide, retrain, promote, with a person reviewing every recommendation.
@@ -160,7 +162,7 @@ At `?date=2026-11-26`, on the fixtures:
 - **The list** starts with Dorchester 18.7%, Roxbury 14.2% and Mattapan 9.6%, all three flagged, then Hyde Park 9.58%, which is not flagged.
 - **The legend** gives Flagged "9.6% or more", Below flag threshold "4.8% to under 9.6%" and Low "under 4.8%".
 - **Clicking Dorchester** opens a card with "18.7% chance" and "Flagged at 9.6% or more".
-- **Brief** shows the fixture brief: "Forecast for Thursday, November 26, 2026, written the evening before · Model version 1 · Data 7ea796239d55", cards for Dorchester, Roxbury and Mattapan, and "Every number in the text has a source, and every claim is in the text."
+- **Brief** shows the fixture brief: "Forecast for Thursday, November 26, 2026, written the evening before · Model version 1 · Data 7ea796239d55", then In plain words, starting "3 of Boston's 24 neighborhoods are flagged for Thursday, November 26.", cards for Dorchester, Roxbury and Mattapan, and "Every number in the text has a source, and every claim is in the text."
 - **History** says "No evening forecast to show yet." (the fixtures hold no forecast from 2026-12-05 on), then draws the history fixture's seven days: "From Nov 16, 2026 to Nov 22, 2026 · Updated the evening of Nov 25, 2026 · Data 7ea796239d55".
 - **Model health** says "No model health to show yet": it reads the briefs from 2026-12-07 on, and the fixtures hold only 2026-11-26's.
 - **Research** shows the shipped results, starting "Promising, not proven: the network did better on the test days, but not on 2024, the year that picks the model."
@@ -169,7 +171,7 @@ The second way was run on 2026-12-07 (#239) on these fixtures, and again on a co
 - every tab, opened from its link and by the arrow keys;
 - Home first at the bare address, a dated link opening the map, the logo back to Home, and Home's latest-forecast card (today's, December 7, with the note that tomorrow's is not published yet);
 - the map's default date, and a date with 12 neighborhoods flagged;
-- the brief before the first brief and for a date with no forecast;
+- the brief before the first brief and for a date with no forecast, and the In plain words box first on Brief and Model health;
 - History's 12-month and all-years ranges, a forecast card opening its date on the map, and Model health's row link to its brief;
 - the tabs and the date controls never overlapping from 900 px up, the six tabs fitting at 390 and 360 px, and no sideways scroll at phone width.
 
@@ -203,6 +205,7 @@ With Node 22.8 or later installed, the same `node --test ...` line runs on the h
   - the tabs: which a link opens (Home first, the map for a dated link), the hash each writes, and the arrow keys, Home and End;
   - Home's latest-forecast card: a forecast, today's with the map's note, a quiet day, and no forecast;
   - the brief, on the contract's example brief and its forecast: the claims, their sources and hovers, the check line, the cards, the model health, every contract break, a brief written for another run, and each way it can fail to load;
+  - In plain words, on the example brief word for word and on made-up briefs: one flag, four and six, a quiet day with the highest chance shared or not, every alert kind, amounts and counts that differ between neighborhoods, a ratio shown as 1.0 left out, and every model health case, surges caught from none to every one;
   - the input words a brief can name, against `Agents/config/feature_labels.csv` and the feature catalog's days;
   - Model health: the last 30 evenings since the first brief, loading them with missing and failed briefs, the rows, and the empty view;
   - History, on the history contract's example and a made-up two-year history: every contract break, loading `/history`, the ranges and ticks, a day's hover card, the biggest days, the heatmap, and the last 30 evenings of forecasts.
@@ -219,7 +222,7 @@ With Node 22.8 or later installed, the same `node --test ...` line runs on the h
   - the level colors in `styles.css` are the map's;
   - the page asks the three routes that `Serving/src/serving/app.py` serves.
 
-The command fails below 70 percent line coverage of the page's modules that the tests load: `forecast.mjs`, `insights.mjs` and `labels.mjs`, where the rules live. `map.mjs` and the tabs' drawing modules draw on the map and the DOM, which Node does not have, so the local run above is their check. Run on 2026-12-07 (#239), all 82 tests passed, with 99.9 percent line coverage of the three modules.
+The command fails below 70 percent line coverage of the page's modules that the tests load: `forecast.mjs`, `insights.mjs` and `labels.mjs`, where the rules live. `map.mjs` and the tabs' drawing modules draw on the map and the DOM, which Node does not have, so the local run above is their check. Run on 2026-12-07 (#239), all 87 tests passed, with 99.9 percent line coverage of the three modules.
 
 ## Rebuild the boundaries
 

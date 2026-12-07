@@ -1,13 +1,14 @@
 // The Brief view (#172, #239): the agent's brief for the date the map shows (docs/contracts/agent-brief.md), from
-// brt-web's /briefs/{date}: its text, with each number tied to the claims that give its source; the flagged
-// neighborhoods with the inputs the brief names (associations, never causes); the model health it copied; and the
-// table of its claims. The rules are in insights.mjs, and every text goes in with textContent. A brief loads only
-// while this view shows. index.html loads this module before map.mjs, so it hears the first "forecast:render".
+// brt-web's /briefs/{date}: first in plain words, for a reader who does not know the model's terms; then its text,
+// with each number tied to the claims that give its source; the flagged neighborhoods with the inputs the brief
+// names (associations, never causes); the model health it copied; and the table of its claims. The rules are in
+// insights.mjs, and every text goes in with textContent. A brief loads only while this view shows. index.html loads
+// this module before map.mjs, so it hears the first "forecast:render".
 
 import {LEVEL_COLORS, dateLabel, isDate} from "./forecast.mjs";
 import {
   UNCLAIMED_TIP, briefCards, briefCheck, briefFailure, briefHealth, briefMeta, briefMismatch,
-  briefSegments, claimRows, claimTip, inputTip, loadBrief,
+  briefSegments, claimRows, claimTip, inputTip, loadBrief, plainBrief,
 } from "./insights.mjs";
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -114,6 +115,23 @@ function sectionHead(id, title, sub) {
   heading.id = id;
   head.append(heading, element("p", sub, "sub"));
   return head;
+}
+
+// In plain words: what the brief says, for a reader who does not know the model's terms, one line each with its
+// lead in bold. insights.mjs's plainBrief writes the lines from the brief's own numbers.
+function plainBox(lines) {
+  const box = element("section", "", "box plain");
+  box.setAttribute("aria-labelledby", "brief-plain-title");
+  const title = element("h3", "In plain words", "eyebrow");
+  title.id = "brief-plain-title";
+  const list = element("ul", "", "plain-list");
+  for (const {lead, text} of lines) {
+    const item = element("li");
+    item.append(element("strong", lead), ` ${text}`);
+    list.append(item);
+  }
+  box.append(title, list);
+  return box;
 }
 
 // The agent's text as written, each number a button: its hover says where it comes from, and a click finds it in
@@ -271,6 +289,7 @@ function renderBrief(brief, forecast) {
   parts.push(element("p", briefMeta(brief), "brief-meta"));
   const mismatch = briefMismatch(brief, forecast);
   if (mismatch) parts.push(element("p", mismatch, "brief-warn"));
+  parts.push(plainBox(plainBrief(brief, forecast)));
   const top = element("div", "", "brief-grid");
   top.append(textBox(brief, rows), healthBox(brief));
   parts.push(top, flaggedSection(brief, forecast), claimsSection(brief, rows));

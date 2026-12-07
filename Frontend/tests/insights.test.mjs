@@ -1,7 +1,8 @@
 // The page's views (#172, #239): which view a link opens, the hash each view writes, where the arrow keys,
 // Home and End move the tabs, and Home's latest-forecast card. Then the Brief view's rules, on the contract's example brief
-// (docs/contracts/fixtures/forecasts/2026-11-26.brief.json) and its forecast; the Model health view's, on the same
-// brief; and History's, on the history contract's example (docs/contracts/fixtures/forecasts/history.json).
+// (docs/contracts/fixtures/forecasts/2026-11-26.brief.json) and its forecast, with its plain words on made-up briefs
+// too; the Model health view's, on the same brief; and History's, on the history contract's example
+// (docs/contracts/fixtures/forecasts/history.json).
 
 import assert from "node:assert/strict";
 import {existsSync, readFileSync} from "node:fs";
@@ -9,12 +10,12 @@ import {test} from "node:test";
 
 import {summarize} from "../forecast.mjs";
 import {
-  BRIEF_REASONS, EVENINGS, FEATURE_WORDS, FIRST_BRIEF, FIRST_LIVE, HEAT_LEGEND, HEAT_STEPS, HISTORY_PATH, RANGES,
-  UNCLAIMED_TIP, VIEWS, briefCards, briefCheck, briefFailure, briefHealth, briefMeta, briefMismatch, briefPath,
+  BRIEF_REASONS, EVENINGS, FEATURE_WORDS, FIRST_BRIEF, FIRST_LIVE, HEAT_LEGEND, HEAT_STEPS, HISTORY_PATH, PLAIN_ADVICE,
+  RANGES, UNCLAIMED_TIP, VIEWS, briefCards, caughtText, briefCheck, briefFailure, briefHealth, briefMeta, briefMismatch, briefPath,
   briefProblem, briefSegments, claimRows, claimTip, dayTip, forecastCard, grouped, hashOf, healthDates, healthFailure,
   healthMeta, healthRows, heatStep, homeCard, heatmapView, historyFailure, historyMeta, historyProblem, historyUnits, inText,
-  inputDays, inputText, inputTip, liveDates, loadBrief, loadHealthBriefs, loadHistory, rangeRows, rangeStart,
-  rangeText, sourceOf, timesText, topDays, viewAfterKey, viewOf, xTicks, yTicks,
+  inputDays, inputText, inputTip, liveDates, loadBrief, loadHealthBriefs, loadHistory, plainBrief, plainHealth,
+  rangeRows, rangeStart, rangeText, sourceOf, timesText, topDays, viewAfterKey, viewOf, xTicks, yTicks,
 } from "../insights.mjs";
 
 const REPO = new URL("../../", import.meta.url);
@@ -332,6 +333,129 @@ test("model health the brief copied: the text's numbers, or why there are none, 
     "Not defined for the forecasts graded so far", "Too few graded surges so far", "Too few graded surges so far",
   ]);
   assert.equal(mixed.shared, "");
+});
+
+// A made-up brief for the example's date: flags of [unit, probability, {input: value}], each input with its claim,
+// shown at one decimal as the agent shows a ratio.
+const INPUTS_FILE = "gs://boston-resilience-twin-data/dvc/files/md5/9c/2e5a1d7b3f48e6a0d4c8b2f1e97a35";
+function madeUp(flags, model_health = BRIEF.model_health) {
+  const flagged = flags.map(([unit, probability, inputs = {}]) => ({
+    unit, probability, associations: Object.entries(inputs).map(([feature, value]) => ({feature, value})),
+  }));
+  const claims = flagged.flatMap((flag) => flag.associations.map(({feature, value}, index) => ({
+    id: `${flag.unit}-${index}`, value, display: value.toFixed(1),
+    source: {file: INPUTS_FILE, field: feature, row: {unit: flag.unit, date: BRIEF_DATE}},
+  })));
+  return {...BRIEF, flagged, claims, model_health};
+}
+const SURGE = "far more 311 requests about snow and ice, or about trees, than usual for the time of year";
+
+test("in plain words, the example brief: the flags and their day, the chances, what goes with them, the model", () => {
+  const lines = plainBrief(BRIEF, FORECAST);
+  assert.deepEqual(lines, [
+    {lead: "3 of Boston's 24 neighborhoods are flagged for Thursday, November 26.", text: `They may get ${SURGE}.`},
+    {lead: "Chance of a surge:", text: "Dorchester (18.7%), Roxbury (14.2%) and Mattapan (9.6%). A neighborhood is "
+      + "flagged once its chance reaches 9.6%."},
+    {lead: "What goes with these flags:", text: "a wind or storm alert from the National Weather Service, 0.17 inches "
+      + "of precipitation (rain or snow) and gusts up to 33 mph. Tree requests have been above usual lately in "
+      + "Dorchester, Roxbury and Mattapan."},
+    {lead: "How the model is doing:", text: "Not known yet, as no forecast has been graded so far."},
+    {lead: "Keep in mind:", text: PLAIN_ADVICE},
+  ]);
+  assert.match(PLAIN_ADVICE, /^this is advice, not a warning, and a person reviews every recommendation\. /);
+  // No term a reader would need to look up, no column name, no cause and no dash.
+  const words = lines.map(({lead, text}) => `${lead} ${text}`).join(" ");
+  assert.doesNotMatch(words, /\bF1\b|recall|precision|threshold|probability|_rel|_count|_mm\b|because|storm surge|\u2014/i);
+});
+
+test("in plain words, one flag names it, and more than three give the highest three and the rest's count", () => {
+  const one = plainBrief(madeUp([["Dorchester", 0.1873]]), FORECAST);
+  assert.deepEqual(one.slice(0, 3), [
+    {lead: "1 of Boston's 24 neighborhoods is flagged for Thursday, November 26.", text: `Dorchester may get ${SURGE}.`},
+    {lead: "Chance of a surge:", text: "Dorchester (18.7%). A neighborhood is flagged once its chance reaches 9.6%."},
+    {lead: "What goes with this flag:", text: "the brief names none."},
+  ]);
+  const four = plainBrief(madeUp([["Dorchester", 0.4], ["Roxbury", 0.3], ["Mattapan", 0.2], ["Hyde Park", 0.1]]),
+    FORECAST);
+  assert.equal(four[1].text, "highest in Dorchester (40.0%), Roxbury (30.0%) and Mattapan (20.0%); the other one is in "
+    + "the cards below. A neighborhood is flagged once its chance reaches 9.6%.");
+  // A threshold that one decimal rounds is "about" it; the flags are listed most likely first, whatever their order.
+  const units = ["Allston", "Back Bay", "Brighton", "Charlestown", "Chinatown", "Dorchester"];
+  const six = madeUp(units.map((unit, index) => [unit, 0.1 + index / 100, {tree_rel7: 2}]));
+  const lines = plainBrief(six, {...FORECAST, threshold: 0.0959946834206164});
+  assert.equal(lines[1].text, "highest in Dorchester (15.0%), Chinatown (14.0%) and Charlestown (13.0%); the other 3 "
+    + "are in the cards below. A neighborhood is flagged once its chance reaches about 9.6%.");
+  assert.equal(lines[2].text, "Tree requests have been above usual lately in Dorchester, Chinatown, Charlestown, "
+    + "Brighton and 2 more.");
+});
+
+test("in plain words, what goes with the flags: each alert kind, amounts in inches, the gust in mph, ratios over 1.0", () => {
+  const brief = madeUp([
+    ["Dorchester", 0.5, {tree_rel3: 1.5, alert_tree_count: 1, wx_precip_mm: 25.4, wx_gust_max_ms: 20}],
+    ["Roxbury", 0.4, {snow_ice_rel7: 2, alert_tree_count: 2, wx_precip_mm: 12.7, wx_snowfall_mm: 50.8}],
+    ["Mattapan", 0.3, {tree_rel7: 1.04, alert_flooding_count: 1, alert_snow_ice_count: 3}],
+    ["Hyde Park", 0.2, {tree_rel_last: 1.2, alert_snow_ice_count: 3}],
+  ]);
+  assert.equal(plainBrief(brief, FORECAST)[2].text, "3 winter storm alerts, up to 2 wind or storm alerts and a flood "
+    + "alert from the National Weather Service, up to 1.00 inches of precipitation (rain or snow), 2.00 inches of snow "
+    + "and gusts up to 45 mph. Snow and ice requests have been above usual lately in Roxbury. Tree requests have been "
+    + "above usual lately in Dorchester and Hyde Park.");
+  // Mattapan's 1.04 shows as 1.0, the usual level, so it is left out, as the agent leaves it out.
+  const ratiosOnly = madeUp([["Mattapan", 0.3, {tree_rel7: 1.04}], ["Hyde Park", 0.2, {tree_rel28: 1.3}]]);
+  assert.equal(plainBrief(ratiosOnly, FORECAST)[2].text, "Tree requests have been above usual lately in Hyde Park.");
+  assert.equal(plainBrief(madeUp([["Mattapan", 0.3, {tree_rel7: 1.04}]]), FORECAST)[2].text, "the brief names none.");
+});
+
+test("in plain words, a quiet day gives the highest chance and where, and says what a flag would mean", () => {
+  const records = JSON.parse(read("docs/contracts/fixtures/forecasts/2026-11-26.records.json"));
+  const quiet = (change) => summarize(records.map((row) => ({
+    ...row, prediction: 0, probability: row.probability / 10, ...change(row),
+  })));
+  const brief = madeUp([]);
+  const lines = plainBrief(brief, quiet(() => ({})));
+  assert.deepEqual(lines.slice(0, 2), [
+    {lead: "No neighborhood is flagged for Thursday, November 26.",
+      text: `A flag would mean a neighborhood may get ${SURGE}.`},
+    {lead: "Chance of a surge:", text: "the highest is 1.9%, in Dorchester. A neighborhood is flagged once its chance "
+      + "reaches 9.6%."},
+  ]);
+  assert.deepEqual(lines.slice(2).map(({lead}) => lead), ["How the model is doing:", "Keep in mind:"]);
+  const tied = (names) => quiet((row) => (names.includes(row.unit) ? {probability: 0.02} : {}));
+  assert.match(plainBrief(brief, tied(["Dorchester", "Roxbury"]))[1].text,
+    /^the highest is 2\.0%, in Dorchester and Roxbury\./);
+  assert.match(plainBrief(brief, tied(["Allston", "Back Bay", "Dorchester", "Roxbury"]))[1].text,
+    /^the highest is 2\.0%, in 4 neighborhoods\./);
+});
+
+test("in plain words, the model's health: surges caught out of 10, the score out of 1, the gap, or why not yet", () => {
+  const health = (f1, recall, gap) => ({f1, recall, fairness_gap: gap});
+  const none = (reason) => ({value: null, reason});
+  const value = (number) => ({value: number, reason: null});
+  const brief = (model_health, claims = []) => ({model_health, claims});
+  assert.equal(plainHealth(BRIEF), "Not known yet, as no forecast has been graded so far.");
+  const shared = (reason) => plainHealth(brief(health(none(reason), none(reason), none(reason))));
+  assert.equal(shared("insufficient data"), "Not known yet, as too few surges have been graded so far.");
+  assert.equal(shared("undefined"), "Not known yet, as the forecasts graded so far cannot give a number.");
+  assert.equal(shared("a new reason"), "Not known yet, as a new reason.");
+  const f1Claim = {id: "c9", value: 0.6231, display: "0.62", source: {file: MONITORING, field: "windows.30d.f1.value"}};
+  assert.equal(plainHealth(brief(health(value(0.6231), value(0.7143), value(0.1278)), [f1Claim])),
+    "Over the last 30 days it caught about 7 in 10 surges. Counting surges caught and false alarms together, it "
+    + "scores 0.62 out of 1, where 1 means every surge caught with no false alarm. The share of surges it caught "
+    + "differs by 0.13 between higher- and lower-poverty neighborhoods, where 0 means no difference.");
+  assert.equal(plainHealth(brief(health(value(0.5), value(0.6), none("insufficient data")))),
+    "Over the last 30 days it caught about 6 in 10 surges. Counting surges caught and false alarms together, it "
+    + "scores 0.50 out of 1, where 1 means every surge caught with no false alarm. Whether it catches surges as often "
+    + "in higher-poverty neighborhoods as in lower-poverty ones is not known yet, as too few surges have been graded "
+    + "so far.");
+  assert.equal(plainHealth(brief(health(none("undefined"), none("insufficient data"), value(0)))),
+    "How many surges it catches is not known yet, as too few surges have been graded so far. Its overall score, "
+    + "counting surges caught and false alarms together, is not known yet, as the forecasts graded so far cannot give "
+    + "a number. The share of surges it caught differs by 0.00 between higher- and lower-poverty neighborhoods, where "
+    + "0 means no difference.");
+  assert.deepEqual([0, 0.04, 0.05, 0.5, 0.7143, 0.94, 0.96, 1].map(caughtText), [
+    "none of the surges", "fewer than 1 in 10 surges", "about 1 in 10 surges", "about 5 in 10 surges",
+    "about 7 in 10 surges", "about 9 in 10 surges", "nearly every surge", "every surge",
+  ]);
 });
 
 test("a brief loads from brt-web's route for its date, or says why not", async () => {

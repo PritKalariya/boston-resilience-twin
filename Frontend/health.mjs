@@ -1,15 +1,17 @@
 // The Model health view (#172, #239): how the model is doing, from the daily briefs. Each evening's brief copies
 // the monitor workflow's latest 30-day F1 score, surges caught (recall) and fairness gap
 // (docs/contracts/agent-brief.md, model_health), and brt-web serves the briefs at /briefs/{date}. The view shows the
-// newest brief's three numbers, then the last 30 evenings', then how the loop works. The rules are in insights.mjs,
-// and every text goes in with textContent. No line is drawn for an alert or a retrain: those thresholds are #170's.
-// index.html loads this module before views.mjs, so it hears the first "view:change".
+// newest brief's numbers in plain words, for a reader who does not know the model's terms, then the same three
+// numbers, then the last 30 evenings', then how the loop works. The rules are in insights.mjs, and every text goes
+// in with textContent. No line is drawn for an alert or a retrain: those thresholds are #170's. index.html loads
+// this module before views.mjs, so it hears the first "view:change".
 
-import {briefHealth, healthDates, healthFailure, healthMeta, healthRows, loadHealthBriefs} from "./insights.mjs";
+import {
+  briefHealth, healthDates, healthFailure, healthMeta, healthRows, loadHealthBriefs, plainHealth,
+} from "./insights.mjs";
 
 const SVG = "http://www.w3.org/2000/svg";
 const ICONS = {
-  info: ["M12 11v5M12 8h.01", "M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0z"],
   pulse: ["M3 12h4l3-8 4 16 3-8h4"],
 };
 // How the three numbers are measured (docs/contracts/monitoring-output.md): final labels only, 48 hours after the
@@ -17,6 +19,10 @@ const ICONS = {
 const RULE = "A forecast is graded 48 hours after its day, once that day's 311 labels are final. A surge day is one "
   + "neighborhood on one day. Each number needs at least 5 surge days among the last 30 days' graded forecasts, and "
   + "the fairness gap 5 in each poverty group.";
+// The same rule in plain words, for the plain box.
+const PLAIN_CHECK = "two days after each day, once its 311 requests are final, that day's forecast is compared with "
+  + "them. Each number waits until the last 30 days hold at least 5 graded surges; the fairness one needs 5 in each "
+  + "group of neighborhoods.";
 // The loop, step by step: the evening run at 18:05 Boston (ADR-041), labels final after 48 hours (the monitoring
 // contract), the retrain rule's reasons (retrain-decision.md), the rolling split (ADR-043) and the promotion rule
 // (the project spec).
@@ -66,6 +72,23 @@ function section(id, title, sub, ...children) {
   head.append(heading, element("p", sub, "sub"));
   node.append(head, ...children);
   return node;
+}
+
+// In plain words: how the model is doing, from the newest brief, and how a forecast is checked, each line with its
+// lead in bold.
+function plainBox(brief) {
+  const box = element("section", "", "box plain");
+  box.setAttribute("aria-labelledby", "health-plain-title");
+  const title = element("h3", "In plain words", "eyebrow");
+  title.id = "health-plain-title";
+  const list = element("ul", "", "plain-list");
+  for (const [lead, text] of [["How the model is doing:", plainHealth(brief)], ["How it is checked:", PLAIN_CHECK]]) {
+    const item = element("li");
+    item.append(element("strong", lead), ` ${text}`);
+    list.append(item);
+  }
+  box.append(title, list);
+  return box;
 }
 
 // The newest brief's three numbers, each with what it means, or why it has none.
@@ -141,12 +164,7 @@ function render({briefs, failed}) {
   const health = briefHealth(latest);
   const top = element("div", "", "health-top");
   top.append(element("p", healthMeta(latest), "brief-meta"));
-  const parts = [top];
-  if (health.shared) {
-    const callout = element("div", "", "callout");
-    callout.append(icon("info", 18), element("p", `${health.shared}, so none of the three numbers is measured yet.`));
-    parts.push(callout);
-  }
+  const parts = [top, plainBox(latest)];
   parts.push(section("health-now", "Last 30 days", "Each forecast checked against the 311 requests that came in, "
     + "as the newest brief reports it.", tilesBox(health.rows)));
   parts.push(section("health-evenings", "Evening by evening", "How the numbers moved, one brief a day.",
