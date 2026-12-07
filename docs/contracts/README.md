@@ -11,6 +11,7 @@ The shared formats the Deployment components read and write. One page and one JS
 | Retrain decision | [retrain-decision.md](retrain-decision.md) | [decision](schemas/retrain-decision.schema.json) | #170 | #163 #171 |
 | Agent brief | [agent-brief.md](agent-brief.md) | [brief](schemas/agent-brief.schema.json) | #173 | #174 #172 |
 | Metric names | [metric-names.md](metric-names.md) | [metric names](schemas/metric-names.schema.json) | #169 | #171 |
+| History file | [history-file.md](history-file.md) | [history](schemas/history-file.schema.json) | #239, the evening run | #239, the map's History tab (#172) |
 
 Every page has the same sections: Purpose, Location, Producer, Consumers, Fields, Rules, Example, Schema, Versioning, Where it breaks.
 
@@ -18,7 +19,7 @@ Every page has the same sections: Purpose, Location, Producer, Consumers, Fields
 
 The schemas enforce the first five. The tests in [tests/test_contracts.py](tests/test_contracts.py) enforce the cross-field rules a schema cannot say.
 
-- **Contract field.** Every JSON object at the top level of a contract file has `contract`: `"<name>/v1"`. The names are `predict/v1`, `forecast/v1`, `manifest/v1`, `monitoring/v1`, `retrain-decision/v1`, `brief/v1` and `metric-names/v1`. The forecast parquet carries `contract=forecast/v1` as file key-value metadata, not as a column. `fixtures/forecasts/<date>.records.json` exists only in this repo, as the reviewable source of the parquet fixture; it is a bare JSON array of rows, so it has no top-level object to put the field on, and the bucket never holds it. A breaking change bumps the version.
+- **Contract field.** Every JSON object at the top level of a contract file has `contract`: `"<name>/v1"`. The names are `predict/v1`, `forecast/v1`, `manifest/v1`, `monitoring/v1`, `retrain-decision/v1`, `brief/v1`, `metric-names/v1` and `history/v1`. The forecast parquet carries `contract=forecast/v1` as file key-value metadata, not as a column. `fixtures/forecasts/<date>.records.json` exists only in this repo, as the reviewable source of the parquet fixture; it is a bare JSON array of rows, so it has no top-level object to put the field on, and the bucket never holds it. A breaking change bumps the version.
 - **No extra fields.** `additionalProperties: false` on every object in v1. A reader never has to guess what an unknown field means.
 - **Dates and times.** Dates are `YYYY-MM-DD` on the Boston calendar. Timestamps are UTC, `YYYY-MM-DDTHH:MM:SSZ`; a schema checks them with a pattern as well as `format: date-time`, because the format check needs a validator package the Airflow image does not have.
 - **Units.** `unit` is a neighborhood name exactly as in [`Model-Development/config/poverty_groups.csv`](../../Model-Development/config/poverty_groups.csv): 24 values, an enum in every schema that has one. Harbor Islands is one of the 24 but has no poverty group (`ungrouped`), so it is a unit but in neither fairness group.

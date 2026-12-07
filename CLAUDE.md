@@ -23,7 +23,7 @@ Contracts, serving and rollouts: Prit. Evening inputs, live data versions, retra
 - Retraining: the drift-threshold rule (ADR-007) triggers it. The learned controller is cut by the Deployment architecture ADR (#159), which amends ADR-007. `Retraining-Controller/` holds the threshold rule and the replay.
 - Cloud Run in project 2: the model service (`Serving/`, FastAPI: `/predict`, `/forecasts/{date}`, and the `Frontend/` map page) and the agent service (`Agents/`). Gemini on Vertex AI for the agent; the critic is a deterministic check, no model.
 - The map page (#172): Leaflet 1.9.4 from unpkg with integrity hashes, over OpenStreetMap's standard tiles. No map API key (CARTO's basemap now needs one).
-- Shared formats (the `/predict` request and response, forecast file, data manifest, monitoring output, retrain decision, brief) are defined in `docs/contracts/` (#159). Until it merges, take them from #159's draft PR. Never invent a format another issue reads; change one only in its own PR.
+- Shared formats (the `/predict` request and response, forecast file, data manifest, monitoring output, retrain decision, brief, history file) are defined in `docs/contracts/` (#159). Until it merges, take them from #159's draft PR. Never invent a format another issue reads; change one only in its own PR.
 - GitHub Actions for CI/CD, Terraform for infrastructure
 - Cloud Monitoring (dashboards and alert policies, project 1) and Evidently (in `Monitoring/`'s own image, never the Airflow image). Slack and email alerts. No Grafana, Prometheus, or W&B.
 - Python 3.12 (ADR-013), Docker Compose for local development (Airflow 3.3.2, Postgres 16)

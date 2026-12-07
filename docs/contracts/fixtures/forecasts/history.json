@@ -1,0 +1,207 @@
+{
+  "contract": "history/v1",
+  "as_of": "2026-11-25",
+  "data_version": "sha256:7ea796239d5557bf9a541595d7950b1e8d5bd5d1ae2b1cd07c2ed3e8c5a1faa4",
+  "rule_id": "sd_k2_m5",
+  "first": "2026-11-16",
+  "last": "2026-11-22",
+  "columns": [
+    "date",
+    "requests",
+    "usual",
+    "surge_units"
+  ],
+  "days": [
+    [
+      "2026-11-16",
+      31,
+      28.4,
+      0
+    ],
+    [
+      "2026-11-17",
+      44,
+      27.9,
+      1
+    ],
+    [
+      "2026-11-18",
+      212,
+      29.1,
+      6
+    ],
+    [
+      "2026-11-19",
+      97,
+      28.7,
+      3
+    ],
+    [
+      "2026-11-20",
+      35,
+      28.2,
+      0
+    ],
+    [
+      "2026-11-21",
+      18,
+      27.5,
+      0
+    ],
+    [
+      "2026-11-22",
+      26,
+      27.8,
+      0
+    ]
+  ],
+  "years": [
+    2026
+  ],
+  "surge_days": [
+    {
+      "unit": "Allston",
+      "by_year": [
+        1
+      ]
+    },
+    {
+      "unit": "Back Bay",
+      "by_year": [
+        1
+      ]
+    },
+    {
+      "unit": "Beacon Hill",
+      "by_year": [
+        0
+      ]
+    },
+    {
+      "unit": "Brighton",
+      "by_year": [
+        2
+      ]
+    },
+    {
+      "unit": "Charlestown",
+      "by_year": [
+        0
+      ]
+    },
+    {
+      "unit": "Chinatown",
+      "by_year": [
+        0
+      ]
+    },
+    {
+      "unit": "Dorchester",
+      "by_year": [
+        2
+      ]
+    },
+    {
+      "unit": "Downtown",
+      "by_year": [
+        0
+      ]
+    },
+    {
+      "unit": "East Boston",
+      "by_year": [
+        0
+      ]
+    },
+    {
+      "unit": "Fenway",
+      "by_year": [
+        0
+      ]
+    },
+    {
+      "unit": "Harbor Islands",
+      "by_year": [
+        0
+      ]
+    },
+    {
+      "unit": "Hyde Park",
+      "by_year": [
+        0
+      ]
+    },
+    {
+      "unit": "Jamaica Plain",
+      "by_year": [
+        1
+      ]
+    },
+    {
+      "unit": "Longwood",
+      "by_year": [
+        0
+      ]
+    },
+    {
+      "unit": "Mattapan",
+      "by_year": [
+        0
+      ]
+    },
+    {
+      "unit": "Mission Hill",
+      "by_year": [
+        0
+      ]
+    },
+    {
+      "unit": "North End",
+      "by_year": [
+        0
+      ]
+    },
+    {
+      "unit": "Roslindale",
+      "by_year": [
+        0
+      ]
+    },
+    {
+      "unit": "Roxbury",
+      "by_year": [
+        1
+      ]
+    },
+    {
+      "unit": "South Boston",
+      "by_year": [
+        0
+      ]
+    },
+    {
+      "unit": "South Boston Waterfront",
+      "by_year": [
+        0
+      ]
+    },
+    {
+      "unit": "South End",
+      "by_year": [
+        0
+      ]
+    },
+    {
+      "unit": "West End",
+      "by_year": [
+        0
+      ]
+    },
+    {
+      "unit": "West Roxbury",
+      "by_year": [
+        2
+      ]
+    }
+  ]
+}
