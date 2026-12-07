@@ -45,9 +45,17 @@ Everything runs on Google Cloud, in two projects (ADR-009): project 1 (`boston-r
 
 There are three ways in, from no cloud at all to a project of your own.
 
-**Without any cloud (Docker only).** Train a model locally, build the serving image around it and call `/predict` on your machine: [Serving/README.md, "Run it locally without our cloud"](Serving/README.md#run-it-locally-without-our-cloud). It needs Docker and the two data files the Data Pipeline builds ([Model-Development/README.md, "Run it without our cloud"](Model-Development/README.md#run-it-without-our-cloud)).
+**What to install.** Git, Docker (Docker Desktop, or Docker Engine 25+ with the Compose plugin: [install on Ubuntu](https://docs.docker.com/engine/install/ubuntu/)) and Python 3.12 with its `venv` module (on Ubuntu 24.04: `sudo apt install git python3 python3-venv`). The steps that use our projects also need the [Google Cloud CLI](https://cloud.google.com/sdk/docs/install) and the [GitHub CLI](https://cli.github.com), each logged in once on the machine: `gcloud auth application-default login` and `gh auth login`. In a terminal with no browser, such as a container or an SSH session, give the first `--no-launch-browser`: it prints a link to open in a browser elsewhere and asks for the code that page shows.
 
-**With our projects** (a teammate with the project 2 roles of ADR-036):
+**Without any cloud (Docker only).** Train a model locally, build the serving image around it and call `/predict` on your machine: [Serving/README.md, "Run it locally without our cloud"](Serving/README.md#run-it-locally-without-our-cloud). It needs Docker and the two data files the Data Pipeline builds ([Model-Development/README.md, "Run it without our cloud"](Model-Development/README.md#run-it-without-our-cloud)). A team member can fetch the two files instead, with DVC alone in a venv:
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r Model-Development/requirements-pull.txt   # DVC, dvc-gs and gcsfs
+gcloud auth application-default login
+.venv/bin/dvc pull Data-Pipeline/data/processed/labels.parquet Data-Pipeline/data/processed/features.parquet
+```
+
+**With our projects.** Dispatching the deploy needs only write access to this repository; the two calls to `brt-model` need the project 2 roles of ADR-036 and a `gcloud auth login` (anyone else gets 403):
 
 ```bash
 gh workflow run deploy.yml --ref main                       # deploy the production model: no traffic, smoke test, then traffic
@@ -58,7 +66,26 @@ curl -s -X POST -H "Authorization: Bearer $(gcloud auth print-identity-token)" -
   --data @docs/contracts/fixtures/predict/request.json https://brt-model-fd5hb7c3ia-ue.a.run.app/predict
 ```
 
-The deploy script can also be run by hand: [docs/runbook/serving.md, "Deploy"](docs/runbook/serving.md#deploy). What each check and each refusal means is in the same runbook.
+The deploy's smoke test makes the same `/predict` call on the new `brt-model` revision before it takes traffic; its result is `smoke.json` in the run's `rollout` artifact. The deploy script can also be run by hand: [docs/runbook/serving.md, "Deploy"](docs/runbook/serving.md#deploy). What each check and each refusal means is in the same runbook.
+
+**Tested from a fresh clone (#178).** On 2026-12-06, in a new Ubuntu 24.04 container with its own Docker Engine and nothing else installed, on a laptop (24 CPUs, 16 GB for Docker), the first two ways ran with the steps written here. That run found the install line, the venv and the DVC block missing, and they were added after it. Wall-clock times:
+
+| Step | Time |
+|---|---|
+| Install Git, Docker Engine with the Compose plugin, Python 3.12 | 1 min 9 s |
+| `git clone` (`main` at `1a530f1`) | 2 s |
+| Install the Google Cloud CLI and the GitHub CLI | 2 min 11 s |
+| Log in to both, by hand | not timed |
+| DVC in a venv from `requirements-pull.txt` | 35 s |
+| `dvc pull` of the two files | 5 s |
+| Build the training image | 2 min 17 s |
+| Train LightGBM: validation F1 0.3435, test F1 0.4534, as the locked selection | 17 s |
+| `local_model.py`, then build and start the `serve` profile | 66 s |
+| `/health`, `/predict` (`predict/v1`, 24 predictions in the request's order), both forecast routes, the map page at `?date=2026-11-26` | seconds |
+| `gh workflow run deploy.yml --ref main`: run [47727324043](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47727324043), version 1 | 2 min 55 s |
+| `brt-web` `/health` (`{"status":"ok"}`), the live map page | seconds |
+
+The run's smoke test passed: `/predict` gave the fixture's 24 probabilities within 1e-9 of the training image's scores, with a warm p95 of 143.58 ms against the 1000 ms limit. A forced retrain was not run: until go-live, main refuses it (Known limitations, item 9).
 
 **In your own Google Cloud project.** Our projects' names are in a few committed settings, so a fresh project takes these steps:
 
@@ -295,11 +322,11 @@ The test command needs Docker only, no Python on the host. It builds the Airflow
 
 CI (`.github/workflows/ci.yml`) runs the same lint and test command for every pull request and every push to main, plus `terraform fmt -check` and `terraform validate` for both Terraform roots. On a pull request it tests only the component folders the changes reach, and every test after a change to a shared file; main always runs every test (docs/runbook.md, "CI"). Tests may not reach the network: `Data-Pipeline/tests/conftest.py` fails any test that tries, so use fixture files or fakes.
 
-To run the tests on the host instead, use Python 3.12 (ADR-013): the pins come from the Airflow constraints for 3.12, and on other versions the install can fail or build packages from source. Without a system 3.12, `uv venv --python 3.12 --seed .venv && source .venv/bin/activate` creates one (`.venv/` is gitignored); then `pip install -r Data-Pipeline/requirements.txt` and `python -m pytest Data-Pipeline/tests`. On macOS, LightGBM also needs the OpenMP runtime: `brew install libomp`. The DAG tests skip there, since Airflow comes only with the image.
+To run the tests on the host instead, use Python 3.12 (ADR-013): the pins come from the Airflow constraints for 3.12, and on other versions the install can fail or build packages from source. Make a venv first, even with a system 3.12 (Ubuntu 24.04's has no `pip`): with a system 3.12, `python3 -m venv .venv && source .venv/bin/activate`; without one, `uv venv --python 3.12 --seed .venv && source .venv/bin/activate` (`.venv/` is gitignored). Then `pip install -r Data-Pipeline/requirements.txt` and `python -m pytest Data-Pipeline/tests`. On macOS, LightGBM also needs the OpenMP runtime: `brew install libomp`. The DAG tests skip there, since Airflow comes only with the image.
 
 ### Versioned data (DVC)
 
-DVC is installed by `Data-Pipeline/requirements.txt`. The remote is **`gs://boston-resilience-twin-data/dvc`**, a private bucket in project 1 (`.dvc/config`).
+DVC is installed by `Data-Pipeline/requirements.txt`, in the venv of the Tests above. For only the two files training reads, `Model-Development/requirements-pull.txt` (DVC, dvc-gs and gcsfs) is enough ([Replicate it](#replicate-it)). The remote is **`gs://boston-resilience-twin-data/dvc`**, a private bucket in project 1 (`.dvc/config`).
 
 The pipeline's stages are in `Data-Pipeline/dvc.yaml` (ADR-024): the same steps the `daily_pipeline` DAG runs, for the full build, from the raw downloads to `processed/labels.parquet` and `processed/features.parquet`. Run DVC from `Data-Pipeline/`.
 
@@ -312,7 +339,7 @@ dvc pull
 dvc repro      # "Data and pipelines are up to date." when the pull matches dvc.lock
 ```
 
-**Without access**, for example a grader, skip `dvc pull`. `dvc repro` then rebuilds every stage from the public sources, about 2 GB of downloads. It needs Python 3.12 with `Data-Pipeline/requirements.txt` (Tests, below), a free NOAA CDO token in `NOAA_CDO_TOKEN` (`docs/data-access.md`), and the as-of date every stage reads in `BRT_AS_OF` (ADR-039; a stage that runs stops without it):
+**Without access**, for example a grader, skip `dvc pull`. `dvc repro` then rebuilds every stage from the public sources, about 2 GB of downloads. It needs Python 3.12 with `Data-Pipeline/requirements.txt` (Tests, above), a free NOAA CDO token in `NOAA_CDO_TOKEN` (`docs/data-access.md`), and the as-of date every stage reads in `BRT_AS_OF` (ADR-039; a stage that runs stops without it):
 
 ```bash
 cd Data-Pipeline
