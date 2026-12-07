@@ -31,12 +31,11 @@ const TIP_ROOM = 140;
 const TIP_OFFSETS = {top: [0, -12], bottom: [0, 12], left: [-12, 0], right: [12, 0]};
 const COMPARES = Object.keys(RESEARCH_COMPARES);
 const STEPS = [
-  ["Read each neighborhood", "A small network turns each neighborhood's inputs for the day, the same 31 today's "
-    + "model reads, into a summary."],
+  ["Read each neighborhood", "A small network turns each neighborhood's inputs for the day into a summary: the "
+    + "same 31 today's model reads, and the usual chance of a surge for that date, the seasonal baseline's."],
   ["Ask the neighbors", "Twice over, each neighborhood adds the average summary of its border neighbors and of "
     + "its look-alikes, each kind with weights of its own."],
-  ["Forecast", "It starts from the usual chance of a surge for that date, the seasonal baseline's, and learns "
-    + "only the correction."],
+  ["Forecast", "A last layer turns each neighborhood's summary into its chance of a surge."],
 ];
 // The chart of every version, in CSS pixels: a row a version, a gap between families, the panel's title above
 // and its axis below. On a narrow screen the panels stack and each name sits over its row.
