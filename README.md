@@ -144,7 +144,25 @@ Manifest: none yet
 Monitor run: https://github.com/PritKalariya/boston-resilience-twin/actions/runs/2
 ```
 
-Slack's evening summary and "Daily brief", the gates' message and a rollout's outcome: to come, each dated.
+The rest of `#resilience-twin`, times in Boston ([#220](https://github.com/PritKalariya/boston-resilience-twin/pull/220#issuecomment-7469672522) has the full set):
+
+The evening summary of 2026-12-05 at 18:28 (forecast for 2026-12-06, none flagged), below a `model.yml` gate message:
+
+![Slack evening summary, 2026-12-05 18:28 Boston](https://github.com/user-attachments/assets/71e9ff83-a94a-4e42-a2d5-18fb08773c6f)
+
+The gates' decision of `model.yml` run [47584515239](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47584515239), 2026-12-05 at 18:53: `keep_champion`, F1 margin 0.2216, worst-group recall gap 0.0435:
+
+![Slack gates message, 2026-12-05 18:53 Boston](https://github.com/user-attachments/assets/8d43a1d8-f88e-48ab-b769-b7be42540c03)
+
+A rollout's outcome, deploy run [47691303406](https://github.com/PritKalariya/boston-resilience-twin/actions/runs/47691303406), 2026-12-06 at 14:27, with the Cloud Run error rate alert opening below it:
+
+![Slack rollout message, 2026-12-06 14:27 Boston](https://github.com/user-attachments/assets/30399790-4464-47f6-a11e-86f08dfe1aa0)
+
+The evening summary and the first "Daily brief", 2026-12-06 at 18:26 (forecast for 2026-12-07, 12 of 24 flagged); the brief passed the critic and is stored as `forecasts/2026-12-07.brief.json`:
+
+![Slack evening summary and Daily brief, 2026-12-06 18:26 Boston](https://github.com/user-attachments/assets/a66e2635-ebec-439e-a6c6-93913fe94f8d)
+
+![Slack Daily brief, model health and link, 2026-12-06 18:26 Boston](https://github.com/user-attachments/assets/61773bf4-aff6-4aee-9e74-258d6f03064a)
 
 ### Known limitations
 
