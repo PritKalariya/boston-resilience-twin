@@ -1,6 +1,6 @@
-// The files the map page ships (#172): the boundaries are the contract's 24 neighborhoods, the one library is
-// pinned with integrity hashes, the attribution and the advisory note are on the page, every local file it
-// loads exists, and no script writes HTML.
+// The files the map page ships (#172, #239): the boundaries are the contract's 24 neighborhoods, the one
+// library is pinned with integrity hashes, the attribution and the advisory note are on the page, every local file
+// it loads exists, the logo files stay small, and no script writes HTML.
 
 import assert from "node:assert/strict";
 import {existsSync, readFileSync, statSync} from "node:fs";
@@ -58,30 +58,44 @@ test("the only outside files are Leaflet 1.9.4 from unpkg, each with an integrit
   }
 });
 
-test("the page shows the Open-Meteo CC BY attribution and the advisory-only note", () => {
+test("the page shows the Open-Meteo CC BY attribution and the advisory-only note, on the map and on Home", () => {
   assert.match(HTML, /Weather data by <a href="https:\/\/open-meteo\.com\/">Open-Meteo\.com<\/a>/);
+  assert.match(HTML, /Weather forecasts by <a href="https:\/\/open-meteo\.com\/">Open-Meteo\.com<\/a>/);
   assert.match(HTML, /<a href="https:\/\/creativecommons\.org\/licenses\/by\/4\.0\/">CC BY 4\.0<\/a>/);
-  assert.match(HTML, /<strong>Advisory only\.<\/strong> A person reviews every recommendation\./);
+  const advisory = /<strong>Advisory only\.<\/strong> A person reviews every recommendation\./g;
+  assert.equal([...HTML.matchAll(advisory)].length, 2);
+});
+
+test("Home names the team in its order, and the logo files are small PNGs", () => {
+  assert.match(HTML, /Punith, Prit, Srikar, Alekhya, Piyush and Kirtan, for IE7374 MLOps at Northeastern University/);
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  for (const [file, limit] of [["crestlo-logo.png", 40_000], ["crestlo-mark.png", 12_000]]) {
+    const bytes = readFileSync(new URL(file, FRONTEND));
+    assert.deepEqual(bytes.subarray(0, 8), PNG, file);
+    assert.ok(bytes.length < limit, `${file}: ${bytes.length} bytes`);
+  }
 });
 
 test("every local file the page loads is in Frontend/", () => {
-  const scripts = ["brief.mjs", "charts.mjs", "health.mjs", "history.mjs", "map.mjs", "research.mjs", "views.mjs"]
-    .map((file) => read(file)).join("\n");
+  const scripts = ["brief.mjs", "charts.mjs", "health.mjs", "history.mjs", "home.mjs", "map.mjs", "research.mjs",
+    "views.mjs"].map((file) => read(file)).join("\n");
+  // Links within the page (#map) are views, not files.
   const paths = new Set([
-    ...[...HTML.matchAll(/(?:src|href)="([^":]+)"/g)].map((match) => match[1]),
+    ...[...HTML.matchAll(/(?:src|href)="([^":#][^":]*)"/g)].map((match) => match[1]),
     ...[...scripts.matchAll(/from "\.\/([^"]+)"/g)].map((match) => match[1]),
     ...[...scripts.matchAll(/fetch\("([^"]+)"\)/g)].map((match) => match[1]),
   ]);
   assert.deepEqual([...paths].sort(), [
-    "brief.mjs", "charts.mjs", "forecast.mjs", "health.mjs", "history.mjs", "insights.mjs", "labels.mjs", "map.mjs",
-    "neighborhoods.geojson", "research.mjs", "styles.css", "views.mjs",
+    "brief.mjs", "charts.mjs", "crestlo-logo.png", "crestlo-mark.png", "forecast.mjs", "health.mjs", "history.mjs",
+    "home.mjs", "insights.mjs", "labels.mjs", "map.mjs", "neighborhoods.geojson", "research.mjs", "styles.css",
+    "views.mjs",
   ]);
   for (const path of paths) assert.ok(existsSync(new URL(path, FRONTEND)), path);
 });
 
 test("no script builds HTML from text: every text goes in with textContent", () => {
-  const files = ["brief.mjs", "charts.mjs", "forecast.mjs", "health.mjs", "history.mjs", "insights.mjs", "labels.mjs",
-    "map.mjs", "research.mjs", "views.mjs"];
+  const files = ["brief.mjs", "charts.mjs", "forecast.mjs", "health.mjs", "history.mjs", "home.mjs", "insights.mjs",
+    "labels.mjs", "map.mjs", "research.mjs", "views.mjs"];
   for (const file of files) {
     assert.doesNotMatch(read(file), /innerHTML|outerHTML|insertAdjacentHTML|document\.write/, file);
   }
@@ -90,7 +104,8 @@ test("no script builds HTML from text: every text goes in with textContent", () 
 test("each tab names the panel it shows, and each panel names its tab", () => {
   const tabs = [...HTML.matchAll(/<button id="tab-([a-z]+)"[^>]*role="tab"[^>]*aria-controls="view-([a-z]+)"/g)];
   assert.deepEqual(tabs.map(([, tab, panel]) => [tab, panel]),
-    [["map", "map"], ["brief", "brief"], ["history", "history"], ["health", "health"], ["research", "research"]]);
+    [["home", "home"], ["map", "map"], ["brief", "brief"], ["history", "history"], ["health", "health"],
+      ["research", "research"]]);
   for (const [, name] of tabs) {
     assert.match(HTML, new RegExp(`<section id="view-${name}"[^>]*role="tabpanel"[^>]*aria-labelledby="tab-${name}"`));
   }

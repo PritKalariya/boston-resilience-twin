@@ -78,7 +78,7 @@ button { color: inherit; font: inherit; }
   position: relative;
   z-index: 30;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 20px;
   padding: 0 20px 0 22px;
@@ -88,24 +88,28 @@ button { color: inherit; font: inherit; }
 
 .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
 
+/* The Crestlo C on its own ground, #103335, the logo image's; the tile is a link to Home. */
 .logo {
   display: grid;
   flex: none;
   place-items: center;
+  overflow: hidden;
   width: 34px;
   height: 34px;
   border-radius: 10px;
-  background: linear-gradient(150deg, #3a3c42, #161719);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
-  color: #fff;
+  background: #103335;
 }
+
+.logo img { display: block; width: 100%; height: 100%; }
 
 .brand-text { min-width: 0; }
 .brand h1 { overflow: hidden; font: 600 15.5px/1.25 var(--display); letter-spacing: -0.01em; text-overflow: ellipsis; white-space: nowrap; }
 .brand-sub { overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 
 /* The views, as one segmented control */
-.tabs { display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px; background: var(--fill); }
+/* The tabs sit centered between the name and the date controls, which keep their own widths, so the three never
+   overlap from 900 px up. */
+.tabs { display: inline-flex; justify-self: center; gap: 2px; padding: 3px; border-radius: 999px; background: var(--fill); }
 
 .tab {
   height: 32px;
@@ -534,7 +538,7 @@ body[data-state="empty"] .list { display: none; }
    and the loop. Its empty state, skeleton and line reuse the Brief view's, its table the History view's biggest
    days. A number not measured yet is faint, with its reason in words. The date does not change this view or
    History, so the date control steps aside on both. */
-body[data-tab="health"] .dates, body[data-tab="history"] .dates { visibility: hidden; }
+body[data-tab="home"] .dates, body[data-tab="health"] .dates, body[data-tab="history"] .dates { visibility: hidden; }
 .switch { display: inline-flex; flex: none; gap: 2px; padding: 3px; border-radius: 999px; background: var(--line); }
 
 .switch-option {
@@ -859,8 +863,14 @@ body[data-tab="health"] .dates, body[data-tab="history"] .dates { visibility: hi
 @media (max-width: 1180px) {
   :root { --side-w: 360px; }
   .brand-sub { display: none; }
+  .tab { padding: 0 11px; }
   .loop { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .loop-step:nth-child(3)::after { display: none; }
+}
+
+@media (min-width: 900px) and (max-width: 1023px) {
+  .appbar { gap: 14px; }
+  .tab { padding: 0 9px; }
 }
 
 /* Phones and narrow windows: one column, the map in a frame, the list collapsed to its first rows */
@@ -902,7 +912,7 @@ body[data-tab="health"] .dates, body[data-tab="history"] .dates { visibility: hi
   .claims .claim-exact::before { content: "Exact value "; color: var(--muted); }
   .claims .claim-from { grid-area: 3 / 2 / auto / -1; }
   .claim-source { font-weight: 400; }
-  body[data-tab="health"] .dates, body[data-tab="history"] .dates { display: none; }
+  body[data-tab="home"] .dates, body[data-tab="health"] .dates, body[data-tab="history"] .dates { display: none; }
   .top-scroll { margin: 10px -20px -6px; }
   .top-table th, .top-table td { padding: 10px 6px; }
   .top-table th:first-child, .top-table td:first-child { padding-left: 20px; }
@@ -937,4 +947,83 @@ body[data-tab="health"] .dates, body[data-tab="history"] .dates { visibility: hi
   .research-map-grid { grid-template-columns: minmax(0, 1fr); }
   .research-map-frame { height: 420px; }
   .research-count-value { font-size: 34px; }
+}
+
+/* Home (home.mjs): Crestlo's first page. The band takes the logo image's own ground, #103335, so the image sits in
+   it with no edge; the brand colors stay in the band, and every text in it is at least 4.5:1 on that ground. The
+   rest uses the page's tokens. The date does not change Home, so the date control steps aside. */
+a.btn { color: var(--ink); text-decoration: none; }
+a.btn-primary { color: #fff; }
+.page-home .page-inner { display: grid; gap: 32px; }
+
+.home-band {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  align-items: center;
+  gap: 44px;
+  padding: 36px 48px;
+  border-radius: 24px;
+  background: #103335;
+  color: #fff;
+}
+
+.home-logo { display: block; width: 280px; height: auto; }
+.home-intro h2 { font: 700 34px/1.15 var(--display); letter-spacing: -0.025em; }
+.home-intro p { max-width: 640px; margin-top: 12px; color: #d3e3e4; font-size: 16px; }
+.home-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+.home-band a.btn-primary { background: #fff; color: #103335; }
+.home-band a.btn-primary:hover { background: #e3eeef; }
+.home-band a:focus-visible { outline-color: #fff; }
+a.btn-band { border-color: rgba(255, 255, 255, 0.45); background: transparent; color: #fff; }
+a.btn-band:hover { background: rgba(255, 255, 255, 0.1); }
+
+.home-latest { display: grid; gap: 12px; }
+.home-latest-body, .home-latest-skeleton { display: grid; gap: 8px; }
+.home-latest-date { color: var(--muted); font-size: 14px; font-weight: 600; }
+.home-latest-count { font: 600 20px/1.25 var(--display); }
+.home-latest-count strong { margin-right: 4px; font-size: 40px; font-weight: 700; letter-spacing: -0.02em; }
+.home-latest-line { color: var(--ink-2); font-size: 15px; }
+.home-latest-note { color: var(--muted); font-size: 13px; }
+.home-latest-title { font-size: 16px; font-weight: 600; }
+.home-latest-text { color: var(--muted); }
+.home-latest-body .btn { justify-self: start; margin-top: 8px; }
+
+.home-heading { margin-bottom: 14px; font: 700 20px/1.25 var(--display); letter-spacing: -0.01em; }
+.home-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.home-card { padding: 24px; }
+.home-card h4 { font: 600 16px/1.3 var(--display); }
+.home-card p { margin-top: 8px; color: var(--ink-2); font-size: 14.5px; }
+.home-links { overflow: hidden; border-radius: 20px; background: var(--surface); box-shadow: var(--shadow-sm); }
+.home-links li { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 16px; padding: 14px 24px; border-top: 1px solid var(--line); }
+.home-links li:first-child { border-top: 0; }
+.home-links a { width: fit-content; font-weight: 600; text-decoration: none; }
+.home-links a:hover { text-decoration: underline; }
+.home-links span { color: var(--ink-2); }
+.home-about { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; }
+.home-about .home-heading { margin-bottom: 8px; }
+.home-about p { color: var(--ink-2); }
+.home-advisory { font-size: 13px; }
+
+@media (max-width: 1180px) {
+  .home-band { grid-template-columns: 220px minmax(0, 1fr); gap: 32px; padding: 32px; }
+  .home-logo { width: 220px; }
+  .home-cards { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Six tabs fit a 390 px phone at 12.5 px, and a 360 px one at 12 px; narrower, the row scrolls. */
+@media (max-width: 430px) {
+  .tabs { gap: 0; }
+  .tab { padding: 0 7px; font-size: 12.5px; }
+}
+
+@media (max-width: 370px) {
+  .tab { padding: 0 6px; font-size: 12px; }
+}
+
+@media (max-width: 899px) {
+  .home-band { grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 26px 22px; }
+  .home-logo { width: 180px; }
+  .home-intro h2 { font-size: 26px; }
+  .home-about { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .home-links li { grid-template-columns: minmax(0, 1fr); gap: 2px; padding: 12px 20px; }
 }

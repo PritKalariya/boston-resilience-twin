@@ -1,6 +1,6 @@
 # Frontend
 
-The forecast map page of Boston Resilience Twin (#172), with five tabs on live data (#239): Map, Brief, History, Model health and Research. The public web service `brt-web` serves it at `/`, beside the three routes it reads: `GET /forecasts/{date}`, `GET /briefs/{date}` and `GET /history`. This page is for a teammate or grader who has the repository. Nothing here needs our Google Cloud projects.
+Crestlo, the forecast map page of Boston Resilience Twin (#172), with six tabs on live data (#239): Home, Map, Brief, History, Model health and Research. The public web service `brt-web` serves it at `/`, beside the three routes it reads: `GET /forecasts/{date}`, `GET /briefs/{date}` and `GET /history`. This page is for a teammate or grader who has the repository. Nothing here needs our Google Cloud projects.
 
 - [What it shows](#what-it-shows)
 - [How it works](#how-it-works)
@@ -15,9 +15,20 @@ The forecast map page of Boston Resilience Twin (#172), with five tabs on live d
 
 A surge is a day when a neighborhood gets far more 311 requests about snow and ice, or about trees, than usual for that time of year (the frozen label rule, ADR-027).
 
-**The app bar** holds the five tabs and the date controls. The tabs follow the WAI-ARIA tabs pattern: the arrow keys, Home and End move between them. The link's hash names the tab (`#brief`, `#history`, `#health`, `#research`; the map has none), so a link opens it, and a new date keeps it. History and Model health span many dates, so the date controls step aside on those two.
+**The app bar** holds the Crestlo logo, the six tabs and the date controls. The logo's C, on its own dark ground, links to Home and is the browser-tab icon. The tabs follow the WAI-ARIA tabs pattern: the arrow keys, Home and End move between them. The link's hash names the tab (`#map`, `#brief`, `#history`, `#health`, `#research`), so a link opens it, and a new date keeps it. The bare address opens Home. A link with a date and no tab (`?date=2026-11-26`) opens the map, as every dated link did before Home, and gains `#map`; Home on a dated link is `#home`. Home, History and Model health do not change with the date, so the date controls step aside on those three.
 
-**Advisory only.** The map's panel says "A person reviews every recommendation. Official warnings come from the City of Boston and the National Weather Service." No tab calls a forecast or an alert an official warning.
+**Advisory only.** The map's panel and Home say "A person reviews every recommendation. Official warnings come from the City of Boston and the National Weather Service." No tab calls a forecast or an alert an official warning.
+
+### Home
+
+The site's first page, for someone who has never heard of it:
+- **The band**, on the logo's dark ground: the logo, "Tomorrow's storm-related 311 surges, forecast the evening before", what Crestlo does in two short paragraphs, and two buttons, "Open the map" and "Read the brief".
+- **Latest forecast:** the forecast the map loads, with its date, "N of 24 neighborhoods flagged", the flagged names (on a quiet day, the highest chance), the map's note when it is today's because tomorrow's is not published yet, and "Open the map". Without a forecast, the map's own reason.
+- **What Crestlo does:** forecasts every evening, explains each flag, and checks itself, in plain words.
+- **On this site:** one line and a link for each tab.
+- **Data** with its credits, **Built by** (Punith, Prit, Srikar, Alekhya, Piyush and Kirtan, for IE7374 MLOps at Northeastern University, Fall 2026) with a link to the repository, and the advisory note.
+
+Everything on Home is static text in `index.html` except the latest-forecast card.
 
 ### Map
 
@@ -93,14 +104,15 @@ Future work, not part of the forecast: the experiment of 2026-12-06 that asked w
 
 | File | What it is |
 |---|---|
-| `index.html` | The page: the app bar with the tabs and the date controls, and one panel per tab. It loads Leaflet 1.9.4 from unpkg with its integrity hashes, so the browser refuses a file that differs from the one pinned |
+| `index.html` | The page: the app bar with the logo, the tabs and the date controls, and one panel per tab, Home's text included. It loads Leaflet 1.9.4 from unpkg with its integrity hashes, so the browser refuses a file that differs from the one pinned |
 | `styles.css` | Layout, colors and motion for every tab. Below 900 px wide the page is one column |
 | `forecast.mjs` | The map's data rules, with no DOM and no map library: loading `GET /forecasts/{date}`, checking the rows, the levels, the bars and every date and number the map prints |
-| `insights.mjs` | The other tabs' rules, with no DOM: which tab a hash opens, the brief's checks, claims and cards, Model health from the briefs, the history file's checks, ticks and tables, the evenings to read, and the research results |
+| `insights.mjs` | The other tabs' rules, with no DOM: which tab a link opens, Home's latest-forecast card, the brief's checks, claims and cards, Model health from the briefs, the history file's checks, ticks and tables, the evenings to read, and the research results |
 | `labels.mjs` | Where the map names each neighborhood, and which names fit at the current zoom |
 | `map.mjs` | Draws the map, the legend, the list and the cards from what `forecast.mjs` returns, and wires the date controls, the hover sync and the fly-to |
 | `views.mjs` | The tabs: the hash, the keys, and which panel shows |
-| `brief.mjs`, `history.mjs`, `charts.mjs`, `health.mjs`, `research.mjs` | Draw the Brief, History (its chart and heatmap in `charts.mjs`), Model health and Research tabs from what `insights.mjs` returns |
+| `home.mjs`, `brief.mjs`, `history.mjs`, `charts.mjs`, `health.mjs`, `research.mjs` | Draw Home's latest-forecast card and the Brief, History (its chart and heatmap in `charts.mjs`), Model health and Research tabs from what `insights.mjs` returns |
+| `crestlo-logo.png`, `crestlo-mark.png` | The Crestlo logo for Home's band (560 by 427 px), and its C alone for the app bar, the browser-tab icon and the phone home-screen icon (180 by 180 px). Both were cut from the team's 1600 px logo image on 2026-12-07, with the background flattened to #103335, the color Home's band uses, so the image has no visible edge |
 | `research.json` | The research experiment's results, a fixed copy (below) |
 | `neighborhoods.geojson` | The 24 neighborhood boundaries, simplified ([below](#rebuild-the-boundaries)) |
 | `tools/build_boundaries.py` | Rebuilds `neighborhoods.geojson` |
@@ -127,7 +139,7 @@ Both ways need Docker only, serve the contract fixtures in `docs/contracts/fixtu
 
 - <http://127.0.0.1:8081/?date=2026-11-26>: the fixture's forecast (below).
 - <http://127.0.0.1:8081/?date=1999-01-01>: a card with "There is no forecast for Friday, January 1, 1999. Forecasts exist only for days the evening run ran." and a "Show the latest forecast" button, over the neighborhoods in gray.
-- <http://127.0.0.1:8081/>: tomorrow on the Boston calendar. The fixtures hold no such date, so the message says tomorrow's forecast is not published yet.
+- <http://127.0.0.1:8081/>: Home. Its latest-forecast card, like the map at `#map`, looks for tomorrow on the Boston calendar. The fixtures hold no such date, so both say tomorrow's forecast is not published yet.
 
 Stop it with `docker compose --profile serve down serving`.
 
@@ -143,6 +155,7 @@ docker run --rm -d --name brt-page -p 127.0.0.1:8082:8080 -e SERVING_ROUTES=web 
 Open <http://127.0.0.1:8082/?date=2026-11-26>, and stop it with `docker stop brt-page`.
 
 At `?date=2026-11-26`, on the fixtures:
+- **Home** (`?date=2026-11-26#home`) shows the logo band and the card "Forecast for Thursday, November 26", "3 of 24 neighborhoods flagged" and "Dorchester, Roxbury and Mattapan".
 - **The side panel** shows "Forecast for Thursday, November 26", "3 of 24 neighborhoods flagged", "Dorchester, Roxbury and Mattapan" and "Issued Wednesday, November 25, 6:41 PM, Boston time".
 - **The list** starts with Dorchester 18.7%, Roxbury 14.2% and Mattapan 9.6%, all three flagged, then Hyde Park 9.58%, which is not flagged.
 - **The legend** gives Flagged "9.6% or more", Below flag threshold "4.8% to under 9.6%" and Low "under 4.8%".
@@ -152,12 +165,13 @@ At `?date=2026-11-26`, on the fixtures:
 - **Model health** says "No model health to show yet": it reads the briefs from 2026-12-07 on, and the fixtures hold only 2026-11-26's.
 - **Research** shows the shipped results, starting "Promising, not proven: the network did better on the test days, but not on 2024, the year that picks the model."
 
-The second way was run on 2026-12-07 (#239) on these fixtures, and again on a copy of the bucket's `forecasts/` that held the live forecasts of December 5 to 7, the brief of December 7 and a history file that `Data-Pipeline/scripts/history_file.py` built from the December 6 manifest's labels. Both runs used headless Edge at 1440 by 900, and the live copy also at phone width (390 px). The checks covered:
+The second way was run on 2026-12-07 (#239) on these fixtures, and again on a copy of the bucket's `forecasts/` that held the live forecasts of December 5 to 7, the brief of December 7 and a history file that `Data-Pipeline/scripts/history_file.py` built from the December 6 manifest's labels. Both runs used headless Edge at 1440 by 900, and the live copy also at 1180, 1024 and 900 px and at phone widths (390 and 360 px). The checks covered:
 - every tab, opened from its link and by the arrow keys;
+- Home first at the bare address, a dated link opening the map, the logo back to Home, and Home's latest-forecast card (today's, December 7, with the note that tomorrow's is not published yet);
 - the map's default date, and a date with 12 neighborhoods flagged;
 - the brief before the first brief and for a date with no forecast;
-- History's 12-month and all-years ranges, and Model health's row link to its brief;
-- no sideways scroll at phone width.
+- History's 12-month and all-years ranges, a forecast card opening its date on the map, and Model health's row link to its brief;
+- the tabs and the date controls never overlapping from 900 px up, the six tabs fitting at 390 and 360 px, and no sideways scroll at phone width.
 
 No script error occurred. The only failed requests were the 404 answers for dates the files do not hold, which the tabs report as above.
 
@@ -186,7 +200,8 @@ With Node 22.8 or later installed, the same `node --test ...` line runs on the h
   - the bars' full width and threshold tick, on a quiet day and a storm day;
   - the legend's names and ranges, the card titles and the threshold label.
 - **`tests/insights.test.mjs`** checks the other tabs' rules:
-  - the tabs: which a hash opens, the hash each writes, and the arrow keys, Home and End;
+  - the tabs: which a link opens (Home first, the map for a dated link), the hash each writes, and the arrow keys, Home and End;
+  - Home's latest-forecast card: a forecast, today's with the map's note, a quiet day, and no forecast;
   - the brief, on the contract's example brief and its forecast: the claims, their sources and hovers, the check line, the cards, the model health, every contract break, a brief written for another run, and each way it can fail to load;
   - the input words a brief can name, against `Agents/config/feature_labels.csv` and the feature catalog's days;
   - Model health: the last 30 evenings since the first brief, loading them with missing and failed briefs, the rows, and the empty view;
@@ -196,14 +211,15 @@ With Node 22.8 or later installed, the same `node --test ...` line runs on the h
 - **`tests/page.test.mjs`** checks the files the page ships:
   - the boundaries are the contract's 24 neighborhoods (the `unit` list in [`forecast-row.schema.json`](../docs/contracts/schemas/forecast-row.schema.json)), every ring is closed and inside Boston, and the file is small;
   - Leaflet is the only outside file, with integrity hashes;
-  - the Open-Meteo attribution and the advisory note are on the page;
+  - the Open-Meteo attribution is on the page, and the advisory note on the map and on Home;
+  - Home names the team in its order, and the two logo files are PNGs under 40 KB and 12 KB;
   - every local file the page loads exists;
   - no script writes HTML;
   - each tab names its panel, and each panel its tab;
   - the level colors in `styles.css` are the map's;
   - the page asks the three routes that `Serving/src/serving/app.py` serves.
 
-The command fails below 70 percent line coverage of the page's modules that the tests load: `forecast.mjs`, `insights.mjs` and `labels.mjs`, where the rules live. `map.mjs` and the tabs' drawing modules draw on the map and the DOM, which Node does not have, so the local run above is their check. Run on 2026-12-07 (#239), all 78 tests passed, with 99.9 percent line coverage of the three modules.
+The command fails below 70 percent line coverage of the page's modules that the tests load: `forecast.mjs`, `insights.mjs` and `labels.mjs`, where the rules live. `map.mjs` and the tabs' drawing modules draw on the map and the DOM, which Node does not have, so the local run above is their check. Run on 2026-12-07 (#239), all 82 tests passed, with 99.9 percent line coverage of the three modules.
 
 ## Rebuild the boundaries
 
@@ -237,6 +253,7 @@ A merge to `main` that changes `Frontend/` deploys the page: the `Deploy` workfl
 - **Neighborhood boundaries:** Boston Planning Department, Analyze Boston, PDDL (`Data-Pipeline/config/static_layers.csv`).
 - **Map tiles:** © OpenStreetMap contributors, data under the ODbL, served under OpenStreetMap's tile usage policy.
 - **Leaflet 1.9.4:** BSD 2-Clause.
+- **The Crestlo logo:** the team's own, made for the Expo (#181).
 
 ## Limits
 

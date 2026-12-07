@@ -1,5 +1,5 @@
-// The page's views (#172, #239): which view a link's hash opens, the hash each view writes, and where the
-// arrow keys, Home and End move the tabs. Then the Brief view's rules, on the contract's example brief
+// The page's views (#172, #239): which view a link opens, the hash each view writes, where the arrow keys,
+// Home and End move the tabs, and Home's latest-forecast card. Then the Brief view's rules, on the contract's example brief
 // (docs/contracts/fixtures/forecasts/2026-11-26.brief.json) and its forecast; the Model health view's, on the same
 // brief; and History's, on the history contract's example (docs/contracts/fixtures/forecasts/history.json).
 
@@ -12,7 +12,7 @@ import {
   BRIEF_REASONS, EVENINGS, FEATURE_WORDS, FIRST_BRIEF, FIRST_LIVE, HEAT_LEGEND, HEAT_STEPS, HISTORY_PATH, RANGES,
   UNCLAIMED_TIP, VIEWS, briefCards, briefCheck, briefFailure, briefHealth, briefMeta, briefMismatch, briefPath,
   briefProblem, briefSegments, claimRows, claimTip, dayTip, forecastCard, grouped, hashOf, healthDates, healthFailure,
-  healthMeta, healthRows, heatStep, heatmapView, historyFailure, historyMeta, historyProblem, historyUnits, inText,
+  healthMeta, healthRows, heatStep, homeCard, heatmapView, historyFailure, historyMeta, historyProblem, historyUnits, inText,
   inputDays, inputText, inputTip, liveDates, loadBrief, loadHealthBriefs, loadHistory, rangeRows, rangeStart,
   rangeText, sourceOf, timesText, topDays, viewAfterKey, viewOf, xTicks, yTicks,
 } from "../insights.mjs";
@@ -57,34 +57,50 @@ function csv(text) {
   return body.map((cells) => Object.fromEntries(head.map((name, index) => [name, cells[index]])));
 }
 
-test("a hash names a view; anything else, or none, is the map", () => {
-  assert.deepEqual(VIEWS, ["map", "brief", "history", "health", "research"]);
-  assert.deepEqual(["#brief", "#history", "#health", "#research", "brief"].map((hash) => viewOf(hash)),
-    ["brief", "history", "health", "research", "brief"]);
-  for (const other of ["", "#", "#map", "#Brief", "#settings", null, undefined]) {
-    assert.equal(viewOf(other), "map", String(other));
+test("a hash names a view; anything else, or none, is Home, the first page", () => {
+  assert.deepEqual(VIEWS, ["home", "map", "brief", "history", "health", "research"]);
+  assert.deepEqual(["#map", "#brief", "#history", "#health", "#research", "#home", "brief"].map((hash) => viewOf(hash)),
+    ["map", "brief", "history", "health", "research", "home", "brief"]);
+  for (const other of ["", "#", "#Map", "#settings", null, undefined]) {
+    assert.equal(viewOf(other), "home", String(other));
   }
 });
 
-test("the map writes no hash, every other view its own, and each reads back", () => {
-  assert.deepEqual(VIEWS.map(hashOf), ["", "#brief", "#history", "#health", "#research"]);
-  for (const view of VIEWS) assert.equal(viewOf(hashOf(view)), view);
+test("a link with a date and no view opens the map, as every dated link did before Home; its hash still wins", () => {
+  assert.equal(viewOf("", VIEWS, "?date=2026-12-07"), "map");
+  assert.equal(viewOf("#settings", VIEWS, "?date=2026-12-07"), "map");
+  assert.equal(viewOf("#brief", VIEWS, "?date=2026-12-07"), "brief");
+  assert.equal(viewOf("#home", VIEWS, "?date=2026-12-07"), "home");
+  assert.equal(viewOf("", VIEWS, "?day=2026-12-07"), "home");
+});
+
+test("Home writes no hash on a bare link and #home on a dated one; every other view its own; each reads back", () => {
+  assert.deepEqual(VIEWS.map((view) => hashOf(view)), ["", "#map", "#brief", "#history", "#health", "#research"]);
+  assert.deepEqual(VIEWS.map((view) => hashOf(view, "?date=2026-12-07")),
+    ["#home", "#map", "#brief", "#history", "#health", "#research"]);
+  for (const search of ["", "?date=2026-12-07"]) {
+    for (const view of VIEWS) assert.equal(viewOf(hashOf(view, search), VIEWS, search), view, `${view} ${search}`);
+  }
 });
 
 test("arrow keys move between tabs and wrap at the ends; Home and End jump; other keys do nothing", () => {
+  assert.equal(viewAfterKey("home", "ArrowRight"), "map");
   assert.equal(viewAfterKey("map", "ArrowRight"), "brief");
   assert.equal(viewAfterKey("health", "ArrowRight"), "research");
-  assert.equal(viewAfterKey("research", "ArrowRight"), "map");
-  assert.equal(viewAfterKey("map", "ArrowLeft"), "research");
+  assert.equal(viewAfterKey("research", "ArrowRight"), "home");
+  assert.equal(viewAfterKey("home", "ArrowLeft"), "research");
+  assert.equal(viewAfterKey("map", "ArrowLeft"), "home");
   assert.equal(viewAfterKey("history", "ArrowLeft"), "brief");
-  assert.equal(viewAfterKey("history", "Home"), "map");
+  assert.equal(viewAfterKey("history", "Home"), "home");
   assert.equal(viewAfterKey("brief", "End"), "research");
   assert.equal(viewAfterKey("brief", "Enter"), null);
   assert.equal(viewAfterKey("brief", "ArrowDown"), null);
 });
 
-test("only the views whose pages are built: a link to another opens the map, and the keys skip it", () => {
+test("only the views whose pages are built: a link to another opens Home, or the map without Home", () => {
+  assert.equal(viewOf("#brief", ["home", "map"]), "home");
   assert.equal(viewOf("#brief", ["map"]), "map");
+  assert.equal(viewOf("", ["map"]), "map");
   assert.equal(viewOf("#brief", ["map", "brief"]), "brief");
   assert.equal(viewOf("#history", ["map", "brief"]), "map");
   assert.equal(viewAfterKey("map", "ArrowRight", ["map", "brief"]), "brief");
@@ -557,7 +573,32 @@ test("the evening forecasts so far: the last 30 evenings since the first publish
   assert.deepEqual(card, {
     date: "2026-11-26", title: "Thu, Nov 26", flagged: String(FORECAST.flagged),
     unit: FORECAST.flagged === 1 ? "neighborhood flagged" : "neighborhoods flagged",
-    top: `Highest chance: ${top.unit}, ${top.text}`, href: "?date=2026-11-26",
+    top: `Highest chance: ${top.unit}, ${top.text}`, href: "?date=2026-11-26#map",
   });
   assert.equal(forecastCard({...FORECAST, flagged: 1}).unit, "neighborhood flagged");
+});
+
+test("Home's card shows the forecast the map shows, with the map's note when it is today's", () => {
+  assert.deepEqual(homeCard(null), {state: "loading"});
+  const detail = {date: "2026-11-26", forecast: FORECAST, kind: "", message: "", notice: ""};
+  assert.deepEqual(homeCard(detail), {
+    state: "ready", title: "Forecast for Thursday, November 26", count: `${FORECAST.flagged} of 24`,
+    unit: "neighborhoods flagged", line: homeCard(detail).line, note: "",
+  });
+  const names = FORECAST.rows.filter((row) => row.flagged).map((row) => row.unit);
+  assert.ok(homeCard(detail).line.startsWith(names[0]), homeCard(detail).line);
+  const today = {...detail, notice: "The forecast for Friday, November 27, 2026 is not published yet."};
+  assert.equal(homeCard(today).note, today.notice);
+  assert.equal(homeCard({date: "2026-11-26", forecast: FORECAST}).note, "");
+});
+
+test("Home's card on a quiet day gives the highest chance, and without a forecast the map's own reason", () => {
+  const quiet = {...FORECAST, flagged: 0, rows: FORECAST.rows.map((row) => ({...row, flagged: false}))};
+  const card = homeCard({date: "2026-11-26", forecast: quiet, kind: "", message: "", notice: ""});
+  assert.equal(card.count, "0 of 24");
+  assert.match(card.line, /has the highest chance|share the highest chance/);
+  assert.deepEqual(homeCard({date: "2026-12-09", forecast: null, kind: "missing", message: "Not published yet."}),
+    {state: "failed", title: "No forecast to show", text: "Not published yet."});
+  assert.deepEqual(homeCard({date: "2026-12-09", forecast: null, kind: "network"}),
+    {state: "failed", title: "The forecast service is unreachable", text: ""});
 });

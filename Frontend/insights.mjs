@@ -1,21 +1,31 @@
 // Pure rules for the page's views (#172, #239): no DOM and no map library, so Node's test runner checks all
-// of it (Frontend/tests/insights.test.mjs, research.test.mjs). views.mjs, brief.mjs, health.mjs, history.mjs,
-// charts.mjs and research.mjs draw what these functions return.
+// of it (Frontend/tests/insights.test.mjs, research.test.mjs). views.mjs, home.mjs, brief.mjs, health.mjs,
+// history.mjs, charts.mjs and research.mjs draw what these functions return.
 
-import {addDays, barScale, bostonTomorrow, dateLabel, isDate, probabilityText} from "./forecast.mjs";
+import {
+  addDays, barScale, bostonTomorrow, dateLabel, failureTitle, forecastLine, heroCount, isDate, probabilityText,
+  resultLine,
+} from "./forecast.mjs";
 
-// The views, in tab order. The map is the default and has no hash. A view's tab shows only once its page is
-// built (index.html marks the others hidden), so `shown` below is the views a reader can reach.
-export const VIEWS = ["map", "brief", "history", "health", "research"];
+// The views, in tab order. Home is the site's first page. A view's tab shows only once its page is built
+// (index.html marks the others hidden), so `shown` below is the views a reader can reach.
+export const VIEWS = ["home", "map", "brief", "history", "health", "research"];
 
-// The view a link's hash names, if it is shown: #brief, #history, #health or #research; anything else is the map.
-export function viewOf(hash, shown = VIEWS) {
+// The view a link opens: the shown view its hash names (#map, #brief, #history, #health, #research or #home).
+// Without one, a link with a date opens the map, as every dated link did before Home existed; any other link
+// opens Home, or the map while Home is not built.
+export function viewOf(hash, shown = VIEWS, search = "") {
   const name = String(hash ?? "").replace(/^#/, "");
-  return shown.includes(name) ? name : "map";
+  if (shown.includes(name)) return name;
+  if (new URLSearchParams(search).has("date")) return "map";
+  return shown.includes("home") ? "home" : "map";
 }
 
-export function hashOf(view) {
-  return view === "map" ? "" : `#${view}`;
+// The hash a view writes. Home has none, so the site's address stays bare, unless the link has a date: a dated
+// link with no hash opens the map, so Home keeps #home there.
+export function hashOf(view, search = "") {
+  if (view !== "home") return `#${view}`;
+  return new URLSearchParams(search).has("date") ? "#home" : "";
 }
 
 // Where the arrow keys, Home and End move the tabs from `current` (the WAI-ARIA tabs pattern), over the shown
@@ -648,7 +658,20 @@ export function forecastCard(forecast) {
   return {
     date: forecast.date, title: CARD_DAY.format(utc(forecast.date)), flagged: String(forecast.flagged),
     unit: forecast.flagged === 1 ? "neighborhood flagged" : "neighborhoods flagged",
-    top: `Highest chance: ${top.unit}, ${top.text}`, href: `?date=${forecast.date}`,
+    top: `Highest chance: ${top.unit}, ${top.text}`, href: `?date=${forecast.date}#map`,
+  };
+}
+
+// Home's latest-forecast card, from the map's "forecast:render" detail: the forecast the map shows, which until the
+// evening run publishes tomorrow's is today's, with the map's note saying so. Without a forecast, the map's own
+// reason. A falsy detail means the map has not answered yet. The card's link is #map: the map already shows it.
+export function homeCard(detail) {
+  if (!detail) return {state: "loading"};
+  const {forecast} = detail;
+  if (!forecast) return {state: "failed", title: failureTitle(detail.kind), text: detail.message ?? ""};
+  return {
+    state: "ready", title: forecastLine(forecast.date), count: heroCount(forecast), unit: "neighborhoods flagged",
+    line: resultLine(forecast, 96), note: detail.notice ?? "",
   };
 }
 

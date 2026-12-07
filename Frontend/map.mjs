@@ -399,19 +399,22 @@ function render(result) {
     renderSummary(forecast);
     renderLegend(forecast.threshold);
     renderList(forecast);
-    document.title = `Storm 311 surge forecast, ${dateLabel(forecast.date)}`;
+    document.title = `Crestlo · Storm 311 surge forecast, ${dateLabel(forecast.date)}`;
     setStatus(result.notice ?? "");
   } else {
     view.items = new Map();
     byId("rows").replaceChildren();
-    document.title = "Storm 311 surge forecast";
+    document.title = "Crestlo · Storm 311 surge forecast";
     setStatus("");
     showNotice(failureTitle(result.kind), result.message, result.kind);
   }
   byId("tomorrow").disabled = result.date === bostonTomorrow();
   placeNames();
-  // The other views draw the same date (brief.mjs): its forecast, or why there is none.
-  const detail = {date: result.date, forecast, kind: result.kind ?? "", message: result.message ?? ""};
+  // The other views draw the same date (home.mjs, brief.mjs): its forecast, or why there is none, and the note when
+  // it is today's because tomorrow's is not published yet.
+  const detail = {
+    date: result.date, forecast, kind: result.kind ?? "", message: result.message ?? "", notice: result.notice ?? "",
+  };
   document.dispatchEvent(new CustomEvent("forecast:render", {detail}));
 }
 

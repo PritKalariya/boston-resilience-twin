@@ -3,18 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Storm 311 surge forecast</title>
-  <meta name="description" content="Each Boston neighborhood's chance of a surge in storm-related 311 requests tomorrow. Advisory only.">
+  <title>Crestlo · Storm 311 surge forecast</title>
+  <meta name="description" content="Crestlo, a resilience twin: each evening, each Boston neighborhood's chance of a surge in storm-related 311 requests tomorrow. Advisory only.">
   <meta name="theme-color" content="#ffffff">
-  <link rel="icon" href="data:,">
+  <link rel="icon" type="image/png" href="crestlo-mark.png">
+  <link rel="apple-touch-icon" href="crestlo-mark.png">
   <!-- Leaflet 1.9.4, pinned with its integrity hashes: the browser refuses a file that differs (#172). -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
         integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
   <link rel="stylesheet" href="styles.css">
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
           integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-  <!-- Modules run in this order: brief.mjs hears the map's first "forecast:render", and history.mjs,
+  <!-- Modules run in this order: home.mjs and brief.mjs hear the map's first "forecast:render", and history.mjs,
        health.mjs and research.mjs the first "view:change". -->
+  <script type="module" src="home.mjs"></script>
   <script type="module" src="brief.mjs"></script>
   <script type="module" src="map.mjs"></script>
   <script type="module" src="history.mjs"></script>
@@ -22,22 +24,22 @@
   <script type="module" src="research.mjs"></script>
   <script type="module" src="views.mjs"></script>
 </head>
-<body data-state="loading" data-tab="map">
+<body data-state="loading" data-tab="home">
   <header class="appbar">
     <div class="brand">
-      <span class="logo" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"
-             stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 16H7.5a4 4 0 1 1 .9-7.9 5.5 5.5 0 0 1 10.5 1.7A3.2 3.2 0 0 1 17.5 16z"/><path d="M8 20l1-1.5M12 20l1-1.5M16 20l1-1.5"/></svg>
-      </span>
+      <a class="logo" href="#home" aria-label="Crestlo home">
+        <img src="crestlo-mark.png" alt="" width="34" height="34">
+      </a>
       <div class="brand-text">
-        <h1>Storm 311 surge forecast</h1>
-        <p class="brand-sub">Snow, ice and tree requests · Boston Resilience Twin</p>
+        <h1>Crestlo</h1>
+        <p class="brand-sub">Storm 311 surge forecast · Boston</p>
       </div>
     </div>
 
     <!-- A tab stays hidden until its page is built; views.mjs shows the row once two tabs are. -->
     <div id="tabs" class="tabs" role="tablist" aria-label="Views" hidden>
-      <button id="tab-map" class="tab" type="button" role="tab" aria-selected="true" aria-controls="view-map">Map</button>
+      <button id="tab-home" class="tab" type="button" role="tab" aria-selected="true" aria-controls="view-home">Home</button>
+      <button id="tab-map" class="tab" type="button" role="tab" aria-selected="false" aria-controls="view-map" tabindex="-1">Map</button>
       <button id="tab-brief" class="tab" type="button" role="tab" aria-selected="false" aria-controls="view-brief" tabindex="-1">Brief</button>
       <button id="tab-history" class="tab" type="button" role="tab" aria-selected="false" aria-controls="view-history" tabindex="-1">History</button>
       <button id="tab-health" class="tab" type="button" role="tab" aria-selected="false" aria-controls="view-health" tabindex="-1">Model health</button>
@@ -149,6 +151,78 @@
           </button>
         </div>
         <p id="map-note" class="map-note" hidden></p>
+      </div>
+    </section>
+
+    <section id="view-home" class="page page-home" role="tabpanel" aria-labelledby="tab-home">
+      <div class="page-inner">
+        <section class="home-band" aria-labelledby="home-title">
+          <img class="home-logo" src="crestlo-logo.png" alt="Crestlo, a resilience twin" width="280" height="214">
+          <div class="home-intro">
+            <h2 id="home-title">Tomorrow's storm-related 311 surges, forecast the evening before</h2>
+            <p>Each evening at 6:05 PM, Crestlo gives each of Boston's 24 neighborhoods its chance of a surge tomorrow: far more 311 requests about snow and ice, or about trees, than usual for that time of year.</p>
+            <p>It is a resilience twin: a live model of the city's storm-related 311 requests. New data feeds it each evening, and each day it is checked against what really happened.</p>
+            <div class="home-actions">
+              <a class="btn btn-primary" href="#map">Open the map</a>
+              <a class="btn btn-band" href="#brief">Read the brief</a>
+            </div>
+          </div>
+        </section>
+
+        <section class="box home-latest" aria-labelledby="home-latest-title">
+          <h3 id="home-latest-title" class="eyebrow">Latest forecast</h3>
+          <div id="home-latest" class="home-latest-body" aria-live="polite">
+            <div class="home-latest-skeleton" aria-hidden="true">
+              <span class="skel skel-eyebrow"></span><span class="skel skel-hero"></span><span class="skel skel-line"></span>
+            </div>
+          </div>
+        </section>
+
+        <section class="home-section" aria-labelledby="home-does-title">
+          <h3 id="home-does-title" class="home-heading">What Crestlo does</h3>
+          <ul class="home-cards">
+            <li class="box home-card">
+              <h4>Forecasts every evening</h4>
+              <p>At 6:05 PM, a model trained on Boston's 311 requests and weather since 2015 looks at tomorrow's weather forecast, weather alerts, tides and the last few weeks of requests. A neighborhood is flagged when its chance passes the flag threshold.</p>
+            </li>
+            <li class="box home-card">
+              <h4>Explains each flag</h4>
+              <p>A daily brief names the flagged neighborhoods and what goes with each flag, such as a wind alert or requests already above usual. Gemini writes the words; code puts in every number and checks the brief before it is published.</p>
+            </li>
+            <li class="box home-card">
+              <h4>Checks itself</h4>
+              <p>Two days after each day, its forecast is checked against the 311 requests that really came in. If it starts missing surges, catches them less often in some neighborhoods than in others, or the data starts to look different, a new model is trained, and it is used only if it does better.</p>
+            </li>
+          </ul>
+        </section>
+
+        <section class="home-section" aria-labelledby="home-site-title">
+          <h3 id="home-site-title" class="home-heading">On this site</h3>
+          <ul class="home-links">
+            <li><a href="#map">Map</a><span>Each neighborhood's chance of a surge tomorrow, and the forecast of any evening since December 5, 2026.</span></li>
+            <li><a href="#brief">Brief</a><span>The evening's brief on the flagged neighborhoods, with the source of every number.</span></li>
+            <li><a href="#history">History</a><span>Storm-related 311 requests since 2016, the biggest days, and every forecast so far.</span></li>
+            <li><a href="#health">Model health</a><span>How the model has done on its last 30 days of graded forecasts.</span></li>
+            <li><a href="#research">Research</a><span>An experiment on past data: would the forecast do better if each neighborhood could ask its neighbors? It is not used in the forecast.</span></li>
+          </ul>
+        </section>
+
+        <section class="home-section home-about" aria-label="Data and team">
+          <div>
+            <h3 class="home-heading">Data</h3>
+            <p>311 requests from the City of Boston, on <a href="https://data.boston.gov/">Analyze Boston</a>. Weather forecasts by <a href="https://open-meteo.com/">Open-Meteo.com</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>), from NOAA's GFS model, and observed weather at Logan Airport from NOAA. Weather alerts from the National Weather Service, with past alerts from the Iowa Environmental Mesonet. Tides from NOAA. Neighborhood boundaries from the Boston Planning Department (PDDL), and population and poverty figures from the U.S. Census American Community Survey.</p>
+          </div>
+          <div>
+            <h3 class="home-heading">Built by</h3>
+            <p>Punith, Prit, Srikar, Alekhya, Piyush and Kirtan, for IE7374 MLOps at Northeastern University, Fall 2026. The code is open on <a href="https://github.com/PritKalariya/boston-resilience-twin">GitHub</a>.</p>
+          </div>
+        </section>
+
+        <p class="advisory home-advisory">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
+          <span><strong>Advisory only.</strong> A person reviews every recommendation. Official warnings come from the City of Boston and the National Weather Service.</span>
+        </p>
       </div>
     </section>
 
