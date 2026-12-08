@@ -16,6 +16,8 @@ IE7374 MLOps, Northeastern University, Fall 2026.
 
 **Deployment submission:** the section below. It says what runs where, how to replicate it, how it is monitored and retrained, the known limitations, and [where each item of the guidelines is met](#deployment-criteria).
 
+**Expo Demo Day:** [docs/expo/README.md](docs/expo/README.md) has the product name (Crestlo - A Resilience Twin), logo and description, and the [product video](https://youtube.com/playlist?list=PLZPk-pIx5f7s&si=pycWyj99f2JMsc7k) is on YouTube.
+
 ## Deployment
 
 ### What is deployed and where
